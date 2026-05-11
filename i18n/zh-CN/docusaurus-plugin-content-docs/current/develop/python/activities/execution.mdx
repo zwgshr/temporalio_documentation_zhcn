@@ -1,0 +1,139 @@
+---
+id: execution
+title: Activity 执行 - Python SDK
+description: 展示如何使用 Python SDK 执行 Activity
+sidebar_label: Activity 执行
+slug: /develop/python/activities/execution
+toc_max_heading_level: 3
+tags:
+  - Python SDK
+  - Temporal SDKs
+  - Activity
+---
+
+## 启动 Activity 执行 {#activity-execution}
+
+**如何使用 Temporal Python SDK 启动 Activity 执行。**
+
+在 [Workflow 定义](/workflow-definition) 内部编写生成 [Activity 执行](/activity-execution) 的调用。
+调用生成 Activity 执行会产生 [ScheduleActivityTask](/references/commands#scheduleactivitytask) 命令。
+这会在您的 Workflow 执行历史中生成三个 [Activity Task](/tasks#activity-task) 相关的事件（[ActivityTaskScheduled](/references/events#activitytaskscheduled)、[ActivityTaskStarted](/references/events#activitytaskstarted) 和 ActivityTask[Closed]）。
+
+Activity 实现的单个实例在多个并发 Activity 调用之间共享。Activity 实现代码应该是 _幂等的_。
+
+通过调用参数传递给 Activity 或通过返回值返回的值会记录在执行历史中。
+整个执行历史在 Workflow 需要恢复时从 Temporal service 传输到 Workflow Worker。
+因此，过大的执行历史可能会对 Workflow 的性能产生负面影响。
+
+因此，请注意通过 Activity 调用参数或返回值传输的数据量。
+否则，Activity 实现没有其他限制。
+
+要生成 Activity 执行，请在 Workflow 定义中使用 [`execute_activity()`](https://python.temporal.io/temporalio.workflow.html#execute_activity) 操作。
+
+`execute_activity()` 是 [`start_activity()`](https://python.temporal.io/temporalio.workflow.html#start_activity) 的快捷方式，会等待其结果。
+
+要仅获取句柄以单独等待和取消，请使用 `start_activity()`。在大多数情况下应使用 `execute_activity()`，除非需要高级任务功能。
+
+Activity 的单个参数是位置参数。
+`start_activity()` 或 `execute_activity()` 的类型安全形式不支持多个参数，必须通过 `args` 关键字参数提供。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/your_workflows_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from temporalio import workflow
+
+with workflow.unsafe.imports_passed_through():
+    from your_activities_dacx import your_activity
+    from your_dataobject_dacx import YourParams
+# ...
+@workflow.defn(name="YourWorkflow")
+class YourWorkflow:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        return await workflow.execute_activity(
+            your_activity,
+            YourParams("Hello", name),
+            start_to_close_timeout=timedelta(seconds=10),
+        )
+```
+
+### 设置所需的 Activity 超时 {#required-timeout}
+
+**如何使用 Temporal Python SDK 设置所需的 Activity 超时。**
+
+Activity 执行语义依赖于多个参数。
+唯一需要设置的值是 [调度至关闭超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout) 或 [开始至关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout) 之一。
+这些值在 Activity Options 中设置。
+
+Activity 选项在 Activity 参数之后作为关键字参数设置。
+
+可用的超时设置：
+
+- schedule_to_close_timeout
+- schedule_to_start_timeout
+- start_to_close_timeout
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/activity_timeouts_retires/your_workflows_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+        activity_timeout_result = await workflow.execute_activity(
+            your_activity,
+            YourParams(greeting, "Activity Timeout option"),
+            # Activity Execution Timeout
+            start_to_close_timeout=timedelta(seconds=10),
+            # schedule_to_start_timeout=timedelta(seconds=10),
+            # schedule_to_close_timeout=timedelta(seconds=10),
+        )
+```
+
+### 获取 Activity 执行的结果 {#get-activity-results}
+
+**如何使用 Temporal Python SDK 获取 Activity 执行的结果。**
+
+生成 [Activity 执行](/activity-execution) 的调用会产生 [ScheduleActivityTask](/references/commands#scheduleactivitytask) 命令，并向 Workflow 提供一个 Awaitable。
+Workflow 执行可以阻塞进度直到结果通过 Awaitable 可用，或者继续推进，在结果可用时利用结果。
+
+使用 [`start_activity()`](https://python.temporal.io/temporalio.workflow.html#start_activity) 启动 Activity 并返回其句柄 [`ActivityHandle`](https://python.temporal.io/temporalio.workflow.ActivityHandle.html)。
+使用 [`execute_activity()`](https://python.temporal.io/temporalio.workflow.html#execute_activity) 返回结果。
+
+您必须提供 `schedule_to_close_timeout` 或 `start_to_close_timeout`。
+
+`execute_activity()` 是 `await start_activity()` 的快捷方式。
+提供了一个异步 `execute_activity()` 辅助函数，它接受与 `start_activity()` 相同的参数并 `await` 结果。
+在大多数情况下应使用 `execute_activity()`，除非需要高级任务功能。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/your_workflows_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from temporalio import workflow
+
+with workflow.unsafe.imports_passed_through():
+    from your_activities_dacx import your_activity
+    from your_dataobject_dacx import YourParams
+# ...
+@workflow.defn(name="YourWorkflow")
+class YourWorkflow:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        return await workflow.execute_activity(
+            your_activity,
+            YourParams("Hello", name),
+            start_to_close_timeout=timedelta(seconds=10),
+        )
+```

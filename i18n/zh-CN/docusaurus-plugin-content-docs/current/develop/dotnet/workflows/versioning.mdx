@@ -1,0 +1,232 @@
+---
+id: versioning
+title: 版本控制 - .NET SDK
+sidebar_label: 版本控制
+description: 使用 .NET SDK 补丁 API 安全部署新代码版本、处理已弃用补丁和使用 Temporal 管理长期运行任务的 Workflow 活动。
+toc_max_heading_level: 4
+keywords:
+  - 最佳实践
+  - 代码示例
+  - 部署
+  - 部署安全
+  - 已弃用补丁
+  - 操作指南
+  - 补丁
+  - dotnet
+  - dotnet sdk
+  - 版本
+  - 版本控制
+  - Workflow 完成
+  - Workflow 历史
+  - Workflow 转换
+tags:
+  - Workflows
+  - .Net SDK
+  - Temporal SDKs
+  - 版本控制
+  - 补丁
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+由于 Temporal 中的 Workflow 执行可以运行很长时间——有时数月甚至数年——因此通常需要更改 Workflow 定义，即使特定的 Workflow 执行正在进行中。
+
+Temporal 平台要求 Workflow 代码是[确定性的](/workflow-definition#deterministic-constraints)。如果您对 Workflow 代码进行了会导致重放时非确定性行为的更改，则需要使用我们的版本控制方法之一来优雅地更新正在运行的 Workflow。这仅适用于 Workflow 编排逻辑。非确定性工作（如 API 调用和数据库查询）应放在 Activities 中，Temporal 会可靠地重试。
+
+通过版本控制，您可以修改 Workflow 定义，以便新的执行使用更新后的代码，而现有执行继续运行原始版本。
+您可以使用两种主要的版本控制方法：
+
+- [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)。Worker 版本控制功能允许您标记 Worker 并以版本化部署方式以编程方式推出它们，以便旧 Worker 可以运行旧代码路径，新 Worker 可以运行新代码路径。
+- [使用补丁进行版本控制](#patching)。此方法通过添加与特定修订版本相关的代码分支来应用代码更改。它将代码更改应用于新的 Workflow 执行，同时避免对正在进行中的 Workflow 执行造成破坏性更改。
+
+## Worker 版本控制
+
+Temporal 的 [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning) 功能允许您标记 Worker 并以部署版本方式以编程方式推出它们，以便旧 Worker 可以运行旧代码路径，新 Worker 可以运行新代码路径。这样，您可以将 Workflow 固定到特定修订版本，避免需要补丁。
+
+## 使用补丁进行版本控制 {#patching}
+
+### 添加补丁
+
+补丁为特定更改定义了 Workflow 中的逻辑分支，类似于功能标志。
+它将代码更改应用于新的 Workflow 执行，同时避免对正在进行中的 Workflow 执行造成破坏性更改。
+当您要进行可能影响现有 Workflow 执行的实质性代码更改时，请创建补丁。请注意，[固定 Workflow](/worker-versioning) 不需要补丁。
+
+假设您有一个名为 `PrePatchActivity` 的初始 Workflow 版本：
+
+```csharp
+[Workflow]
+public class MyWorkflow
+{
+    [WorkflowRun]
+    public async Task RunAsync()
+    {
+        this.result = await Workflow.ExecuteActivityAsync(
+            (MyActivities a) => a.PrePatchActivity(),
+            new() { StartToCloseTimeout = TimeSpan.FromMinutes(5) });
+
+        // ...
+    }
+}
+```
+
+现在，您想更新代码以运行 `PostPatchActivity` 而不是。这代表您期望的最终状态。
+
+```csharp
+[Workflow]
+public class MyWorkflow
+{
+    [WorkflowRun]
+    public async Task RunAsync()
+    {
+        this.result = await Workflow.ExecuteActivityAsync(
+            (MyActivities a) => a.PostPatchActivity(),
+            new() { StartToCloseTimeout = TimeSpan.FromMinutes(5) });
+
+        // ...
+    }
+}
+```
+
+问题是，在您确定没有更多使用 `PrePatchActivity` 代码运行的 Workflow 之前，您不能直接部署 `PostPatchActivity`，否则很可能导致非确定性错误。
+相反，您需要部署 `PostPatchActivity` 并使用 [Patched](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html#Temporalio_Workflows_Workflow_Patched_System_String_) 方法来确定要执行哪个版本的代码。
+
+补丁是一个三步过程：
+
+1. 使用 [Patched](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html#Temporalio_Workflows_Workflow_Patched_System_String_) 插入新代码并与旧代码一起运行。
+2. 删除旧代码并应用 [DeprecatePatch](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html#Temporalio_Workflows_Workflow_DeprecatePatch_System_String_)。
+3. 一旦所有旧 Workflow 离开保留期，移除 `DeprecatePatch`。
+
+### 在代码中打补丁 {#using-patched-for-workflow-history-markers}
+
+使用 `Patched` 会将标记插入到 Workflow 历史中。
+
+在重放期间，如果 Worker 遇到带有该标记的历史，当 Workflow 代码不产生相同的补丁标记时（在这种情况下是 `my-patch`），它将使 Workflow 任务失败。这确保您可以将 `PostPatchActivity` 的代码作为"功能标志"与原始版本（`PrePatchActivity`）一起安全部署。
+
+```csharp
+[Workflow]
+public class MyWorkflow
+{
+    [WorkflowRun]
+    public async Task RunAsync()
+    {
+        if (Workflow.Patched("my-patch"))
+        {
+            this.result = await Workflow.ExecuteActivityAsync(
+                (MyActivities a) => a.PostPatchActivity(),
+                new() { StartToCloseTimeout = TimeSpan.FromMinutes(5) });
+        }
+        else
+        {
+            this.result = await Workflow.ExecuteActivityAsync(
+                (MyActivities a) => a.PrePatchActivity(),
+                new() { StartToCloseTimeout = TimeSpan.FromMinutes(5) });
+        }
+
+        // ...
+    }
+}
+```
+
+### 弃用补丁 {#deprecated-patches}
+
+在所有使用 `PrePatchActivity` 代码启动的 Workflow 离开保留期后，您可以[弃用补丁](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html#Temporalio_Workflows_Workflow_DeprecatePatch_System_String_)。
+
+弃用的补丁用作补丁过程最后阶段与不再有补丁的最终状态之间的桥梁。它们通过向 Workflow 历史添加标记来工作。但是，当 Workflow 代码不产生该标记时，此标记不会导致重放失败。
+
+如果在部署 `PostPatchActivity` 时仍有运行 `PrePatchActivity` 代码的活跃 Worker，并且这些 Worker 拾取由 `PostPatchActivity` 生成的工作流历史，它们将安全地使用补丁分支。
+
+```csharp
+[Workflow]
+public class MyWorkflow
+{
+    [WorkflowRun]
+    public async Task RunAsync()
+    {
+        Workflow.DeprecatePatch("my-patch");
+        this.result = await Workflow.ExecuteActivityAsync(
+            (MyActivities a) => a.PostPatchActivity(),
+            new() { StartToCloseTimeout = TimeSpan.FromMinutes(5) });
+
+        // ...
+    }
+}
+```
+
+### 移除补丁 {#deploy-postpatchactivity}
+
+根据前面提到的断言，一旦所有标记为 my-patch 或更早版本的 Workflow 离开保留期，您就可以安全地部署 `PostPatchActivity`。
+
+```csharp
+[Workflow]
+public class MyWorkflow
+{
+    [WorkflowRun]
+    public async Task RunAsync()
+    {
+        this.result = await Workflow.ExecuteActivityAsync(
+            (MyActivities a) => a.PostPatchActivity(),
+            new() { StartToCloseTimeout = TimeSpan.FromMinutes(5) });
+
+        // ...
+    }
+}
+```
+
+补丁允许您对正在运行的 Workflow 进行更改。
+这是一种引入兼容更改而不引入非确定性错误的强大方法。
+
+### Patched 函数的详细概述
+
+此视频概述了 `patched()` 函数的工作原理：
+
+<div style={{ position: "relative", paddingBottom: "56.25%", height: 0 }}>
+  <iframe
+    src="https://www.youtube.com/embed/videoseries?list=PLytZkHFJwKUdfxFQnuo0Fson0QM0VL9hL"
+    style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%" }}
+    frameBorder="0"
+    allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+    allowFullScreen>
+  </iframe>
+</div>
+<br/>
+有关更深入的解释，请参阅[补丁](/patching)百科全书条目。
+
+### Workflow 切换
+
+要理解为什么补丁有用，演示整个 Workflow 的切换会很有帮助。
+
+由于不兼容的更改仅影响相同类型的开放 Workflow 执行，您可以通过创建全新的 Workflow 来避免确定性错误。为此，您可以复制 Workflow 定义函数，给它一个不同的名称，并向您的 Worker 注册这两个名称。
+
+例如，您可以将 `SayHelloWorkflow` 复制为 `SayHelloWorkflowV2`：
+
+```csharp
+[Workflow]
+public class SayHelloWorkflow
+{
+    [WorkflowRun]
+    # 这个函数包含原始代码
+}
+        
+[Workflow]
+public class SayHelloWorkflowV2
+{
+    [WorkflowRun]
+    # 这个函数包含更新后的代码
+}
+```
+
+然后您需要更新 Worker 配置和任何其他标识符字符串以注册两个 Workflow 类型：
+
+```csharp
+using var worker = new TemporalWorker(
+    client,
+    new TemporalWorkerOptions("greeting-tasks")
+        .AddWorkflow<SayHelloWorkflow>()
+        .AddWorkflow<SayHelloWorkflowV2>());
+```
+
+这种方法的缺点是它需要您复制代码并更新用于启动 Workflow 的任何命令。随着时间的推移，这可能变得不切实际。这种方法也不能对任何仍在运行的 Workflow 进行版本控制——它本质上是切换，而不是补丁。
+
+### 测试 Workflow 的重放安全性
+
+要确定您的 Workflow 是否需要补丁，或您已成功打补丁，您应该结合[重放测试](/develop/dotnet/best-practices/testing-suite#replay)。

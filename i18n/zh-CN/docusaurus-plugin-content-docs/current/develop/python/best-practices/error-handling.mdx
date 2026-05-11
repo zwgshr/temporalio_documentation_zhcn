@@ -1,0 +1,585 @@
+---
+id: error-handling
+title: 错误处理 - Python SDK
+sidebar_label: 错误处理
+description: 了解如何使用重试策略、幂等 Activities 和恢复模式处理 Temporal Python 应用程序中的错误。
+slug: /develop/python/best-practices/error-handling
+toc_max_heading_level: 2
+keywords:
+  - error handling
+  - exceptions
+  - failures
+  - retry policy
+  - idempotence
+  - saga pattern
+tags:
+  - Activities
+  - Workflows
+  - Errors
+  - Python SDK
+---
+
+Temporal 通过重试和持久执行自动处理许多类型的故障。
+本页向您展示如何在这些能力的基础上为您的应用程序创建强大的错误处理。
+
+**关键概念：**
+
+并非所有故障都以相同方式处理。
+**暂时性故障**（如短暂的网络抖动）会自行解决，应该立即重试。
+**间歇性故障**（如限流）需要在重试之间增加延迟。
+**永久性故障**（如无效输入）不会通过重试解决，需要不同的数据或代码更改。
+
+Temporal 区分 **Workflow Task 故障**（可以通过重新部署修复的 bug）和 **Workflow Execution 故障**（业务逻辑故障，应该停止 Workflow）。
+Task 故障自动重试，因此您可以在不丢失状态的情况下修复和重新部署。
+Execution 故障要求您显式抛出 `ApplicationError`。
+
+本页展示如何：
+
+- [使 Activities 幂等](#make-activities-idempotent)
+- [从 Activities 抛出异常](#raise-exceptions-from-activities)
+- [从 Workflows 抛出异常](#raise-exceptions-from-workflows)
+- [在 Workflows 中处理异常](#handle-exceptions-in-workflows)
+- [配置自定义重试策略](#configure-custom-retry-policies)
+- [将特定错误标记为不可重试](#mark-errors-as-non-retryable)
+- [在重试策略中指定不可重试的错误类型](#specify-non-retryable-error-types)
+- [使用 Saga 模式实现回滚逻辑](#implement-saga-pattern)
+- [了解 Temporal 的故障类型](#understand-failure-types)
+
+## 使 Activities 幂等 {#make-activities-idempotent}
+
+**如何使用 Temporal Python SDK 使 Activities 幂等**
+
+由于 Activities 可能因故障而重试，强烈建议使它们幂等。
+幂等操作产生相同的结果，无论执行一次还是多次。
+
+Activities 遵循至少一次执行模型。
+如果 Worker 成功执行了 Activity，但在通知 Temporal Service 之前崩溃，则 Activity 将被重试。
+如果没有幂等性，这可能导致支付处理中的重复收费或在基础设施配置中创建重复资源。
+
+### 使用幂等性密钥
+
+大多数外部服务支持幂等性密钥——防止重复操作的唯一标识符。
+当服务收到带有已处理过的密钥的请求时，它返回原始结果而不是再次执行操作。
+
+通过组合 Workflow Run ID 和 Activity ID 创建幂等性密钥：
+
+```python
+from temporalio import activity
+
+@activity.defn
+async def process_payment(amount: float, account: str):
+    info = activity.info()
+    idempotency_key = f"{info.workflow_run_id}-{info.activity_id}"
+
+    # 将 idempotency_key 传递给您的支付服务
+    result = await payment_service.charge(
+        amount=amount,
+        account=account,
+        idempotency_key=idempotency_key
+    )
+    return result
+```
+
+此值在 Activity 重试期间保持不变，但在所有 Workflow 执行中是唯一的。
+
+### 设计 Activities 为原子性
+
+Activities 是原子的——它们要么完全成功，要么不。
+如果 Activity 执行多个步骤而最后一步失败，则整个 Activity 将重试。
+
+考虑这个 Activity：
+1. 在数据库中查找数据
+2. 用数据调用微服务
+3. 将结果写入文件系统
+
+如果步骤 3 失败，所有三个步骤将在重试时重新执行。
+您可以将其拆分为三个独立的 Activities，以便只有失败的步骤重试，但要权衡这可能导致更大的事件历史和更多 Activity 执行。
+
+## 从 Activities 抛出异常 {#raise-exceptions-from-activities}
+
+**如何使用 Temporal Python SDK 从 Activities 抛出异常**
+
+使用 `ApplicationError` 从 Activities 传达特定于应用程序的故障。显式抛出它可以更好地控制。
+
+:::note
+
+从 Python 代码在 Temporal Activity 中抛出的*任何*其他异常都将在内部转换为 `ApplicationError`。这样，错误的类型、严重性和任何附加详细信息可以发送到 Temporal Service，由 Web UI 编制索引，甚至可以跨语言边界序列化。
+
+:::
+
+```python
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
+
+@activity.defn
+async def validate_charge(credit_card_number: str, amount: float):
+    if not is_valid_card(credit_card_number):
+        raise ApplicationError(
+            f"Invalid credit card number: {credit_card_number}",
+            type="InvalidCreditCard",
+        )
+
+    if amount <= 0:
+        raise ApplicationError(
+            f"Amount must be positive, got {amount}",
+            type="InvalidAmount",
+        )
+
+    return True
+```
+
+抛出 `ApplicationError` 时：
+- 提供描述性的 `message`
+- 可选地提供 `type` 字符串来分类故障
+- 错误在事件历史中显示为 `ActivityTaskFailed` 事件
+
+当 Activity 失败时，Temporal 在将异常传递给 Workflow 之前将其包装在 `ActivityError` 中。
+`ActivityError` 提供上下文，包括：
+- 失败的 Activity 类型
+- 重试尝试次数
+- 原始原因（您抛出的 [`ApplicationError`](https://python.temporal.io/temporalio.exceptions.ApplicationError.html)，或 `TimeoutError`、[`CancelledError`](https://python.temporal.io/temporalio.exceptions.CancelledError.html) 等）
+
+## 从 Workflows 抛出异常 {#raise-exceptions-from-workflows}
+
+**如何使用 Temporal Python SDK 从 Workflows 抛出异常**
+
+行为取决于您抛出的异常类型：
+
+### 失败 Workflow 执行
+
+要故意使 Workflow 执行失败，抛出 `ApplicationError`：
+
+```python
+from temporalio import workflow
+from temporalio.exceptions import ApplicationError
+
+@workflow.defn
+class PizzaDeliveryWorkflow:
+    @workflow.run
+    async def run(self, order):
+        distance = await workflow.execute_activity(
+            calculate_distance,
+            order.address,
+            start_to_close_timeout=timedelta(seconds=10)
+        )
+
+        if order.is_delivery and distance.kilometers > 25:
+            workflow.logger.error("Customer outside service area")
+            raise ApplicationError(
+                "Customer lives outside the service area",
+                type="CustomerOutsideServiceArea"
+            )
+
+        # 继续订单...
+```
+
+使用 Temporal `ApplicationError` 类的原因之一是它允许您设置额外的 `non_retryable` 参数。
+这样，您可以决定错误是否应该不被 Temporal 自动重试。
+这对于由于错误输入数据而故意使 Workflow 失败很有用，而不是等待超时耗尽。您还可以在 Activity [重试策略](/develop/python/activities/timeouts#activity-retries)中将错误列表指定为不可重试。
+
+这会将 Workflow 执行置于"Failed"状态，无自动重试。
+对于永久性故障使用此方法，重试无济于事——比如客户距离太远。
+
+### 触发 Workflow Task 重试
+
+抛出任何其他 Python 异常（如 `ValueError` 或 `TypeError`）会导致 Workflow Task 故障，自动重试：
+
+```python
+# 这会导致 Workflow Task 故障（自动重试）
+raise ValueError("Unexpected condition")
+```
+
+这是故意的。
+常规 Python 异常被视为可以通过代码部署修复的 bug，而不是业务逻辑故障。
+Workflow Task 无限重试，让您修复 bug 并重新部署而不丢失 Workflow 状态。
+
+## 在 Workflows 中处理异常 {#handle-exceptions-in-workflows}
+
+**如何使用 Temporal Python SDK 在 Workflows 中处理异常**
+
+使用 Python 的 `try/except` 块来处理 Workflow 中的 Activity 失败：
+
+```python
+from temporalio import workflow
+from temporalio.exceptions import ActivityError, ApplicationError
+from datetime import timedelta
+
+@workflow.defn
+class MoneyTransferWorkflow:
+    @workflow.run
+    async def run(self, details):
+        # 取款
+        try:
+            withdraw_result = await workflow.execute_activity(
+                withdraw,
+                details,
+                start_to_close_timeout=timedelta(seconds=10)
+            )
+        except ActivityError as e:
+            raise ApplicationError(
+                f"Withdrawal failed: {e.cause}",
+                type="WithdrawalError"
+            )
+
+        # 存款
+        try:
+            deposit_result = await workflow.execute_activity(
+                deposit,
+                details,
+                start_to_close_timeout=timedelta(seconds=10)
+            )
+        except ActivityError as e:
+            # 存款失败——尝试退款
+            try:
+                await workflow.execute_activity(
+                    refund,
+                    withdraw_result,
+                    start_to_close_timeout=timedelta(seconds=10)
+                )
+                raise ApplicationError(
+                    f"Deposit failed but money refunded to source account",
+                    type="DepositError"
+                )
+            except ActivityError as refund_err:
+                raise ApplicationError(
+                    f"Deposit failed and refund also failed: {refund_err.cause}",
+                    type="CriticalTransferError"
+                )
+
+        return f"Transfer complete: {withdraw_result}, {deposit_result}"
+```
+
+您可以在 Workflow 中捕获的常见 Temporal 异常：
+- `ActivityError` - Activity 耗尽重试后失败
+- `ChildWorkflowError` - 子 Workflow 失败
+- `CancelledError` - Workflow、Activity 或 Timer 被取消
+- `TimeoutError` - 操作超过超时
+
+如果这些异常未被处理就传播，Workflow 执行将失败（或对于 `CancelledError` 进入"Canceled"状态）。
+
+## 配置自定义重试策略 {#configure-custom-retry-policies}
+
+**如何使用 Temporal Python SDK 配置自定义重试策略**
+
+Activities 具有默认重试策略，无限尝试和指数退避。
+自定义此策略以匹配您预期的故障模式。
+
+```python
+from temporalio import workflow
+from temporalio.common import RetryPolicy
+from datetime import timedelta
+
+@workflow.defn
+class OrderWorkflow:
+    @workflow.run
+    async def run(self, order):
+        # 针对限流服务的自定义重试
+        retry_policy = RetryPolicy(
+            initial_interval=timedelta(seconds=10),
+            backoff_coefficient=3.0,
+            maximum_interval=timedelta(minutes=5),
+            maximum_attempts=20,
+        )
+
+        result = await workflow.execute_activity(
+            call_external_service,
+            order,
+            start_to_close_timeout=timedelta(seconds=30),
+            retry_policy=retry_policy,
+        )
+        return result
+```
+
+重试策略属性：
+- **`initial_interval`**：首次重试前的延迟（默认：1 秒）
+- **`backoff_coefficient`**：后续延迟的乘数（默认：2.0）
+- **`maximum_interval`**：重试延迟的上限（默认：初始间隔的 100 倍）
+- **`maximum_attempts`**：最大重试次数（默认：无限）
+- **`non_retryable_error_types`**：不应重试的错误类型（默认：空）
+
+### 将您的重试策略与故障类型匹配
+
+**对于暂时性故障**（短暂的网络问题）：使用默认值或较低的 `initial_interval` 和 `backoff_coefficient`。
+
+**对于间歇性故障**（限流）：增加 `initial_interval` 和 `backoff_coefficient` 以拉开重试间隔并让条件解决。
+
+**对于成本敏感型 API**：设置 `maximum_attempts` 以限制重试（很少——通常首选超时）。
+
+### 为不同的 Activities 使用不同的策略
+
+您可以为不同的 Activities 使用不同的重试策略，甚至为同一个 Activity 使用多种策略：
+
+```python
+fast_retry = RetryPolicy(
+    initial_interval=timedelta(seconds=1),
+    backoff_coefficient=1.5,
+)
+
+slow_retry = RetryPolicy(
+    initial_interval=timedelta(seconds=30),
+    backoff_coefficient=3.0,
+)
+
+# 同一个 Activity，不同策略
+await workflow.execute_activity(
+    process_order,
+    order,
+    start_to_close_timeout=timedelta(seconds=10),
+    retry_policy=fast_retry,
+)
+
+# 后来，不同的情况下...
+await workflow.execute_activity(
+    process_order,
+    order,
+    start_to_close_timeout=timedelta(seconds=10),
+    retry_policy=slow_retry,
+)
+```
+
+### 不要使用 Workflow 重试策略
+
+与 Activities 不同，Workflow 默认不重试，您通常不应该添加重试策略。
+Workflow 是确定性的，不是为易失败操作设计的。
+Workflow 故障通常表示代码 bug 或错误输入数据——重试整个 Workflow 会重复相同的逻辑而不会修复潜在问题。
+
+如果您需要特定 Workflow 操作的的重试逻辑，请在 Workflow 代码中实现它，而不是使用 Workflow 重试策略。
+
+## 将特定错误标记为不可重试 {#mark-errors-as-non-retryable}
+
+**如何使用 Temporal Python SDK 将特定错误标记为不可重试**
+
+某些故障是永久性的，不会通过重试解决。
+将这些标记为不可重试以快速失败，而不是等待超时。
+
+抛出 `ApplicationError` 时设置 `non_retryable` 标志：
+
+```python
+from temporalio import activity
+from temporalio.exceptions import ApplicationError
+
+@activity.defn
+async def process_payment(card_number: str, amount: float):
+    if not is_valid_card_format(card_number):
+        # 无效格式通过重试永远不会变得有效
+        raise ApplicationError(
+            f"Invalid credit card format: {card_number}",
+            type="InvalidCardFormat",
+            non_retryable=True,
+        )
+
+    if amount <= 0:
+        # 无效金额重试不会修复
+        raise ApplicationError(
+            f"Amount must be positive: {amount}",
+            type="InvalidAmount",
+            non_retryable=True,
+        )
+
+    # 处理支付...
+```
+
+`non_retryable=True` 的 `ApplicationError` 将永远不会重试，无论重试策略如何。
+
+将不可重试错误用于：
+- 阻止 Activity 继续进行的无效输入数据
+- 业务规则违规
+- 授权失败
+
+**谨慎使用。**
+在大多数情况下，最好让重试策略根据时间或尝试次数来决定何时停止重试。
+
+## 在重试策略中指定不可重试的错误类型 {#specify-non-retryable-error-types}
+
+**如何在 Temporal Python SDK 的重试策略中指定不可重试的错误类型**
+
+有时您希望 Workflow（调用者）决定哪些错误类型不应该重试，而不是 Activity（实现者）。
+
+在重试策略中列出不应重试的错误类型：
+
+```python
+from temporalio import workflow
+from temporalio.common import RetryPolicy
+from datetime import timedelta
+
+@workflow.defn
+class CheckoutWorkflow:
+    @workflow.run
+    async def run(self, payment_details):
+        retry_policy = RetryPolicy(
+            non_retryable_error_types=[
+                "InvalidCardFormat",
+                "InsufficientFunds",
+                "AccountClosed",
+            ]
+        )
+
+        try:
+            result = await workflow.execute_activity(
+                process_payment,
+                payment_details,
+                start_to_close_timeout=timedelta(seconds=30),
+                retry_policy=retry_policy,
+            )
+            return result
+        except ActivityError as e:
+            workflow.logger.error(f"Payment failed: {e.cause}")
+            # 处理不可重试的错误...
+```
+
+当 Activity 抛出 `ApplicationError` 时，Temporal 检查其 `type` 是否在 `non_retryable_error_types` 中。
+如果匹配，Activity 会立即失败而不重试。
+
+### 何时使用哪种方法
+
+**Activity 中的 `non_retryable=True`**：当 Activity 实现者知道错误永久不可恢复时使用。
+这为所有调用者强制执行约束。
+
+**重试策略中的 `non_retryable_error_types`**：当调用者想根据其业务逻辑决定哪些错误不可恢复时使用。
+这让不同的 Workflow 对同一个 Activity 做出不同的决定。
+
+## 使用 Saga 模式实现回滚逻辑 {#implement-saga-pattern}
+
+**如何使用 Temporal Python SDK 实现 Saga 模式**
+
+Saga 模式协调一系列操作，其中每个操作都有补偿操作来撤销其效果。
+如果任何操作失败，按反向顺序执行补偿操作以回滚先前的操作。
+
+将此用于多步骤流程，如：
+- 电子商务结账（支付、库存、运输）
+- 跨服务的分布式事务
+- 多阶段数据更新
+
+```python
+from temporalio import workflow
+from temporalio.exceptions import ActivityError
+from datetime import timedelta
+
+@workflow.defn
+class OrderWorkflow:
+    @workflow.run
+    async def run(self, order):
+        compensations = []
+
+        try:
+            # 预留库存
+            compensations.append({
+                "activity": revert_inventory,
+                "input": order
+            })
+            await workflow.execute_activity(
+                reserve_inventory,
+                order,
+                start_to_close_timeout=timedelta(seconds=10),
+            )
+
+            # 收取付款
+            compensations.append({
+                "activity": refund_payment,
+                "input": order
+            })
+            payment_id = await workflow.execute_activity(
+                charge_payment,
+                order,
+                start_to_close_timeout=timedelta(seconds=10),
+            )
+
+            # 创建发货
+            compensations.append({
+                "activity": cancel_shipment,
+                "input": payment_id
+            })
+            shipment_id = await workflow.execute_activity(
+                create_shipment,
+                order,
+                start_to_close_timeout=timedelta(seconds=10),
+            )
+
+            return {"payment_id": payment_id, "shipment_id": shipment_id}
+
+        except ActivityError as e:
+            workflow.logger.error(f"Order failed: {e.cause}, rolling back...")
+
+            # 按反向顺序执行补偿
+            for compensation in reversed(compensations):
+                try:
+                    await workflow.execute_activity(
+                        compensation["activity"],
+                        compensation["input"],
+                        start_to_close_timeout=timedelta(seconds=10),
+                    )
+                except ActivityError as comp_err:
+                    # 记录补偿失败但继续执行其他
+                    workflow.logger.error(f"Compensation failed: {comp_err.cause}")
+
+            # 重新抛出原始错误
+            raise ApplicationError(
+                f"Order failed: {e.cause}",
+                type="OrderFailed"
+            )
+```
+
+关键点：
+- 在执行每个 Activity **之前**将补偿操作添加到列表
+- 使用 `reversed(compensations)` 以正确的顺序撤销操作
+- 优雅地处理补偿失败（它们也可能失败）
+- Temporal 管理所有状态和重试逻辑，使 Saga 实现简单
+
+## 了解 Temporal 的故障类型 {#understand-failure-types}
+
+Temporal 使用专门的异常类型来表示不同的故障场景。
+所有异常都继承自 [`TemporalError`](https://python.temporal.io/temporalio.exceptions.TemporalError.html)。
+
+**不要扩展 `TemporalError` 或其子类。**
+使用提供的异常类型以确保：
+- 跨进程和语言边界的一致行为
+- 与 Temporal Service 的兼容性
+- 通过 Protocol Buffers 正确序列化
+
+### 常见故障类型
+
+**`ApplicationError`**：由您的代码抛出，表示特定于应用程序的故障。
+这是您应该手动抛出的唯一 Temporal 异常。
+当您抛出 `ApplicationError` 时，可以选择提供 `type` 字符串并将其标记为 `non_retryable`。
+
+**`ActivityError`**：包装从 Activities 抛出的异常。
+`cause` 字段包含原始错误（`ApplicationError`、`TimeoutError`、`CancelledError` 等）。
+在 Workflow 中捕获此以处理 Activity 失败。
+
+**`TimeoutError`**：当 Activity 或 Workflow 超过其配置的超时时发生。
+
+**`CancelledError`**：由 Workflow、Activity 或 Timer 的取消产生。
+您可以捕获并忽略它以在取消时继续执行。
+
+**`TerminatedError`**：当 Workflow 执行被强制终止时发生。
+
+**`ChildWorkflowError`**：当子 Workflow 执行失败时抛出。
+
+**`WorkflowAlreadyStartedError`**：当尝试启动具有已运行 ID 的 Workflow 时抛出。
+
+**`ServerError`**：用于来自 Temporal Service 本身的异常（如数据库故障）。
+
+### Workflow Task 与 Workflow Execution 故障
+
+**Workflow Task 故障**发生在 Workflow 代码抛出非 Temporal 异常时（如 `ValueError`、`TypeError` 或非确定性错误）。
+这些自动重试，让您修复 bug 并重新部署而不丢失 Workflow 状态。
+
+**Workflow Execution 故障**发生在 Workflow 代码抛出 Temporal 异常时（如 `ApplicationError`）。
+这些将 Workflow 置于"Failed"状态，无自动重试。
+
+永久性故障的示例应该使 Workflow 失败：
+
+```python
+if distance.kilometers > MAX_DELIVERY_DISTANCE:
+    # 重试不会改变距离——这是永久性的
+    raise ApplicationError(
+        "Customer lives outside service area",
+        type="OutsideServiceArea"
+    )
+```
+
+### 保护敏感信息
+
+默认 Failure Converter 将异常消息和堆栈跟踪复制为纯文本，在 Web UI 中可见。
+如果您的异常可能包含敏感信息，请配置自定义 Failure Converter 来加密此数据。
+请参阅 [保护应用程序数据课程](https://learn.temporal.io/courses/appdatasec/) 了解详情。

@@ -1,0 +1,147 @@
+---
+id: workers
+title: 什么是 Temporal Worker？
+sidebar_label: Workers
+description: Temporal Workers 与任务队列和 Worker 进程紧密耦合。
+slug: /workers
+toc_max_heading_level: 4
+keywords:
+  - workers
+  - versioning
+tags:
+  - Workers
+  - Concepts
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+本页面涵盖以下内容：
+
+- [Worker](#worker)
+- [Worker Program](#worker-program)
+- [Worker Entity](#worker-entity)
+- [Worker Identity](#worker-identity)
+- [Worker Process](#worker-process)
+
+## 什么是 Worker？ {#worker}
+
+在日常对话中，Worker 一词用于表示 [Worker Program](#worker-program)、[Worker Process](#worker-process) 或 [Worker Entity](/workers#worker-entity)。
+Temporal 文档力求明确区分它们。
+
+## 什么是 Worker Program？ {#worker-program}
+
+Worker Program 是定义 Worker Process 约束条件的静态代码，使用 Temporal SDK 的 API 开发。
+
+:::info
+
+- [如何使用 Go SDK 运行开发 Worker](/develop/go/workers/run-worker-process#develop-worker)
+- [如何使用 Java SDK 运行开发 Worker](/develop/java/workers/run-worker-process)
+- [如何使用 PHP SDK 运行开发 Worker](/develop/php/workers/run-worker-process#run-a-dev-worker)
+- [如何使用 Python SDK 运行开发 Worker](/develop/python/workers/run-worker-process#run-a-dev-worker)
+- [如何使用 TypeScript SDK 运行开发 Worker](/develop/typescript/workers/run-worker-process#run-a-dev-worker)
+- [如何使用 .NET SDK 运行开发 Worker](/develop/dotnet/workers/run-worker-process)
+
+- [如何将 Go SDK Worker 连接到 Temporal Cloud](/develop/go/workers/run-worker-process#connect-to-temporal-cloud)
+- [如何使用 TypeScript SDK 运行 Temporal Cloud Worker](/develop/typescript/workers/run-worker-process#run-a-temporal-cloud-worker)
+
+:::
+
+## 什么是 Worker Entity？ {#worker-entity}
+
+Worker Entity 是 Worker Process 中监听特定任务队列的单个 Worker。
+
+一个 Worker Entity 在单个任务队列上监听和轮询。
+Worker Entity 包含一个 Workflow Worker 和/或一个 Activity Worker，分别用于推进 Workflow Execution 和 Activity Execution 的进度。
+
+**一个 Worker 能否处理超过其缓存大小或支持线程数量的 Workflow Execution？**
+
+可以。
+但代价是增加延迟。
+
+Worker 是无状态的，因此任何处于阻塞状态的 Workflow Execution 都可以安全地从 Worker 中移除。
+之后，当需要时（以外部事件的形式），可以在同一个或不同的 Worker 上重新恢复。
+因此，假设一个 Worker 能够处理更新速率，并且对稍高的延迟不是问题，那么单个 Worker 可以处理数百万个开放的 Workflow Execution。
+
+**操作指南：**
+
+- [如何调优 Worker](/develop/worker-performance)
+- [Worker 调优快速参考](/develop/worker-tuning-reference) - SDK 默认值和指标
+
+## 什么是 Worker Identity？ {#worker-identity}
+
+Worker 具有一个关联标识符，用于帮助识别特定的 Worker 实例。
+默认情况下，Temporal SDK 将 Worker Identity 设置为 `${process.pid}@${os.hostname()}`，它结合了 Worker 的进程 ID（`process.pid`）和运行 Worker 的机器的主机名（`os.hostname()`）。
+
+Worker Identity 在各种上下文中可见，例如 Workflow History 和任务队列上的 Poller 列表。
+
+您可以使用 Worker Identity 来帮助调试操作问题。
+通过提供用户分配的标识符，您可以追溯到特定的 Worker 实例来定位问题。
+
+**默认 identity 有哪些限制？**
+
+虽然默认的 identity 格式看起来很合理，但在云环境中往往用处有限。
+一些常见问题包括：
+
+- **Docker 容器**：在 Docker 容器内运行 Worker 时，进程 ID 始终为 `1`，因为每个容器通常运行一个进程。这使得进程标识符对于识别目的毫无意义。
+- **随机主机名**：在某些云环境中（如 Amazon ECS（Elastic Container Service）），主机名是一个随机生成的字符串，不提供关于 Worker 执行上下文的任何有意义信息。
+- **临时 IP 地址**：在某些情况下，主机名可能设置为临时 IP 地址，该地址可能会随时间变化，无法唯一标识一个 Worker 实例。
+
+**有哪些推荐的方法？**
+
+建议您确保 Worker Identity 可以链接回相应的机器、进程、执行上下文或日志流。
+在某些执行环境中，这可能需要您显式指定 Worker Identity。
+
+以下是一些方法：
+
+- **使用环境特定的标识符**：选择对您的执行环境特定的标识符。例如，在 Amazon ECS 上运行 Worker 时，您可以将 Worker Identity 设置为 ECS Task ID，这唯一标识了运行 Worker 的任务。
+- **包含相关上下文**：合并有助于建立 Worker 上下文的信息，如部署环境（`staging` 或 `production`）、区域或任何其他相关详细信息。
+- **确保唯一性**：确保 Worker Identity 在您的系统内是唯一的，以避免在调试问题时产生歧义。
+- **保持简洁**：虽然包含相关信息很重要，但尽量保持 Worker Identity 简洁且易于阅读，以便于快速识别和故障排除。
+
+## 什么是 Worker Process？ {#worker-process}
+
+<CaptionedImage
+    src="/diagrams/worker-and-server-component.svg"
+    title="Worker Process 和 Temporal Server 的组件图"
+    />
+
+Worker Process 负责轮询任务队列、出队任务、执行任务相关的代码，并向 Temporal Service 返回结果。
+
+更正式地说，Worker Process 是实现任务队列协议和任务执行协议的任何进程。
+
+- 如果一个进程实现了 Workflow 任务队列协议并执行 Workflow 任务执行协议以推进 Workflow Execution，则该 Worker Process 是 Workflow Worker Process。
+  Workflow Worker Process 可以监听任意数量的 Workflow 任务队列，并且可以执行任意数量的 Workflow 任务。
+- 如果一个进程实现了 Activity 任务队列协议并执行 Activity 任务处理协议以推进 Activity Execution，则该 Worker Process 是 Activity Worker Process。
+  Activity Worker Process 可以监听任意数量的 Activity 任务队列，并且可以执行任意数量的 Activity 任务。
+
+**Worker Process 位于 Temporal Service 外部。**
+Temporal Application 开发者负责开发 [Worker Program](#worker-program) 和操作 Worker Process。
+换句话说，[Temporal Service](/temporal-service)（包括 Temporal Cloud）不在 Temporal Service 机器上执行您的任何代码（Workflow 和 Activity 定义）。Temporal Service 仅负责编排 [状态转换](/workflow-execution#state-transition)并将任务提供给下一个可用的 [Worker Entity](/workers#worker-entity)。
+
+虽然 Event History 中传输的数据通过 mTLS 得到保护（[/self-hosted-guide/security#encryption-in-transit-with-mtls](/self-hosted-guide/security#encryption-in-transit-with-mtls)），但默认情况下，它在 Temporal Service 中仍然是可读的。
+
+为了解决这一问题，Temporal SDK 提供了 [Data Converter API](/dataconversion)，您可以使用它来自定义进出 Worker Entity 的数据序列化，其最终效果是确保 Temporal Service 无法读取敏感的的业务数据。
+
+在许多教程中，我们向您展示如何在同一台机器上运行 Temporal Service 和一个 Worker 以进行本地开发。
+但是，生产级的 Temporal Application 通常有 _一群_ Worker Process，所有这些进程都在 Temporal Service 外部的主机上运行。
+一个 Temporal Application 可以根据需要拥有任意数量的 Worker Process。
+
+一个 Worker Process 可以同时是 Workflow Worker Process 和 Activity Worker Process。
+许多 SDK 支持在单个 Worker Process 中包含多个 Worker Entity 的能力。
+（Worker Entity 的创建和管理因 SDK 而异。）
+单个 Worker Entity 只能监听一个任务队列。
+但是，如果一个 Worker Process 有多个 Worker Entity，则该 Worker Process 可以监听多个任务队列。
+
+<CaptionedImage
+    src="/diagrams/worker-and-server-entity-relationship.svg"
+    title="Worker Process、任务队列和任务的实体关系图（元模型）"
+/>
+
+执行 Activity 任务的 Worker Process 必须能够访问执行 Activity 定义中定义的操作所需的任何资源，例如：
+
+- 用于外部 API 调用的网络访问。
+- 用于基础设施配置的凭证。
+- 用于机器学习工具的专用 GPU。
+
+Temporal Service 本身拥有用于系统 Workflow Execution 的 [内部 Worker](https://temporal.io/blog/workflow-engine-principles/#system-workflows-1910)。
+但是，这些内部 Worker 对开发者是不可见的。

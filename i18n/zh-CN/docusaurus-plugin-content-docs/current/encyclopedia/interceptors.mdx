@@ -1,0 +1,30 @@
+---
+id: interceptors
+title: 拦截器
+sidebar_label: 拦截器
+description: 在 SDK 操作之前和之后添加横切行为，如可观测性、授权和头操作。
+toc_max_heading_level: 4
+keywords:
+  - interceptors
+  - middleware
+  - observability
+  - tracing
+tags:
+  - Concepts
+---
+
+拦截器让您可以在 SDK 操作之前和之后添加横切行为，如启动工作流、执行活动或处理信号。它们像中间件一样工作：每个拦截器包装下一个，形成一个在底层操作周围执行的链。
+
+常见用例：
+
+- 可观测性（日志记录、指标、追踪）
+- 授权和身份验证检查
+- 头操作（传播元数据）
+- 输入/输出验证
+
+## 实现拦截器
+
+以下是 SDK 特定的指南：
+
+- [Python](/develop/python/workers/interceptors)
+- [TypeScript](/develop/typescript/workers/interceptors)

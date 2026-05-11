@@ -1,0 +1,308 @@
+---
+id: temporal-client
+title: Temporal 客户端
+sidebar_label: 客户端
+description: 了解如何连接到 Temporal Service 并启动 Workflow Execution。
+toc_max_heading_level: 4
+tags:
+  -Temporal SDK
+  - TypeScript
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+本指南介绍如何通过 Temporal Client 连接到 Temporal Service，并启动和管理 [Workflow Execution](/workflow-execution)。
+
+## 连接到 Temporal Service {#connect-to-a-temporal-service}
+
+在执行任何其他操作之前，必须先创建 [Workflow 客户端](/workflow-executions)并连接到 Temporal Service。
+
+### 导入客户端 {#import-the-client}
+
+导入 `WorkflowClient` 和其他必要的依赖项：
+
+```typescript
+import { Connection, WorkflowClient } from '@temporalio/client';
+import { Worker } from '@temporalio/worker';
+```
+
+### 连接到本地或自托管的 Temporal Service {#connect-to-local-or-self-hosted-temporal-service}
+
+在本地开发时，通过 `localhost:7233` 连接到 Temporal Service：
+
+```typescript
+const connection = await Connection.connect({
+  address: 'localhost:7233',
+});
+
+const client = new WorkflowClient({
+  connection,
+  namespace: 'default',
+});
+```
+
+### 连接到 Temporal Cloud {#connect-to-temporal-cloud}
+
+连接到 Temporal Cloud 时，需要提供 Cloud namespace 端点以及 [API 密钥](https://docs.temporal.io/cloud/manage-access#api-keys)：
+
+```typescript
+const connection = await Connection.connect({
+  address: 'your-cloud-endpoint.tmprl.cloud:7233',
+  apiKey: 'your-api-key',
+});
+
+const client = new WorkflowClient({
+  connection,
+  namespace: 'your-cloud-namespace',
+});
+```
+
+:::note
+Cloud endpoint 地址格式为 `<namespace>.tmprl.cloud:7233`。
+在 Temporal Cloud console 的 Namespaces 页面可以找到完整的 endpoint。
+:::
+
+### 使用 mTLS 连接到 Temporal Cloud {#connect-to-temporal-cloud-with-mtls}
+
+如果使用 mTLS 客户端证书进行连接，配置方式如下：
+
+```typescript
+const connection = await Connection.connect({
+  address: 'your-cloud-endpoint.tmprl.cloud:7233',
+  tls: {
+    clientCertPair: {
+      crt: readFileSync('client-cert.pem'),
+      key: readFileSync('client-key.pem'),
+    },
+  },
+});
+
+const client = new WorkflowClient({
+  connection,
+  namespace: 'your-cloud-namespace',
+});
+```
+
+## 启动 Workflow Execution {#start-a-workflow-execution}
+
+通过 `client.handle()` 启动一个 Workflow Execution，或使用 `client.start()` 直接启动。
+
+### 基本启动 {#basic-start}
+
+使用 `client.start()` 启动一个 Workflow Execution：
+
+```typescript
+const handle = await client.handle(MyWorkflow, { taskQueue: 'my-task-queue' });
+
+const result = await handle.execute(arg1, arg2);
+```
+
+等效的简写形式：
+
+```typescript
+const result = await client.execute(MyWorkflow, {
+  taskQueue: 'my-task-queue',
+  args: [arg1, arg2],
+});
+```
+
+### 使用 `handle()` 和 `start()` 的区别 {#handle-versus-start}
+
+`handle()` 返回一个 handle 对象，可以用来与正在运行的 Workflow 进行交互（如发送 signal）。`start()` 在启动后立即返回一个 handle。
+
+```typescript
+// 使用 handle()
+const handle = await client.handle(MyWorkflow, { taskQueue: 'my-task-queue' });
+
+// handle 可以用来执行、发送 signal 等
+const result = await handle.execute(args);
+
+// 使用 start() - 直接启动并获取 handle
+const handle = await client.start(MyWorkflow, {
+  taskQueue: 'my-task-queue',
+  args: [args],
+});
+```
+
+### 传递参数 {#passing-parameters}
+
+参数通过 `args` 数组传递给 Workflow：
+
+```typescript
+const result = await client.execute(MyWorkflow, {
+  taskQueue: 'my-task-queue',
+  args: [{ userId: 'user-123', action: 'create' }],
+});
+```
+
+### 指定 Workflow ID {#specifying-a-workflow-id}
+
+可以指定自定义的 Workflow ID：
+
+```typescript
+const handle = await client.start(MyWorkflow, {
+  workflowId: 'my-custom-workflow-id',
+  taskQueue: 'my-task-queue',
+  args: [args],
+});
+```
+
+:::note
+建议使用有意义的业务 ID 作为 Workflow ID，例如用户 ID 或订单 ID。
+这使得在调试或管理时更容易识别 Workflow。
+:::
+
+## 异步等待结果 {#waiting-for-result-asynchronously}
+
+`client.execute()` 和 `handle.execute()` 返回一个 Promise，完成时包含 Workflow 的结果。
+
+如果 Workflow 执行时间较长（例如处理用户审批流程），可以使用 handle 的其他方法来异步处理：
+
+### 使用 `describe()` 检查状态 {#check-workflow-state-with-describe}
+
+获取 Workflow 的当前状态：
+
+```typescript
+const handle = await client.handle(MyWorkflow, {
+  workflowId: 'my-workflow-id',
+});
+const description = await handle.describe();
+console.log('Workflow status:', description.status);
+```
+
+### 在执行期间发送 Signal {#send-signal-while-running}
+
+使用 handle 发送 Signal 到正在运行的 Workflow：
+
+```typescript
+const handle = await client.handle(MyWorkflow, {
+  workflowId: 'my-workflow-id',
+});
+
+await handle.signal(mySignal, signalPayload);
+```
+
+## 查询 {#queries}
+
+可以使用 `handle.query()` 向 Workflow 发送查询请求：
+
+```typescript
+const handle = await client.handle(MyWorkflow, {
+  workflowId: 'my-workflow-id',
+});
+
+const result = await handle.query(getCurrentState);
+```
+
+## 获取 handle {#getting-a-handle}
+
+如果 Workflow 已经启动，可以使用 `client.get_handle()` 获取其 handle：
+
+```typescript
+const handle = await client.get_handle('my-workflow-id');
+const description = await handle.describe();
+```
+
+### 列出 Workflow {#listing-workflows}
+
+可以使用 `client.listWorkflows()` 列出匹配特定查询的 Workflow：
+
+```typescript
+const workflows = await client.listWorkflows({
+  query: 'WorkflowType="MyWorkflow" AND ExecutionStatus="Running"',
+});
+
+for await (const wf of workflows) {
+  console.logwf.id);
+}
+```
+
+## 清理 {#cleanup}
+
+当 Workflow 客户端不再需要时，应该销毁它：
+
+```typescript
+await client.connection.close();
+```
+
+## Workflow 客户端选项 {#workflow-client-options}
+
+创建 `WorkflowClient` 时可以使用以下选项：
+
+| 选项 | 描述 |
+|------|------|
+| `connection` | 与 Temporal Service 的连接 |
+| `namespace` | 使用的 namespace（默认为 `default`） |
+| `interceptors` | 客户端拦截器配置 |
+| `workflowInterceptorType` | Workflow 拦截器类型 |
+
+### 连接选项 {#connection-options}
+
+`Connection.connect()` 支持以下选项：
+
+| 选项 | 描述 |
+|------|------|
+| `address` | Temporal Service 的地址（主机:端口） |
+| `credentials` | gRPC 凭证 |
+| `tls` | TLS 配置 |
+| `apiKey` | API 密钥（用于 Temporal Cloud） |
+| `metadata` | gRPC 元数据 |
+| `retryOptions` | 连接重试选项 |
+
+## 在 Worker 中使用客户端 {#using-the-client-in-a-worker}
+
+虽然通常从应用程序代码使用客户端，但也可以在 Worker 内部使用它来启动其他 Workflow：
+
+```typescript
+import { Worker, NativeConnection } from '@temporalio/worker';
+import { WorkflowClient } from '@temporalio/client';
+
+async function run() {
+  const connection = await NativeConnection.connect({
+    address: 'localhost:7233',
+  });
+
+  const worker = Worker.create({
+    workflowHost: connection,
+    workflowsPath: './workflows',
+    activities: {
+      myActivity,
+    },
+  });
+
+  await worker.run();
+}
+
+run();
+```
+
+## 错误处理 {#error-handling}
+
+客户端操作可能抛出多种错误：
+
+```typescript
+import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
+
+try {
+  const result = await client.execute(MyWorkflow, {
+    taskQueue: 'my-task-queue',
+    args: [args],
+  });
+} catch (err) {
+  if (err instanceof WorkflowExecutionAlreadyStartedError) {
+    // 处理 Workflow 已存在的情况
+  } else if (err instanceof WorkflowNotFoundError) {
+    // 处理 Workflow 未找到的情况
+  } else {
+    // 处理其他错误
+    throw err;
+  }
+}
+```
+
+## 下一步 {#next-steps}
+
+- 了解如何发送 [Signals](/sending-messages#sending-signals) 和处理 [Updates](/sending-messages#updates)
+- 了解 [Workflow 拦截器](/develop/typescript/interceptors)
+- 设置 [观测性](/develop/typescript/observability)

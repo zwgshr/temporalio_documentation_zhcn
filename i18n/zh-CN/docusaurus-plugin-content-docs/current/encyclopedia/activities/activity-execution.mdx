@@ -1,0 +1,160 @@
+---
+id: activity-execution
+title: 活动执行
+sidebar_label: 活动执行
+description: 了解活动执行如何在 Temporal 中工作，包括重试、超时和故障处理。
+slug: /activity-execution
+toc_max_heading_level: 4
+keywords:
+  - explanation
+  - term
+  - timeouts
+tags:
+  - Concepts
+  - Activities
+  - Durable Execution
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+本页面讨论以下内容：
+
+- [活动执行](#activity-execution)
+- [取消](#cancellation)
+- [活动 ID](#activity-id)
+- [异步活动完成](#asynchronous-activity-completion)
+- [任务令牌](#task-token)
+
+## 什么是活动执行？ {#activity-execution}
+
+活动执行是完整的[活动任务执行](/tasks#activity-task-execution)链。
+
+:::info
+
+- [如何使用 Go SDK 启动活动执行](/develop/go/activities/execution)
+- [如何使用 Java SDK 启动活动执行](/develop/java/activities/execution)
+- [如何使用 PHP SDK 启动活动执行](/develop/php/activities/execution)
+- [如何使用 Python SDK 启动活动执行](/develop/python/activities/execution)
+- [如何使用 TypeScript SDK 启动活动执行](/develop/typescript/activities/execution)
+- [如何使用 .NET SDK 启动活动执行](/develop/dotnet/activities/execution)
+
+:::
+
+<CaptionedImage src="/diagrams/activity-execution.svg" title="Activity Execution" />
+
+您可以自定义[活动执行超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)和[重试策略](/encyclopedia/retry-policies)。
+
+如果活动执行失败（因为它耗尽了所有重试、抛出了[不可重试的错误](/encyclopedia/retry-policies#non-retryable-errors)，或被取消），则当您尝试获取活动结果时，错误会返回到您的工作流代码。对于[独立活动](/standalone-activity)，当您尝试获取活动结果时，错误会返回到客户端。
+
+:::note
+
+Temporal 保证活动任务要么运行要么超时。当活动任务丢失时存在多种失败场景。它可能在传递给 Worker 期间丢失，也可能在调用活动函数后 Worker 崩溃时丢失。
+
+Temporal 不直接检测任务丢失。它依赖[开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)。如果活动任务超时，活动执行将根据活动执行重试策略重试。
+
+在活动执行重试策略设置为 `1` 且发生超时的场景中，活动执行将不会被重试。
+
+:::
+
+## 取消 {#cancellation}
+
+活动取消：
+
+- 让活动知道它不需要继续工作，并且
+- 给活动时间清理它已创建的任何资源。
+
+活动必须发送心跳才能从 Temporal Service 接收取消。
+
+在以下情况下，活动可能会收到取消：
+
+- 请求取消活动。这通常可以从工作流取消级联，但不总是——SDK 有方法阻止取消级联。
+- 由于任何活动超时触发而认为活动失败（例如，服务器在活动的心跳超时内未收到心跳）。活动收到的[取消失败](/references/failures#cancelled-failure)将具有 `message: 'TIMED_OUT'`。
+- 工作流运行达到[关闭状态](/workflow-execution#workflow-execution-status)，在这种情况下，取消失败将具有 `message: 'NOT_FOUND'`。
+- 在某些 SDK 中：
+  - Worker 正在关闭。
+  - 活动发送心跳但心跳详情无法被 Worker 配置的[数据转换器](/dataconversion)转换。这会使活动任务执行失败并抛出应用程序失败。
+  - 活动在 Worker 端超时且未发送心跳，或者 Temporal Service 未中继取消。
+
+有多种方式可以接收取消，取决于 SDK。活动可以接受或忽略取消：
+
+- 要允许取消发生，让取消失败传播。
+- 要忽略取消，捕获它并继续执行。
+
+某些 SDK 有方法保护任务不被停止，同时仍允许取消传播。
+
+工作流还可以决定是等待活动取消被接受，还是在不等待的情况下继续。
+
+取消只能被请求一次。如果您尝试取消活动执行超过一次，它不会收到超过一个取消请求。
+
+## 什么是活动 ID？ {#activity-id}
+
+[活动执行](#activity-execution)的标识符。标识符可以由系统生成，也可以由生成活动执行的 Workflow 代码提供。标识符在[工作流运行](/workflow-execution/workflowid-runid#run-id)的打开活动执行中是唯一的。（如果具有相同 ID 的早期活动执行已关闭，单个工作流运行可以重用活动 ID。）
+
+活动 ID 可用于[异步完成活动](#asynchronous-activity-completion)。
+
+[独立活动](/standalone-activity)具有与工作流和其他 Temporal 原语独立的 ID 空间。这意味着冲突策略（`USE_EXISTING`，...）和重用策略（`REJECT_DUPLICATES`，...）只会观察独立活动 ID 空间。
+
+## 什么是异步活动完成？ {#asynchronous-activity-completion}
+
+异步活动完成是一项使活动函数能够返回而不导致活动执行完成的功能。然后可以从任何地方使用 Temporal 客户端来心跳活动执行进度，最终完成活动执行并提供结果。
+
+如何在以下语言中异步完成活动：
+
+- [Go](/develop/go/activities/asynchronous-activity)
+- [Java](/develop/java/activities/asynchronous-activity)
+- [PHP](/develop/php/activities/asynchronous-activity)
+- [Python](/develop/python/activities/asynchronous-activity)
+- [TypeScript](/develop/typescript/activities/asynchronous-activity)
+- [.NET](/develop/dotnet/activities/asynchronous-activity)
+
+### 何时使用异步完成
+
+当外部系统拥有活动启动的计算的最终结果时，有三种主要方式将结果传递给工作流：
+
+1. 外部系统使用异步完成将结果完成活动。
+2. 活动正常完成，不带结果。之后，外部系统向工作流发送包含结果的[信号](/sending-messages#sending-signals)。
+3. 后续活动[轮询外部系统](https://community.temporal.io/t/what-is-the-best-practice-for-a-polling-activity/328/2)获取结果。
+
+如果您无法控制外部系统——也就是说，您无法向其代码添加异步完成或信号——那么：
+
+- 您可以轮询（#3），或者
+- 如果外部系统可以可靠地调用 webhook（并在失败时重试调用），您可以编写一个 webhook 处理器，向工作流发送信号（#2）。
+
+在#1 与 #2 之间进行决策涉及几个因素。如果满足以下条件，请使用异步完成：
+
+- 外部系统不可靠，可能会失败发送信号，或者
+- 您希望外部进程能够心跳或接收取消。
+
+否则，如果可以可靠地信任外部系统完成任务并用结果发回信号，并且它不需要心跳或接收取消，那么您可能需要使用信号。
+
+使用信号的好处与失败重试的时序有关。例如，考虑一个等待人工审核某事并回应的外部进程，他们可能需要长达一周的时间。如果您使用异步完成（#1），您将：
+
+- 在活动上设置一周的[开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout），
+- 在活动中通知外部进程您需要人工审核，并且
+- 让外部进程在人工响应时异步完成活动。
+
+如果活动在第二步通知外部系统时失败且没有抛出错误（例如，Worker 死亡），则活动将在一周内不会重试，届时开始到关闭超时将触发。
+
+如果您使用信号，您将：
+
+- 在活动上设置一分钟的[开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout），
+- 在活动中通知外部进程您需要人工审核，
+- 不带结果完成活动，并且
+- 让外部进程在人工响应时向工作流发送信号。
+
+如果活动在第二步通知外部系统时失败且没有抛出错误，活动将在一分钟后重试。
+
+在第二种场景中，失败会更快地重试。这在这种外部进程可能需要很长时间的场景中特别有帮助。
+
+### 什么是任务令牌？ {#task-token}
+
+任务令牌是[活动任务执行](/tasks#activity-task-execution)的唯一标识符。
+
+[异步活动完成](#asynchronous-activity-completion)调用接受以下任一作为参数：
+
+- 任务令牌，或
+- [活动 ID](#activity-id)、[工作流 ID](/workflow-execution/workflowid-runid#workflow-id)以及可选的[运行 ID](/workflow-execution/workflowid-runid#run-id)。
+
+由于任务令牌对于活动执行是唯一的，重试可能导致使用任务令牌的远程服务最终获得无效的任务令牌。例如，活动可能在将当前任务令牌传递给远程服务后失败，但在返回完整的异步错误之前，使该服务拥有不再有效的任务令牌。
+
+为避免此风险，您可以为远程服务提供活动 ID 和工作流 ID 而不是任务令牌。

@@ -1,0 +1,87 @@
+---
+id: timeouts
+title: Workflow 超时
+sidebar_label: Workflow 超时
+description: 了解如何为 .NET Workflows 配置超时设置。
+tags:
+  -Workflows
+  -.NET
+---
+
+Temporal 提供了多种超时设置来控制 Workflow 执行的时间。本指南介绍如何为 .NET Workflows 配置这些超时。
+
+## 可用的超时类型 {#available-timeout-types}
+
+### Execution Timeout {#execution-timeout}
+
+整个 Workflow Execution 的最大持续时间：
+
+```csharp
+[WorkflowMethod]
+[Timeout(Duration = "24h")]
+public async Task<string> MyWorkflow()
+{
+    // Workflow 逻辑
+}
+```
+
+### Run Timeout {#run-timeout}
+
+单个 Workflow Run 的最大持续时间：
+
+```csharp
+[WorkflowMethod]
+[RunTimeout(Duration = "1h")]
+public async Task<string> MyWorkflow()
+{
+    // Workflow 逻辑
+}
+```
+
+### Task Timeout {#task-timeout}
+
+ Workflow Task 的最大持续时间：
+
+```csharp
+[WorkflowMethod]
+[TaskTimeout(Duration = "10s")]
+public async Task<string> MyWorkflow()
+{
+    // Workflow 逻辑
+}
+```
+
+## 在 Workflow 选项中设置超时 {#setting-timeouts-in-workflow-options}
+
+也可以通过 `WorkflowOptions` 设置超时：
+
+```csharp
+var options = new WorkflowOptions
+{
+    ExecutionTimeout = TimeSpan.FromHours(24),
+    RunTimeout = TimeSpan.FromHours(1),
+    TaskTimeout = TimeSpan.FromSeconds(10),
+};
+
+var handle = await client.StartWorkflowAsync(
+    MyWorkflowDefinition.Define(),
+    options,
+    args);
+```
+
+## 超时重试行为 {#timeout-retry-behavior}
+
+- **Execution Timeout**：包含所有重试和 ContinueAsNew
+- **Run Timeout**：仅针对当前 Run，不包括重试
+- **Task Timeout**：影响 Workflow Task 的完成时间
+
+## 建议 {#recommendations}
+
+- 根据业务需求设置合理的超时时间
+- 考虑 Activity 执行的平均时间来设置 Task Timeout
+- 使用较长的 Execution Timeout 来处理长时间运行的业务流程
+
+## 下一步 {#next-steps}
+
+- 了解 [Activity 超时](/develop/dotnet/activities#timeouts)
+- 学习 [重试策略](/develop/dotnet/activities#retries)

@@ -1,0 +1,84 @@
+---
+id: cancellation
+title: 取消 Workflow - TypeScript SDK
+sidebar_label: 取消
+slug: /develop/typescript/workflows/cancellation
+keywords:
+  - cancellation
+tags:
+  - Workflows
+  - TypeScript SDK
+  - Temporal SDKs
+description:
+  探索 TypeScript 中取消作用域的强大功能，轻松管理 Temporal Workflow 中的嵌套、不可取消和基于超时的操作。
+---
+
+## 从 Workflow 取消 Activity {#cancel-an-activity}
+
+从 Workflow 内取消 Activity 需要 Activity 执行发送心跳并设置心跳超时。如果未调用心跳，则 Activity 无法接收取消请求。执行任何非立即 Activity 时，Activity 执行应发送心跳并设置 [心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout) 以确保服务器知道它仍在工作。
+
+取消 Activity 时，会在下一个可用机会在 Activity 中引发错误。如果需要执行清理逻辑，可以在 `finally` 子句中或捕获取消错误内完成。但是，要使 Activity 显示为已取消，需要重新抛出异常。
+
+:::note
+
+与常规 Activity 不同，[本地 Activity](/local-activity) 如果不发送心跳可以被取消。本地 Activity 在本地处理，处理取消逻辑所需的所有信息都在同一个 Worker 进程中可用。
+
+:::
+
+## 重置 Workflow 执行 {#reset}
+
+重置 Workflow 执行会终止当前 Workflow 执行，并从您在 Event History 中指定的点开始新的 Workflow 执行。当 Workflow 由于非确定性错误或其他阻止其完成的问题而阻塞时，使用重置。
+
+当您重置 Workflow 时，重置点之前的 Event History 会复制到新的 Workflow 执行中，Workflow 会从该点使用当前代码恢复。仅当您已修复潜在问题（如删除非确定性代码）时，重置才有效。重置点之后做出的任何进展都将被丢弃。重置时提供原因，因为它会记录在 Event History 中。
+
+<Tabs>
+
+<TabItem value="web-ui" label="Web UI">
+
+1. 导航到 Workflow 执行详情页面，
+2. 点击右上角下拉菜单中的 **重置** 按钮，
+3. 选择要重置到的事件 ID，
+4. 提供重置的原因，
+5. 确认重置。
+
+Web UI 显示可用的重置点，并在重置完成后创建指向新 Workflow 执行的链接。
+
+</TabItem>
+
+<TabItem value="cli" label="Temporal CLI">
+
+使用 `temporal workflow reset` 命令重置 Workflow 执行：
+
+```bash
+temporal workflow reset \
+    --workflow-id <workflow-id> \
+    --event-id <event-id> \
+    --reason "Reason for reset"
+```
+
+例如：
+
+```bash
+temporal workflow reset \
+    --workflow-id my-background-check \
+    --event-id 4 \
+    --reason "Fixed non-deterministic code"
+```
+
+默认情况下，该命令重置 `default` 命名空间中的最新 Workflow 执行。使用 `--run-id` 重置特定运行。使用 `--namespace` 指定其他命名空间：
+
+```bash
+temporal workflow reset \
+    --workflow-id my-background-check \
+    --event-id 4 \
+    --reason "Fixed non-deterministic code" \
+    --namespace my-namespace \
+    --tls-cert-path /path/to/cert.pem \
+    --tls-key-path /path/to/key.pem
+```
+
+重置后监控新的 Workflow 执行以确保其成功完成。
+
+</TabItem>
+
+</Tabs>

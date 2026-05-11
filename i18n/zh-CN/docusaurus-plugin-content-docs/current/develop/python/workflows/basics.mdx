@@ -1,0 +1,217 @@
+---
+id: basics
+title: Workflow 基础 - Python SDK
+sidebar_label: Workflow 基础
+description: 本节介绍 Python SDK 的 Workflow 基础
+toc_max_heading_level: 4
+keywords:
+  - Python SDK
+tags:
+  - Python SDK
+  - Temporal SDKs
+---
+
+## 开发基本 Workflow {#develop-workflows}
+
+**如何使用 Temporal Python SDK 开发基本 Workflow。**
+
+Workflow 是 Temporal 应用程序的基本单元，一切从开发 [Workflow 定义](/workflow-definition) 开始。
+
+在 Temporal Python SDK 编程模型中，Workflow 定义为类。
+
+在 Workflow 类上指定 `@workflow.defn` 装饰器以标识 Workflow。
+
+使用 `@workflow.run` 标记要调用的入口点方法。这必须设置在 `@workflow.defn` 同一类的异步方法上。Run 方法有位置参数。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/your_workflows_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from temporalio import workflow
+# ...
+# ...
+@workflow.defn(name="YourWorkflow")
+class YourWorkflow:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        return await workflow.execute_activity(
+            your_activity,
+            YourParams("Hello", name),
+            start_to_close_timeout=timedelta(seconds=10),
+        )
+```
+
+### 定义 Workflow 参数 {#workflow-parameters}
+
+**如何使用 Temporal Python SDK 定义 Workflow 参数。**
+
+Temporal Workflow 可以有任意数量的自定义参数。但是，我们强烈建议使用对象作为参数，这样对象的各个字段可以在不破坏 Workflow 签名的情况下进行修改。所有 Workflow 定义参数必须是可序列化的。
+
+Workflow 参数是使用 `@workflow.run` 装饰的单一方法的方法参数。这些可以是 Temporal 可以转换的任何数据类型，包括正确类型注解的 [`dataclasses`](https://docs.python.org/3/library/dataclasses.html)。技术上可以有多个参数，但 Temporal 强烈建议使用包含所有输入字段的单个 `dataclass` 参数。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/your_dataobject_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from dataclasses import dataclass
+# ...
+# ...
+@dataclass
+class YourParams:
+    greeting: str
+    name: str
+```
+
+### 定义 Workflow 返回参数 {#workflow-return-values}
+
+**如何使用 Temporal Python SDK 定义 Workflow 返回参数。**
+
+Workflow 返回值也必须是可序列化的。返回结果、返回错误或抛出异常在每种支持的语言中都是相当惯用的。但是，用于获取 Workflow 执行结果的 Temporal API 只能接收结果或错误之一。
+
+要返回 Workflow 的值，使用 `return` 返回一个对象。
+
+要返回 Workflow 执行的结果，请使用 `start_workflow()` 或 `execute_workflow()` 异步方法。
+
+出于性能和行为原因，用户应该通过 [`imports_passed_through`](https://python.temporal.io/temporalio.workflow.unsafe.html#imports_passed_through) 或在 Worker 创建时通过自定义 runner 的限制与 [`with_passthrough_modules`](https://python.temporal.io/temporalio.worker.workflow_sandbox.SandboxRestrictions.html#with_passthrough_modules) 传递所有模块，包括 Activities、Nexus 服务和第三方插件，这些模块的调用将是确定性的。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/your_workflows_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from temporalio import workflow
+
+with workflow.unsafe.imports_passed_through():
+    from your_activities_dacx import your_activity
+    from your_dataobject_dacx import YourParams
+# ...
+@workflow.defn(name="YourWorkflow")
+class YourWorkflow:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        return await workflow.execute_activity(
+            your_activity,
+            YourParams("Hello", name),
+            start_to_close_timeout=timedelta(seconds=10),
+        )
+```
+
+### 自定义您的 Workflow 类型 {#workflow-type}
+
+**如何使用 Temporal Python SDK 自定义您的 Workflow 类型。**
+
+Workflow 有一个称为 Workflow 名称的类型。
+
+以下示例演示如何为您的 Workflow 类型设置自定义名称。
+
+您可以使用装饰器参数中的自定义名称自定义 Workflow 名称，例如 `@workflow.defn(name="your-workflow-name")`。如果未指定名称参数，Workflow 名称默认为未限定的类名。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/your_workflows_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from temporalio import workflow
+
+with workflow.unsafe.imports_passed_through():
+    from your_activities_dacx import your_activity
+    from your_dataobject_dacx import YourParams
+# ...
+@workflow.defn(name="YourWorkflow")
+class YourWorkflow:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        return await workflow.execute_activity(
+            your_activity,
+            YourParams("Hello", name),
+            start_to_close_timeout=timedelta(seconds=10),
+        )
+```
+
+### 开发 Workflow 逻辑 {#workflow-logic-requirements}
+
+**如何使用 Temporal Python SDK 开发 Workflow 逻辑。**
+
+Workflow 逻辑受 [确定性执行要求](/workflow-definition#deterministic-constraints) 的约束。每个 Temporal SDK 提供一组 API，可用于在 Workflow 内部与外部（到 Workflow）应用程序代码进行交互。
+
+Workflow 代码必须是确定性的，因为 Temporal Server 可能会 [重放](/develop/python/best-practices/testing-suite#replay) 您的 Workflow 以重建其状态。这意味着：
+
+- 无线程
+- 无随机性
+- 无外部进程调用
+- 无网络 I/O
+- 无全局状态修改
+- 无系统日期或时间
+
+在 [`temporalio.workflow`](https://python.temporal.io/temporalio.workflow.html) 中使用的所有 Workflow 安全的 API 必须在隐式 [`asyncio` 事件循环](https://docs.python.org/3/library/asyncio-eventloop.html) 中运行，并且必须是 _确定性的_。
+
+SDK 为常见需求提供重放安全的替代方案：
+
+#### 日志记录
+
+使用 [`workflow.logger`](https://python.temporal.io/temporalio.workflow.html#logger) 而不是 `print()` 或标准 `logging` 模块。SDK logger 在重放期间自动抑制日志消息以避免重复：
+
+```python
+@workflow.defn
+class MyWorkflow:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        workflow.logger.info("Starting workflow", name)
+        # ...
+```
+
+有关 logger 配置，请参阅 [可观测性：从 Workflow 记录日志](/develop/python/platform/observability#logging)。
+
+#### 随机数和 UUID
+
+使用 [`workflow.random()`](https://python.temporal.io/temporalio.workflow.html#random) 获取按 Workflow 执行播种的确定性 `random.Random` 实例。切勿直接使用 `random.random()` 或其他 `random` 模块函数。
+对于 UUID，使用 [`workflow.uuid4()`](https://python.temporal.io/temporalio.workflow.html#uuid4) 而不是 `uuid.uuid4()`：
+
+```python
+# Good - 在重放时是确定性的
+value = workflow.random().randint(1, 100)
+unique_id = workflow.uuid4()
+
+# Bad - 每次重放结果不同
+import random
+value = random.randint(1, 100)
+```
+
+#### 当前时间
+
+使用 [`workflow.now()`](https://python.temporal.io/temporalio.workflow.html#now) 而不是 `datetime.now()` 或 `time.time()`。SDK 返回上次 Workflow Task 的时间，这在重放时是一致的：
+
+```python
+current_time = workflow.now()
+```
+
+#### 检测重放（高级）
+
+使用 [`workflow.unsafe.is_replaying`](https://python.temporal.io/temporalio.workflow.html#is_replaying) 来保护仅应在首次执行时运行的代码，例如从 [Interceptor](/develop/python/workers/interceptors) 发出指标或发送外部通知。
+:::caution
+
+切勿使用此方法影响 Workflow 业务逻辑 — 在重放状态上分支会破坏确定性。
+
+:::
+
+```python
+if not workflow.unsafe.is_replaying():
+    emit_metric("workflow_started", 1)
+```
+
+如果您的目标是在有新事情发生时始终采取行动，请检查 `workflow.unsafe.is_replaying_history_events()` 是否为 false。这在只读操作（如查询和更新验证器）期间为 false。这是 SDK 内置 logger 和跟踪拦截器在内部使用的。
+

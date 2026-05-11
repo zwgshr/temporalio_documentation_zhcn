@@ -1,0 +1,56 @@
+---
+id: nexus-metrics
+slug: /nexus/metrics
+title: Nexus 指标
+description: 了解 Temporal Nexus 发出的可用指标。
+sidebar_label: Nexus 指标
+tags:
+  - Nexus
+keywords:
+  - Temporal Nexus
+  - Nexus
+  - observability
+  - metrics
+  - nexus metrics
+  - nexus sdk metrics
+  - nexus cloud metrics
+  - nexus oss metrics
+---
+
+:::tip 支持、稳定性及依赖信息
+
+Temporal Nexus 现已面向 [Temporal Cloud](/cloud/nexus) 和 [自托管部署](/production-deployment/self-hosted-guide/nexus) 正式发布[全面可用](/evaluate/development-production-features/release-stages#general-availability)。
+
+:::
+
+
+Nexus 提供 SDK 指标、Cloud 指标和 OSS Cluster 指标，以及集成的[执行调试](/nexus/execution-debugging)功能。
+
+## SDK 指标
+
+[Nexus Worker 发出的 SDK 指标](/references/sdk-metrics)，包括：
+
+- [nexus_poll_no_task](/references/sdk-metrics#nexus_poll_no_task)
+- [nexus_task_schedule_to_start_latency](/references/sdk-metrics#nexus_task_schedule_to_start_latency)
+- [nexus_task_execution_failed\tWorker](/references/sdk-metrics#nexus_task_execution_failed)
+- [nexus_task_execution_latency](/references/sdk-metrics#nexus_task_execution_latency)
+- [nexus_task_endtoend_latency](/references/sdk-metrics#nexus_task_endtoend_latency)
+
+## Cloud 指标
+
+[Temporal Cloud 发出的 Cloud 指标](/cloud/metrics/reference)，包括：
+
+- 调用者命名空间
+  - RespondWorkflowTaskCompleted \- 调度一个 Nexus Operation。
+- 处理器命名空间
+  - PollNexusTaskQueue \- 获取要处理的 [Nexus Task](/tasks#nexus-task)，例如启动一个 Nexus Operation。
+  - RespondNexusTaskCompleted \- 报告 Nexus Task 成功。
+  - RespondNexusTaskFailed \- 报告 Nexus Task 失败。
+
+## OSS Cluster 指标
+
+[OSS Cluster 发出的 Cluster 指标](/references/cluster-metrics#nexus-metrics)，包括：
+
+- History Service 指标
+- 并发限制器指标
+- Frontend Service 指标

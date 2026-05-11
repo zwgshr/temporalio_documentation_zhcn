@@ -1,0 +1,463 @@
+---
+id: testing-suite
+title: 测试 - Go SDK
+sidebar_label: 测试
+toc_max_heading_level: 4
+keywords:
+  - activity
+  - cancellation
+  - event history
+  - go sdk
+  - heartbeat
+  - nexus
+  - replay
+  - testing
+  - timer
+  - workflow
+  - workflow execution
+tags:
+  - Testing
+  - Go SDK
+  - Temporal SDKs
+description: Temporal 应用程序开发指南的测试部分详细说明了用于工作流和集成测试的框架。为工作流和活动创建端到端、集成、单元测试等。每个测试都在隔离环境中运行，确保准确可靠的测试。了解如何模拟和覆盖活动、测试等。
+---
+
+Temporal 应用程序开发指南的测试部分描述了促进工作流和集成测试的框架。
+
+在 Temporal 的上下文中，您可以创建以下类型的自动化测试：
+
+- **端到端：** 运行 Temporal Server 和 Worker 及其所有工作流和活动；从客户端启动工作流并与之交互。
+- **集成：** 介于端到端和单元测试之间的任何内容。
+  - 使用模拟的上下文和其他 SDK 导入运行活动（通常还有网络请求）。
+  - 使用模拟活动运行 Worker，并使用客户端启动工作流。
+  - 使用模拟的 SDK 导入运行工作流。
+- **单元：** 运行工作流或活动代码的一段（一个函数或方法）并模拟其调用的任何代码。
+
+我们通常建议将大多数测试编写为集成测试。
+
+因为测试服务器支持时间跳跃，所以将测试服务器用于端到端测试和带 Worker 的集成测试。
+
+## 测试框架 {#test-frameworks}
+
+Temporal Go SDK 提供了一个测试框架来促进测试工作流实现。
+
+该框架适用于实现单元测试以及工作流逻辑的功能测试。
+
+## 测试设置
+
+要运行单元测试，我们首先定义一个测试套件结构，它通过 `suite.Suite` 吸收 testify 的基本套件功能，并通过 `testsuite.WorkflowTestSuite` 吸收 Temporal 测试框架的套件功能。
+
+因为此测试套件中的每个测试都将测试我们的工作流，所以我们添加一个属性来保存测试环境的实例。这允许我们在设置方法中初始化测试环境。
+
+对于测试工作流，我们使用 `testsuite.TestWorkflowEnvironment`。
+
+```go
+type UnitTestSuite struct {
+	suite.Suite
+	testsuite.WorkflowTestSuite
+
+	env *testsuite.TestWorkflowEnvironment
+}
+```
+
+接下来，我们实现一个 `SetupTest` 方法来在每次测试之前设置一个新的测试环境。
+这样做可以确保每个测试在其自己的隔离沙盒中运行。
+
+```go
+func (s *UnitTestSuite) SetupTest() {
+	s.env = s.NewTestWorkflowEnvironment()
+}
+```
+
+我们还实现一个 `AfterTest` 函数，通过调用 `s.env.AssertExpectations(s.T())` 来断言我们设置的所有模拟确实被调用了。
+可以使用工作流或活动环境中的 `SetTestTimeout` 设置整个测试的超时。
+
+```go
+func (s *UnitTestSuite) AfterTest(suiteName, testName string) {
+	s.env.AssertExpectations(s.T())
+}
+```
+
+最后，我们创建一个 `go test` 命令识别的常规测试函数，并将结构传递给 `suite.Run`。
+
+```go
+func TestUnitTestSuite(t *testing.T) {
+	suite.Run(t, new(UnitTestSuite))
+}
+```
+
+## 测试活动 {#test-activities}
+
+活动可以使用模拟活动环境进行测试，该环境提供了一种模拟活动上下文、监听心跳和取消活动的方法。
+这种行为允许您通过直接调用它来隔离测试活动，而无需创建 Worker 来运行活动。
+
+## 模拟和覆盖活动
+
+在运行工作流的单元测试时，我们希望隔离测试工作流逻辑。此外，我们希望在测试运行期间注入活动错误。测试框架提供了两种支持这些场景的机制：活动模拟和活动覆盖。这两种机制都允许您更改工作流调用的活动的行为，而无需修改实际的工作流代码。
+
+让我们看一个通过“活动模拟”机制模拟失败测试的测试。
+
+```go
+func (s *UnitTestSuite) Test_SimpleWorkflow_ActivityFails() {
+	s.env.OnActivity(SimpleActivity, mock.Anything, mock.Anything).Return(
+	  "", errors.New("SimpleActivityFailure"))
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_failure")
+
+	s.True(s.env.IsWorkflowCompleted())
+
+	err := s.env.GetWorkflowError()
+	s.Error(err)
+	var applicationErr *temporal.ApplicationError
+	s.True(errors.As(err, &applicationErr))
+	s.Equal("SimpleActivityFailure", applicationErr.Error())
+}
+```
+
+此测试模拟了由我们的工作流 `SimpleWorkflow` 调用并返回错误的活动 `SimpleActivity` 的执行。我们通过在测试环境中为返回错误的 `SimpleActivity` 设置模拟来实现这一点。
+
+```go
+s.env.OnActivity(SimpleActivity, mock.Anything, mock.Anything).Return(
+  "", errors.New("SimpleActivityFailure"))
+```
+
+通过设置模拟，我们现在可以通过 `s.env.ExecuteWorkflow(...)` 方法执行工作流，并断言工作流成功完成并返回预期的错误。
+
+简单地将执行模拟为返回所需的值或错误是隔离工作流逻辑的一种非常强大的机制。但是，有时我们希望用替代实现替换活动以支持更复杂的测试场景。假设我们想验证活动是否使用正确的参数调用。
+
+```go
+func (s *UnitTestSuite) Test_SimpleWorkflow_ActivityParamCorrect() {
+	s.env.OnActivity(SimpleActivity, mock.Anything, mock.Anything).Return(
+	  func(ctx context.Context, value string) (string, error) {
+		s.Equal("test_success", value)
+		return value, nil
+	})
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_success")
+
+	s.True(s.env.IsWorkflowCompleted())
+	s.NoError(s.env.GetWorkflowError())
+}
+```
+
+在这个示例中，我们将函数实现作为 `Return` 的参数提供。这允许我们为 `SimpleActivity` 提供替代实现。每当调用活动时，框架都会执行此函数，并将函数返回值作为活动调用的结果传递。
+
+此外，框架将验证“模拟”函数的签名与原始活动函数的签名匹配。
+
+由于这可以是一个完整的函数，这里没有我们能做什么的限制。在这个示例中，我们断言 `value` 参数的内容与我们传递给工作流的 value 参数的内容相同。
+
+### 运行活动 {#run-an-activity}
+
+如果活动引用其上下文，则需要在隔离测试时模拟该上下文。
+
+### 监听心跳 {#listen-to-heartbeats}
+
+当活动发送心跳时，请确保您可以在测试代码中看到心跳，以便您可以验证它们。
+
+### 取消活动 {#cancel-an-activity}
+
+如果活动应该对取消做出反应，您可以通过取消它来测试它是否正确反应。
+
+## 模拟和覆盖 Nexus 操作
+
+模拟 Nexus 操作让您可以测试执行 Nexus 操作的工作流，而无需 Nexus 处理程序来运行实际的 Nexus 操作。您可以使用测试工作流环境模拟 Nexus 操作或覆盖其实现。
+
+考虑一个模拟 Nexus 操作调用的测试。在这个示例中，Nexus 操作被称为 `sample-operation`，输入类型是 `SampleInput`，输出类型是 `SampleOutput`，它属于 Nexus 服务 `sample-service`。
+
+下面的示例模拟了对 Nexus 同步操作的调用，由返回值类型 `*nexus.HandlerStartOperationResultSync[T]` 指示。由于 `OnNexusOperation` 需要知道操作的名称、输入类型和输出类型，而您可能在处理程序端无法访问 Nexus 操作，因此您可以使用 `nexus.NewOperationReference` 创建一个 Nexus 操作引用来表示该操作，而不需要其实现（基本上，它代表 Nexus 操作的签名）。您也可以直接使用该操作而不是创建操作引用（如果您有可用的操作）。
+
+```go
+func (s *UnitTestSuite) Test_SimpleWorkflow_NexusSyncOperation() {
+	s.env.OnNexusOperation(
+		"sample-service",
+		nexus.NewOperationReference[SampleInput, SampleOutput]("sample-operation"),
+		SampleInput{},
+		workflow.NexusOperationOptions{},
+	).Return(
+		&nexus.HandlerStartOperationResultSync[SampleOutput]{
+			Value: SampleOutput{},
+		},
+		nil, // 如果要模拟 ExecuteOperation 调用中的错误
+	)
+	// 您还可以通过调用 After() 来添加延迟以返回模拟值。
+	// 例如：s.env.OnNexusOperation(...).Return(...).After(1*time.Second)
+
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_nexus_operation")
+
+	s.True(s.env.IsWorkflowCompleted())
+	s.NoError(s.env.GetWorkflowError())
+}
+```
+
+除了同步操作，您还可以模拟异步操作。以下示例演示了如何测试执行 Nexus 异步操作的工作流。在这种情况下，返回值类型必须是 `*nexus.HandlerStartOperationResultAsync` 和 `OperationToken`，它可以是您选择的任何字符串。此外，您必须调用 `RegisterNexusAsyncOperationCompletion` 来注册由服务名称、操作名称和操作令牌标识的异步操作的结果。
+
+```go
+func (s *UnitTestSuite) Test_SimpleWorkflow_NexusAsyncOperation() {
+	s.env.OnNexusOperation(
+		"sample-service",
+		nexus.NewOperationReference[SampleInput, SampleOutput]("sample-operation"),
+		SampleInput{},
+		workflow.NexusOperationOptions{},
+	).Return(
+		&nexus.HandlerStartOperationResultAsync{
+			OperationToken: "sample-operation-token",
+		},
+		nil, // 如果要模拟 ExecuteOperation 调用中的错误
+	)
+	err := env.RegisterNexusAsyncOperationCompletion(
+		"sample-service",
+		"sample-operation",
+		"sample-operation-token", // 必须与上面的 OperationToken 匹配
+		SampleOutput{},
+		nil,            // 如果操作中有错误
+		2*time.Second, // 延迟以模拟操作开始后需要的时间
+	)
+	s.NoError(err)
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_nexus_operation")
+
+	s.True(s.env.IsWorkflowCompleted())
+	s.NoError(s.env.GetWorkflowError())
+}
+```
+
+如果您的工作流执行多个 Nexus 异步操作，您可以使用不同的操作令牌分别模拟每个操作，并使用相应的操作令牌注册完成结果。
+
+如果模拟 Nexus 操作不够，并且您需要在执行 Nexus 操作时运行一些自定义逻辑，您可以按如下方式覆盖它。
+
+```go
+func (s *UnitTestSuite) Test_SimpleWorkflow_NexusSyncOperation() {
+	var SampleOperation = nexus.NewSyncOperation(
+		"sample-operation",
+		func(ctx context.Context, input SampleInput, options nexus.StartOperationOptions) (SampleOutput, error) {
+			// 自定义逻辑在这里。
+			return SampleOutput{}, nil
+		},
+	)
+
+	service := nexus.NewService("sample-service")
+	s.NoError(service.Register(SampleOperation))
+	env.RegisterNexusService(service)
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_nexus_operation")
+
+	s.True(s.env.IsWorkflowCompleted())
+	s.NoError(s.env.GetWorkflowError())
+}
+```
+
+以下示例显示如何覆盖 Nexus 异步操作。
+
+```go
+func (s *UnitTestSuite) Test_SimpleWorkflow_NexusSyncOperation() {
+	SampleHandlerWorkflow := func(_ workflow.Context, input SampleInput) (SampleOutput, error) {
+		// 自定义逻辑在这里。
+		return SampleOutput{}, nil
+	}
+	SampleOperation := nexus.NewWorkflowRunOperation(
+		"sample-operation",
+		SampleHandlerWorkflow,
+		func(ctx context.Context, input SampleInput, options nexus.StartOperationOptions) (client.StartWorkflowOptions, error) {
+			// 自定义逻辑以构建 client.StartWorkflowOptions。
+			return client.StartWorkflowOptions{}, nil
+		},
+	)
+
+	service := nexus.NewService("sample-service")
+	s.NoError(service.Register(SampleOperation))
+	env.RegisterNexusService(service)
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_nexus_operation")
+
+	s.True(s.env.IsWorkflowCompleted())
+	s.NoError(s.env.GetWorkflowError())
+}
+```
+
+## 测试工作流 {#test-workflows}
+
+在运行工作流的单元测试时，我们希望隔离测试工作流逻辑。
+我们可以编写的最简单的测试用例是让测试环境执行工作流然后评估结果。
+
+```go
+func (s *UnitTestSuite) Test_SimpleWorkflow_Success() {
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_success")
+
+	s.True(s.env.IsWorkflowCompleted())
+	s.NoError(s.env.GetWorkflowError())
+}
+```
+
+调用 `s.env.ExecuteWorkflow(...)` 执行工作流逻辑以及测试进程中调用的任何活动。`s.env.ExecuteWorkflow(...)` 的第一个参数包含工作流函数，随后的任何参数包含工作流函数声明的自定义输入参数的值。
+
+> 请注意，除非活动调用被模拟或活动实现被替换（请参阅活动模拟和覆盖），否则测试环境将执行实际的活动代码，包括对外部服务的任何调用。
+
+在上述示例中执行工作流后，我们通过调用 `s.env.IsWorkflowCompleted()` 断言工作流完成了。我们还通过断言 `s.env.GetWorkflowError()` 的返回值来断言没有返回错误。如果我们的工作流返回一个值，我们可以通过调用 `s.env.GetWorkflowResult(&value)` 获取该值，并对其值进行额外的断言。
+
+### 查询测试
+
+`TestWorkflowEnvironment` 实例具有一个 `QueryWorkflow()` 方法，允许您查询当前运行的工作流的状态。例如，假设您有一个允许您查询长期运行任务进度的工作流，如下所示。
+
+```go
+func ProgressWorkflow(ctx workflow.Context, percent int) error {
+	logger := workflow.GetLogger(ctx)
+
+	err := workflow.SetQueryHandler(ctx, "getProgress", func(input []byte) (int, error) {
+		return percent, nil
+	})
+	if err != nil {
+		logger.Info("SetQueryHandler failed.", "Error", err)
+		return err
+	}
+
+	for percent = 0; percent<100; percent++ {
+		// 重要！使用 `workflow.Sleep()`，而不是 `time.Sleep()`，因为 Temporal 的
+		// 测试环境不会替换 `time.Sleep()`。
+		workflow.Sleep(ctx, time.Second*1)
+	}
+
+	return nil
+}
+```
+
+此工作流以百分比形式跟踪任务的当前进度，并每秒增加 1%。下面是您可以编写查询此工作流的测试用例的方法。
+请注意，您应该始终在 `ExecuteWorkflow()` 完成后或在 `RegisterDelayedCallback()` 回调中查询工作流，否则您会收到 `runtime error` panic。
+
+```go
+func (s *UnitTestSuite) Test_ProgressWorkflow() {
+	value := 0
+
+	// 10 秒加上缓冲后，进度应为 10。
+	// 请注意，`RegisterDelayedCallback()` 实际上不会让您的测试等待 10 秒！
+	// Temporal 的测试框架在内部推进时间，因此此测试应花费 < 1 秒。
+	s.env.RegisterDelayedCallback(func() {
+		res, err := s.env.QueryWorkflow("getProgress")
+		s.NoError(err)
+		err = res.Get(&value)
+		s.NoError(err)
+		s.Equal(10, value)
+	}, time.Second*10+time.Millisecond*1)
+
+	s.env.ExecuteWorkflow(ProgressWorkflow, 0)
+
+	s.True(s.env.IsWorkflowCompleted())
+
+	// 工作流完成后，进度应始终为 100
+	res, err := s.env.QueryWorkflow("getProgress")
+	s.NoError(err)
+	err = res.Get(&value)
+	s.NoError(err)
+	s.Equal(value, 100)
+}
+```
+
+:::note
+
+`RegisterDelayedCallback` 也可用于发送信号。
+使用"Signal-With-Start"时，将延迟设置为 `0`。
+
+:::
+
+### 如何模拟活动 {#mock-activities}
+
+在单元测试您的工作流时模拟活动调用。
+
+在与 Worker 进行集成测试时，您可以通过向 Worker 提供模拟活动实现来模拟活动。
+
+### 如何跳过时间 {#skip-time}
+
+一些长时间运行的工作流可以持续数月甚至数年。
+实现测试框架允许您的工作流代码跳过时间，并在几秒钟内完成测试，而不是工作流指定的时间量。
+
+例如，如果您的工作流休眠一天，或者活动失败并带有很长的重试间隔，您无需等待整个睡眠期来测试睡眠功能是否正常工作。
+相反，您可以通过向前跳过时间来测试睡眠后发生的事情，并及时完成测试。
+
+大多数 SDK 中包含的测试框架是 Temporal Server 的内存实现，支持时间跳跃。
+时间是 `TestWorkflowEnvironment` 实例的全局属性：跳过时间（自动或手动）适用于所有当前运行的测试。
+如果您需要不同测试的不同时间行为，请按顺序运行测试或使用单独的测试服务器实例运行测试。
+例如，您可以并行运行所有带有自动时间跳跃的测试，然后按顺序运行所有带有手动时间跳跃的测试，然后并行运行所有不带时间跳跃的测试。
+
+#### 设置时间跳跃 {#setting-up}
+
+在您选择的 SDK 中设置时间跳跃测试框架。
+
+{/* #### 自动跳过时间 {#automatic-method} */}
+
+您可以在您选择的 SDK 中自动跳过时间。
+启动一个根据需要跳过时间的测试服务器进程。
+例如，在时间跳跃模式下，计时器（包括睡眠和条件超时）会被快进，除非活动正在运行。
+
+{/* #### 手动跳过时间 {#manual-method} */}
+
+在您选择的 SDK 中手动跳过时间。
+
+#### 在活动中跳过时间 {#skip-time-in-activities}
+
+在您选择的 SDK 中的活动中跳过时间。
+
+## 如何重放工作流执行 {#replay}
+
+重放会重新创建工作流执行的确切状态。
+您可以从其事件历史的开始重放工作流。
+
+重放成功仅当工作流定义与提供的历史在确定性方面兼容时。
+
+当您测试对工作流定义的更改时，我们建议您将以下内容作为 CI 检查的一部分：
+
+1. 确定哪些工作流类型或任务队列（或两者）将成为被测试的 Worker 代码的目标。
+2. 从每个任务队列下载一组有代表性的开放和封闭工作流的事件历史（无论是通过 SDK 客户端还是通过 Temporal CLI 编程方式）。
+3. 通过重放运行事件历史。
+4. 如果重放期间遇到任何错误，则 CI 失败。
+
+以下是获取和重放事件历史的示例：
+
+使用 `worker.WorkflowReplayer` 从其事件历史重放现有工作流执行以复制错误。
+
+例如，以下代码检索工作流的事件历史：
+
+```go
+import (
+	"context"
+
+	"go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/history/v1"
+	"go.temporal.io/sdk/client"
+)
+
+func GetWorkflowHistory(ctx context.Context, client client.Client, id, runID string) (*history.History, error) {
+	var hist history.History
+	iter := client.GetWorkflowHistory(ctx, id, runID, false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	for iter.HasNext() {
+		event, err := iter.Next()
+		if err != nil {
+			return nil, err
+		}
+		hist.Events = append(hist.Events, event)
+	}
+	return &hist, nil
+}
+```
+
+然后可以使用此历史来重放。
+例如，以下代码创建一个 `WorkflowReplayer` 并注册 `YourWorkflow` 工作流函数。
+然后调用 `ReplayWorkflowHistory` 来重放事件历史并返回错误代码。
+
+```go
+import (
+	"context"
+
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
+)
+
+func ReplayWorkflow(ctx context.Context, client client.Client, id, runID string) error {
+	hist, err := GetWorkflowHistory(ctx, client, id, runID)
+	if err != nil {
+		return err
+	}
+	replayer := worker.NewWorkflowReplayer()
+	replayer.RegisterWorkflow(YourWorkflow)
+	return replayer.ReplayWorkflowHistory(nil, hist)
+}
+```
+
+上面的代码将导致 Worker 使用原始事件历史重新执行工作流的工作流函数。
+如果遵循了明显不同的代码路径或某些代码导致死锁，则会在错误代码中返回。
+在本地重放工作流执行是查看给定输入和事件采取的确切代码路径的好方法。
+
+您可以通过注册所有需要的工作流实现然后重复调用 `ReplayWorkflowHistory` 来重放多个事件历史。

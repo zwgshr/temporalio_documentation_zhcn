@@ -1,0 +1,147 @@
+---
+id: run-worker-process
+title: Run Worker processes - PHP SDK
+description: Shows how to run Worker processes with the PHP SDK
+sidebar_label: Worker 进程
+slug: /develop/php/workers/run-worker-process
+toc_max_heading_level: 3
+tags:
+  - PHP SDK
+  - Temporal SDKs
+  - Worker
+---
+
+## 如何运行 Worker 进程 {#run-a-dev-worker}
+
+[Worker 进程](/workers#worker-process) 是执行 Workflow 函数和 Activity 函数的地方。
+
+- Worker 进程中的每个 [Worker 实体](/workers#worker-entity) 必须注册它可能执行的确切 Workflow 类型和 Activity 类型。
+- 每个 Worker 实体还必须将自己关联到一个且仅一个 [Task Queue](/task-queue)。
+- 轮询相同 Task Queue 的每个 Worker 实体必须使用相同的 Workflow 类型和 Activity 类型进行注册。
+
+[Worker 实体](/workers#worker-entity) 是 Worker 进程内监听特定 Task Queue 的组件。
+
+尽管单个 Worker 进程中可以有多个 Worker 实体，但单个 Worker 实体 Worker 进程可能完全足够。
+更多信息，请参阅 [Worker 调优指南](/develop/worker-performance)。
+
+Worker 实体包含 Workflow Worker 和/或 Activity Worker，它们分别推动 Workflow 执行和 Activity 执行。
+
+[RoadRunner 应用服务器](https://roadrunner.dev/) 将根据提供的 `.rr.yaml` 配置启动多个 Temporal PHP Worker 进程。
+
+每个 Worker 可能连接到一个或多个 Task Queue。
+Worker 轮询 _Temporal Service_ 获取任务，执行这些任务，然后将任务执行结果返回给 _Temporal Service_。
+
+Worker 代码由 Temporal 客户开发、部署和运营。
+要创建 worker，请使用 `Temporal\WorkerFactory`：
+
+```php
+<?php
+
+declare(strict_types=1);
+
+use Temporal\WorkerFactory;
+
+ini_set('display_errors', 'stderr');
+include "vendor/autoload.php";
+
+// factory 启动并运行特定于任务队列的 activity 和 workflow workers
+$factory = WorkerFactory::create();
+
+// Worker 监听 Task Queue 并托管 workflow 和 activity 实现。
+$worker = $factory->newWorker();
+
+// Workflow 是有状态的。因此您需要一个类型来创建实例。
+$worker->registerWorkflowTypes(App\DemoWorkflow::class);
+
+// Activities 是无状态且线程安全的。因此使用共享实例。
+$worker->registerActivity(App\DemoActivity::class);
+
+// 如果 activity 类需要一些外部依赖，请提供一个回调工厂。
+// 工厂应该是一个可调用对象，它接受一个 ReflectionClass 实例，
+// 该实例代表应创建的 activity 类。
+$worker->registerActivity(App\DemoActivity::class, fn(ReflectionClass $class) => $container->create($class->getName()));
+
+// 启动主循环
+$factory->run();
+```
+
+您可以使用 `WorkerFactory`->`newWorker` 的第一个参数配置任务队列名称：
+
+```php
+$worker = $factory->newWorker('your-task-queue');
+```
+
+如前所述，您可以在单个 Worker 进程内创建任意多个 Task Queue 连接。
+
+要配置其他 WorkerOptions，请使用 `Temporal\Worker\WorkerOptions`：
+
+```php
+use Temporal\Worker\WorkerOptions;
+
+$worker = $factory->newWorker(
+    'your-task-queue',
+    WorkerOptions::new()
+        ->withMaxConcurrentWorkflowTaskPollers(10),
+);
+```
+
+确保在应用服务器配置中指向 Worker 文件：
+
+```yaml
+rpc:
+  listen: tcp://127.0.0.1:6001
+
+server:
+  command: 'php worker.php'
+
+temporal:
+  address: 'temporal:7233'
+  activities:
+    num_workers: 10
+```
+
+> 您可以使用相同的服务器设置提供 HTTP 端点。
+
+要向 RoadRunner 提供 [API 密钥](/cloud/api-keys)，请在创建 WorkerFactory 时使用 `ServiceCredentials` DTO：
+
+```php
+use Temporal\Worker\ServiceCredentials;
+
+$workerFactory = \Temporal\WorkerFactory::create(
+    credentials: ServiceCredentials::create()->withApiKey('your-api-key'),
+);
+```
+
+[如何配置连接到 Temporal Cloud](/develop/php/client/temporal-client#connect-to-temporal-cloud)
+
+### 如何注册类型 {#register-types}
+
+所有监听相同 Task Queue 名称的 Worker 必须注册为处理完全相同的 Workflow 类型和 Activity 类型。
+
+如果 Worker 为其不知道的 Workflow 类型或 Activity 类型轮询任务，则该任务失败。
+但是，任务的失败不会导致相关 Workflow 执行失败。
+
+Worker 监听 Task Queue 并托管 Workflow 和 Activity 实现：
+
+```php
+// Workflow 是有状态的。因此您需要一个类型来创建实例：
+$worker->registerWorkflowTypes(App\DemoWorkflow::class);
+// Activities 是无状态且线程安全的：
+$worker->registerActivity(App\DemoActivity::class);
+```
+
+如果 activity 类需要一些外部依赖，请提供一个回调工厂。
+工厂应该是一个可调用对象，它接受一个 ReflectionClass 实例，该实例代表应创建的 activity 类。
+
+```php
+$worker->registerActivity(
+    App\DemoActivity::class,
+    fn(ReflectionClass $class) => $container->create($class->getName())
+);
+```
+
+如果您想在 activity 完成后清理一些资源，可以注册一个终结器。此回调在每次 activity 调用后调用：
+
+```php
+$worker->registerActivityFinalizer(fn() => $kernel->shutdown());
+```

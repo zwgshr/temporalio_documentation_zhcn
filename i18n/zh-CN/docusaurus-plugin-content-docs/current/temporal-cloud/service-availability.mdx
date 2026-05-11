@@ -1,0 +1,65 @@
+---
+id: service-availability
+title: Service availability - Temporal Cloud
+sidebar_label: 可用性
+description: Temporal Cloud 通过可调整的吞吐量限制和强大的延迟目标，在多个云提供商区域提供高可用性和低延迟。如需更多详情，请联系我们。
+slug: /cloud/service-availability
+toc_max_heading_level: 4
+keywords:
+  - explanation
+  - operations
+  - temporal cloud
+  - throughput
+tags:
+  - Temporal Cloud
+---
+
+Temporal Cloud 的操作范围包括吞吐量、延迟和限制。
+服务区域列在[此页面](/cloud/regions)上。
+如果您需要更多详情，[联系我们](https://pages.temporal.io/contact-us)。
+
+## 吞吐量预期 {#throughput}
+
+**使用 Temporal Cloud 可以获得什么样的吞吐量？**
+
+Temporal 中每个命名空间都有一个速率限制，以[操作](/cloud/pricing#action)每秒衡量。
+Temporal 提供两种不同的模式来调整容量：按需容量或预置容量。
+使用按需容量，命名空间容量会随使用情况自动增加。
+使用预置容量，您可以通过请求 Temporal 资源单元 (TRU) 来控制容量限制。
+
+:::tip 支持、稳定性和依赖信息
+
+预置容量目前处于[公测](/evaluate/development-production-features/release-stages#public-preview)阶段。
+
+:::
+
+## 延迟服务级别目标 (SLO) {#latency}
+
+**从 Temporal Cloud 可以获得什么样的延迟？**
+
+Temporal Cloud 每个区域的 p99 延迟 SLO 为 200ms。
+
+正常 Worker 请求（命令和轮询）的相同 SLO 适用于调用方和处理方命名空间中的 Nexus。
+
+### 历史延迟数据
+
+一周内启动和发送信号工作流执行的延迟如下：
+
+#### 2026 年 1 月
+
+| 操作                            |  p50   | p90  |  p99 |
+| :----------------------------- | :----: | :--: | ---: |
+| `StartWorkflowExecution`        | 14ms | 21ms | 69ms |
+| `SignalWorkflowExecution`       | 11ms | 19ms | 46ms |
+| `SignalWithStartWorkflowExecution` | 19ms | 37ms | 95ms |
+
+#### 2024 年 3 月
+
+| 操作                            | p90  |  p99 |
+| :----------------------------- | :--: | ---: |
+| `StartWorkflowExecution`        | 24ms | 54ms |
+| `SignalWorkflowExecution`       | 14ms | 40ms |
+| `SignalWithStartWorkflowExecution` | 24ms | 61ms |
+
+从 Temporal Client 观察到的延迟受其他系统组件影响，如编解码器服务器、出口代理和网络本身。
+此外，对同一工作流执行的并发操作可能导致更高的延迟。

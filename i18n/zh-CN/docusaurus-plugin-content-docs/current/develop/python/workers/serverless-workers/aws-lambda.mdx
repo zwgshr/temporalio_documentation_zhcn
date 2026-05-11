@@ -1,0 +1,231 @@
+---
+id: aws-lambda
+title: AWS Lambda 上的无服务器 Worker - Python SDK
+sidebar_label: AWS Lambda 上的无服务器 Worker
+description: 使用 Python SDK lambda_worker 包编写在 AWS Lambda 上运行的 Temporal Worker。
+slug: /develop/python/workers/serverless-workers/aws-lambda
+toc_max_heading_level: 4
+keywords:
+  - serverless
+  - lambda
+  - aws
+  - python sdk
+  - worker
+  - serverless worker
+tags:
+  - Workers
+  - Python SDK
+  - 无服务器
+  - AWS Lambda
+---
+
+:::tip 支持、稳定性和依赖信息
+
+无服务器 Worker 处于[预发布](/evaluate/development-production-features/release-stages#pre-release)阶段。
+
+API 是实验性的，可能会有向后不兼容的更改。
+
+:::
+
+`lambda_worker` contrib 包允许你在 AWS Lambda 上运行 Temporal 无服务器 Worker。
+将你的 Worker 代码部署为 Lambda 函数，Temporal Cloud 会在任务到达时调用它。
+每次调用都会启动一个 Worker、轮询任务，然后在可配置的调用截止时间之前正常关闭。
+你注册 Workflow 和 Activity 的方式与标准 Worker 相同。
+
+有关涵盖 AWS IAM 设置、计算配置和验证的完整端到端部署指南，请参阅[部署无服务器 Worker](/production-deployment/worker-deployments/serverless-workers)。
+
+## 在 Lambda 中创建和运行 Worker {#create-and-run}
+
+使用 `run_worker` 函数创建一个运行 Temporal Worker 的 Lambda 处理程序。
+传递一个 `WorkerDeploymentVersion` 和一个配置回调，用于注册你的 Workflow 和 Activity。
+
+<!--SNIPSTART python-lambda-worker {"selectedLines": ["1-3", "5-11", "13-18"], "highlightedLines": "15-18"}-->
+[lambda_worker/lambda_function.py](https://github.com/temporalio/samples-python/blob/lambda-worker/lambda_worker/lambda_function.py)
+```py {15-18}
+from activities import hello_activity
+from temporalio.common import WorkerDeploymentVersion
+from temporalio.contrib.aws.lambda_worker import LambdaWorkerConfig, run_worker
+# ...
+from workflows import TASK_QUEUE, SampleWorkflow
+
+
+def configure(config: LambdaWorkerConfig) -> None:
+    config.worker_config["task_queue"] = TASK_QUEUE
+    config.worker_config["workflows"] = [SampleWorkflow]
+    config.worker_config["activities"] = [hello_activity]
+# ...
+
+
+lambda_handler = run_worker(
+    WorkerDeploymentVersion(deployment_name="my-app", build_id="build-1"),
+    configure,
+)
+```
+<!--SNIPEND-->
+
+`run_worker` 接受一个 `WorkerDeploymentVersion` 和一个配置回调，并返回一个 Lambda 处理程序。
+`WorkerDeploymentVersion` 标识此 Worker 的[Worker 部署](/worker-versioning#deployments)和[构建 ID](/worker-versioning#deployment-versions)。
+部署名称将相关 Worker 跨版本分组，构建 Id 标识你的 Worker 代码的特定发布版本。
+无服务器 Worker 需要 Worker 版本控制。
+
+`configure` 回调接收一个 `LambdaWorkerConfig` 数据类，其字段已使用 Lambda 适当的默认值预填充。
+通过 `worker_config` 设置任务队列、Workflow 和 Activity，它接受与 `Worker` 构造函数相同的关键字参数。
+
+每个 Workflow 必须有[版本控制行为](/worker-versioning#versioning-behaviors)，可以是 `PINNED` 或 `AUTO_UPGRADE`。
+在 `@workflow.defn` 装饰器中为每个 Workflow 设置，或在 worker config 中使用 `default_versioning_behavior` 设置 worker 级别默认值。
+
+```python {5}
+from temporalio import workflow
+from temporalio.common import VersioningBehavior
+
+
+@workflow.defn(versioning_behavior=VersioningBehavior.PINNED)
+class MyWorkflow:
+    @workflow.run
+    async def run(self, input: str) -> str:
+        ...
+```
+
+## 配置 Temporal 连接 {#configure-connection}
+
+`lambda_worker` 包自动从 TOML 配置文件和环境变量加载 Temporal client 配置。有关更多详细信息，请参阅[环境配置](/develop/environment-configuration)。
+
+配置文件按以下顺序解析：
+
+1. `TEMPORAL_CONFIG_FILE` 环境变量（如果已设置）。
+2. `$LAMBDA_TASK_ROOT` 中的 `temporal.toml`（通常为 `/var/task`）。
+3. 当前工作目录中的 `temporal.toml`。
+
+该文件是可选的。如果不存在，则仅使用环境变量。
+
+加密敏感值（如 TLS 密钥或 API 密钥）。有关选项，请参阅 [AWS 文档](https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars-encryption.html)。
+
+## 调整 Lambda 的 Worker 默认值 {#lambda-tuned-defaults}
+
+`lambda_worker` 包应用适合短命 Lambda 调用的保守默认值。这些默认值与标准 Worker 默认值不同，以避免在受限环境中过度提交资源。
+
+| 设置 | Lambda 默认值 |
+|---|---|
+| `max_concurrent_activities` | 2 |
+| `max_concurrent_workflow_tasks` | 10 |
+| `max_concurrent_local_activities` | 2 |
+| `max_concurrent_nexus_tasks` | 5 |
+| `workflow_task_poller_behavior` | `SimpleMaximum(2)` |
+| `activity_task_poller_behavior` | `SimpleMaximum(1)` |
+| `nexus_task_poller_behavior` | `SimpleMaximum(1)` |
+| `graceful_shutdown_timeout` | 5 秒 |
+| `max_cached_workflows` | 30 |
+| `disable_eager_activity_execution` | 始终为 `True` |
+| `shutdown_deadline_buffer` | 7 秒 |
+
+`disable_eager_activity_execution` 始终为 `True`，无法覆盖。
+Eager Activities 需要持久连接，而 Lambda 调用不会维护持久连接。
+
+`shutdown_deadline_buffer` 是 `lambda_worker` 包特有的。
+它控制 Worker 在 Lambda 截止时间之前多长时间开始正常关闭。
+默认为 `graceful_shutdown_timeout` + 2 秒。
+
+如果你的 Worker 处理长时间运行的 Activity，请同时增加 `graceful_shutdown_timeout`、`shutdown_deadline_buffer` 和 Lambda 调用截止时间（`--timeout`）。
+有关这些值如何关联的指导，请参阅[长时间运行 Activity 调优](/serverless-workers#tuning-for-long-running-activities)。
+
+## 使用 OpenTelemetry 添加可观测性 {#add-observability}
+
+`lambda_worker.otel` 模块提供了针对 [AWS Distro for OpenTelemetry (ADOT)](https://aws-otel.github.io/docs/getting-started/lambda) Lambda 层的 OpenTelemetry 集成，默认已为该层配置。
+启用此功能后，Worker 会为 Workflow 和 Activity 执行发出 SDK 指标和分布式追踪。
+ADOT Lambda 层收集此遥测数据，可以将追踪转发到 AWS X-Ray，将指标发送到 Amazon CloudWatch。
+
+底层指标和追踪与 Python SDK 在任何环境中发出的相同。
+有关一般可观测性概念和可用指标的完整列表，请参阅[可观测性 - Python SDK](/develop/python/platform/observability)和 [SDK 指标参考](/references/sdk-metrics)。
+
+<!--SNIPSTART python-lambda-worker-->
+[lambda_worker/lambda_function.py](https://github.com/temporalio/samples-python/blob/lambda-worker/lambda_worker/lambda_function.py)
+```py
+from activities import hello_activity
+from temporalio.common import WorkerDeploymentVersion
+from temporalio.contrib.aws.lambda_worker import LambdaWorkerConfig, run_worker
+from temporalio.contrib.aws.lambda_worker.otel import apply_defaults
+from workflows import TASK_QUEUE, SampleWorkflow
+
+
+def configure(config: LambdaWorkerConfig) -> None:
+    config.worker_config["task_queue"] = TASK_QUEUE
+    config.worker_config["workflows"] = [SampleWorkflow]
+    config.worker_config["activities"] = [hello_activity]
+    apply_defaults(config)
+
+
+lambda_handler = run_worker(
+    WorkerDeploymentVersion(deployment_name="my-app", build_id="build-1"),
+    configure,
+)
+```
+<!--SNIPEND-->
+
+`apply_defaults` 同时配置指标和追踪。
+默认情况下，遥测数据发送到 `localhost:4317`，这是 ADOT Lambda 层的默认收集器端点。
+
+要收集此遥测数据，请将 [ADOT Python Lambda 层](https://aws-otel.github.io/docs/getting-started/lambda/lambda-python)附加到你的 Lambda 函数。
+该层包括自动检测和一个 OpenTelemetry Collector，它在 `localhost:4317` 接收遥测数据，并将追踪转发到 AWS X-Ray，将指标发送到 Amazon CloudWatch。
+
+默认 Collector 配置不会将 OpenTelemetry Protocol (OTLP) 数据路由到追踪管道。
+你必须提供自定义 Collector 配置，将 OTLP 接收器连接到追踪和指标管道。
+在 Lambda 部署包中捆绑以下 `otel-collector-config.yaml`：
+
+<!--SNIPSTART python-lambda-worker-otel-collector-config-->
+[lambda_worker/otel-collector-config.yaml](https://github.com/temporalio/samples-python/blob/lambda-worker/lambda_worker/otel-collector-config.yaml)
+```yaml
+receivers:
+    otlp:
+        protocols:
+            grpc:
+                endpoint: "localhost:4317"
+            http:
+                endpoint: "localhost:4318"
+
+exporters:
+    debug:
+    awsxray:
+        region: us-west-2
+    awsemf:
+        # AWS EMF exporter for metrics
+        # These are example configurations
+        namespace: TemporalWorkerMetrics
+        log_group_name: /aws/lambda/<your-function-name>
+        region: us-west-2
+        dimension_rollup_option: NoDimensionRollup
+        resource_to_telemetry_conversion:
+            enabled: true
+
+service:
+    pipelines:
+        traces:
+            receivers: [otlp]
+            exporters: [awsxray, debug]
+        metrics:
+            receivers: [otlp]
+            exporters: [awsemf]
+    telemetry:
+        logs:
+            level: debug
+        metrics:
+            address: localhost:8888
+```
+<!--SNIPEND-->
+
+在 Lambda 函数上设置以下环境变量：
+
+- `OPENTELEMETRY_COLLECTOR_CONFIG_FILE=/var/task/otel-collector-config.yaml`
+
+在 Lambda 函数上启用 X-Ray 主动追踪：
+
+```bash
+aws lambda update-function-configuration \
+  --function-name <your-function-name> \
+  --tracing-config Mode=Active
+```
+
+Lambda 执行角色必须具有写入 X-Ray 和 CloudWatch 的权限。
+附加 [`AWSXRayDaemonWriteAccess`](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AWSXRayDaemonWriteAccess.html) 托管策略，或添加 `xray:PutTraceSegments`、`xray:PutTelemetryRecords` 和 `cloudwatch:PutMetricData` 权限。
+如果没有这些权限，Collector 会静默失败，并且不会出现遥测数据。
+
+如果你只需要指标或追踪，请分别使用 `build_metrics_telemetry_config` 或 `apply_tracing`。

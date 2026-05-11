@@ -1,0 +1,427 @@
+---
+id: standalone-activities
+title: 独立 Activity - Java SDK
+sidebar_label: 独立 Activity
+toc_max_heading_level: 4
+keywords:
+  - standalone activity
+  - activity execution
+  - execute activity
+  - activity handle
+  - list activities
+  - count activities
+  - java sdk
+tags:
+  - Activities
+  - Temporal Client
+  - Java SDK
+  - Temporal SDKs
+description: 使用 Temporal Java SDK 独立执行 Activity，无需 Workflow。
+---
+
+:::tip 支持、稳定性及依赖信息
+
+Temporal Java SDK 对 [独立 Activity](/standalone-activity) 的支持处于
+[预发布](/evaluate/development-production-features/release-stages#pre-release) 阶段。
+
+:::
+
+独立 Activity 是独立运行的 Activity，不受 Workflow 编排。
+您不是从 Workflow 定义中启动 Activity，而是使用 `ActivityClient` 直接从 Temporal Client 启动独立 Activity。
+
+编写 Activity 并将其注册到 Worker 的方式与 [Workflow Activity](/develop/java/activities/basics) 完全相同。
+唯一的区别是您直接从 Temporal Client 执行独立 Activity。
+
+本页面涵盖以下内容：
+
+- [开始使用独立 Activity](#get-started)
+- [定义您的 Activity](#define-activity)
+- [运行注册了 Activity 的 Worker](#run-worker)
+- [执行独立 Activity](#execute-activity)
+- [启动独立 Activity 而不等待结果](#start-activity)
+- [获取现有独立 Activity 的句柄](#get-activity-handle)
+- [等待独立 Activity 的结果](#get-activity-result)
+- [列出独立 Activity](#list-activities)
+- [统计独立 Activity](#count-activities)
+- [使用 Temporal Cloud 运行独立 Activity](#run-standalone-activities-temporal-cloud)
+
+:::note
+
+本文档使用
+[standaloneactivities](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/standaloneactivities)
+示例的源代码。
+
+:::
+
+## 开始使用独立 Activity {#get-started}
+
+前置条件：
+
+- **Java** 8+
+
+- **Temporal Java SDK** (v1.35.0 或更高版本)。请参阅 [Java Quickstart](/develop/java/set-up-your-local-java) 获取
+  安装说明。
+
+- **Temporal CLI** v1.7.0 或更高版本
+
+  使用 Homebrew 安装：
+
+  ```bash
+  brew install temporal
+  ```
+
+  或参阅 [Temporal CLI 安装指南](/cli#install) 获取其他平台说明。
+
+  验证安装：
+
+  ```bash
+  temporal --version
+  ```
+
+启动 Temporal 开发服务器：
+
+```
+temporal server start-dev
+```
+
+此命令自动启动带 Web UI 的 Temporal 开发服务器，并创建 `default` 命名空间。
+它使用内存数据库，因此不要将其用于实际用例。
+
+
+:::info Temporal Cloud
+
+本页的所有代码示例使用
+[`ClientConfigProfile.load()`](https://www.javadoc.io/doc/io.temporal/temporal-envconfig/latest/io/temporal/envconfig/ClientConfigProfile.html)
+来配置 Temporal Client 连接。它响应[环境变量](/references/client-environment-configuration) 和 [TOML 配置文件](/references/client-environment-configuration)，因此相同的代码可以用于本地开发服务器和 Temporal Cloud，无需更改。请参阅下面的[使用 Temporal Cloud 运行独立 Activity](#run-standalone-activities-temporal-cloud)。
+
+:::
+
+Temporal Server 现在可以在 `localhost:7233` 上接受客户端连接，Temporal Web UI 现在可以在 [http://localhost:8233](http://localhost:8233) 访问。独立 Activity 可从页面左上方附近的导航栏项目访问：
+
+<img src="/img/standalone-activities-ui-nav.png" alt="Standalone Activities Web UI nav bar item" height="336" />
+
+克隆 [samples-java](https://github.com/temporalio/samples-java) 仓库以跟随学习：
+
+```bash
+git clone https://github.com/temporalio/samples-java.git
+cd samples-java
+```
+
+该示例由 `standaloneactivities` 包中的独立程序组成：
+
+```
+core/src/main/java/io/temporal/samples/standaloneactivities/
+├── GreetingActivities.java       # Activity 接口
+├── GreetingActivitiesImpl.java   # Activity 实现
+├── StandaloneActivityWorker.java # 处理 activity task 的 Worker
+├── ExecuteActivity.java          # 启动 activity 并等待结果
+├── StartActivity.java            # 启动 activity 而不阻塞
+├── ListActivities.java           # 列出 activity 执行
+└── CountActivities.java          # 统计 activity 执行
+```
+
+## 定义您的 Activity {#define-activity}
+
+Temporal Java SDK 中的 Activity 是一个用 `@ActivityInterface` 注解的接口，
+方法用 `@ActivityMethod` 注解。定义独立 Activity 的方式与定义由 Workflow 编排的 Activity 完全相同。
+实际上，相同的 Activity 既可以作为独立 Activity 执行，也可以作为 Workflow Activity 执行。
+
+[GreetingActivities.java](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/standaloneactivities/GreetingActivities.java)
+
+```java
+@ActivityInterface
+public interface GreetingActivities {
+
+  @ActivityMethod
+  String composeGreeting(String greeting, String name);
+}
+```
+
+[GreetingActivitiesImpl.java](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/standaloneactivities/GreetingActivitiesImpl.java)
+
+```java
+public class GreetingActivitiesImpl implements GreetingActivities {
+
+  private static final Logger log = LoggerFactory.getLogger(GreetingActivitiesImpl.class);
+
+  @Override
+  public String composeGreeting(String greeting, String name) {
+    log.info("Composing greeting...");
+    return greeting + ", " + name + "!";
+  }
+}
+```
+
+## 运行注册了 Activity 的 Worker {#run-worker}
+
+为独立 Activity 运行 Worker 与为 Workflow Activity 运行 Worker 相同——您创建 `WorkerFactory`，
+注册 Activity 实现，然后调用 `factory.start()`。Worker 不需要知道 Activity 是从 Workflow 还是作为独立 Activity 调用。
+有关 Worker 设置和配置选项的更多详细信息，请参阅[如何运行 Worker](/develop/java/workers/run-worker-process)。
+
+[StandaloneActivityWorker.java](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/standaloneactivities/StandaloneActivityWorker.java)
+
+```java
+ClientConfigProfile profile = ClientConfigProfile.load();
+WorkflowServiceStubs service =
+    WorkflowServiceStubs.newServiceStubs(profile.toWorkflowServiceStubsOptions());
+
+WorkflowClient client = WorkflowClient.newInstance(service, profile.toWorkflowClientOptions());
+WorkerFactory factory = WorkerFactory.newInstance(client);
+Worker worker = factory.newWorker(TASK_QUEUE);
+worker.registerActivitiesImplementations(new GreetingActivitiesImpl());
+factory.start();
+System.out.println("Worker running on task queue: " + TASK_QUEUE);
+```
+
+打开一个新的终端，导航到 `samples-java` 目录，并运行 Worker：
+
+```bash
+./gradlew -q execute -PmainClass=io.temporal.samples.standaloneactivities.StandaloneActivityWorker
+```
+
+保持此终端运行——Worker 需要保持运行以处理 activity。
+
+## 执行独立 Activity {#execute-activity}
+
+使用
+[`ActivityClient.execute()`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/ActivityClient.html)
+执行独立 Activity 并阻塞直到完成。从您的应用程序代码调用此方法，而不是从 Workflow 定义内部调用。
+这会将您的独立 Activity 持久化排入 Temporal Server，等待它在 Worker 上执行，然后返回类型化结果。
+
+[ExecuteActivity.java](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/standaloneactivities/ExecuteActivity.java)
+
+```java
+ActivityClient client =
+    ActivityClient.newInstance(
+        service,
+        ActivityClientOptions.newBuilder().setNamespace(profile.getNamespace()).build());
+
+StartActivityOptions options =
+    StartActivityOptions.newBuilder()
+        .setId(ACTIVITY_ID)
+        .setTaskQueue(TASK_QUEUE)
+        .setStartToCloseTimeout(Duration.ofSeconds(10))
+        .build();
+
+String result =
+    client.execute(
+        GreetingActivities.class,
+        GreetingActivities::composeGreeting,
+        options,
+        "Hello",
+        "World");
+System.out.println("Activity result: " + result);
+```
+
+类型化的 `execute()` API 接受 Activity 接口类和一个未绑定的方法引用。SDK
+使用该方法引用在运行时推断 Activity 类型名称和结果类型。您也可以
+通过字符串类型名称调用 Activity：
+
+```java
+// Using a string type name
+String result = client.execute("ComposeGreeting", String.class, options, "Hello", "World");
+```
+
+`StartActivityOptions` 需要 `id`、`taskQueue`，以及 `startToCloseTimeout` 或
+`scheduleToCloseTimeout` 中的至少一个。
+
+运行它：
+
+1. 确保 Temporal Server 正在运行（从上方的[开始使用](#get-started)步骤）。
+2. 确保 Worker 正在运行（从上方的[运行 Worker](#run-worker)步骤）。
+3. 打开一个新的终端，导航到 `samples-java` 目录，并运行：
+
+```bash
+./gradlew -q execute -PmainClass=io.temporal.samples.standaloneactivities.ExecuteActivity
+```
+
+或使用 Temporal CLI：
+
+```bash
+./temporal activity execute \
+  --type ComposeGreeting \
+  --activity-id standalone-activity-id \
+  --task-queue standalone-activity-task-queue \
+  --start-to-close-timeout 10s \
+  --input '"Hello"' \
+  --input '"World"'
+```
+
+## 启动独立 Activity 而不等待结果 {#start-activity}
+
+启动独立 Activity 意味着向 Temporal Server 发送请求以持久化您的 Activity 作业，
+而不等待它被 Worker 执行。
+
+使用
+[`ActivityClient.start()`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/ActivityClient.html)
+启动独立 Activity 并获取句柄，而不等待结果：
+
+[StartActivity.java](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/standaloneactivities/StartActivity.java)
+
+```java
+ActivityHandle<String> handle =
+    client.start(
+        GreetingActivities.class,
+        GreetingActivities::composeGreeting,
+        options,
+        "Hello",
+        "World");
+System.out.println("Started activity ID: " + ACTIVITY_ID);
+
+// Wait for the result later
+String result = handle.getResult();
+System.out.println("Activity result: " + result);
+```
+
+在 Temporal Server 和 Worker 运行时，在 `samples-java` 目录中打开一个新的终端并
+运行：
+
+```bash
+./gradlew -q execute -PmainClass=io.temporal.samples.standaloneactivities.StartActivity
+```
+
+或使用 Temporal CLI：
+
+```bash
+./temporal activity start \
+  --type ComposeGreeting \
+  --activity-id standalone-activity-id \
+  --task-queue standalone-activity-task-queue \
+  --start-to-close-timeout 10s \
+  --input '"Hello"' \
+  --input '"World"'
+```
+
+## 获取现有独立 Activity 的句柄 {#get-activity-handle}
+
+使用 `client.getHandle()` 创建指向前面启动的独立 Activity 的类型化句柄：
+
+```java
+ActivityHandle<String> handle =
+    client.getHandle("standalone-activity-id", null, String.class);
+```
+
+传递 `null` 作为 run ID 以针对给定 activity ID 的最新运行。然后您可以使用该
+句柄等待结果、描述、取消或终止 Activity。
+
+## 等待独立 Activity 的结果 {#get-activity-result}
+
+在底层，调用 `client.execute()` 等同于调用 `client.start()` 以持久化
+排入独立 Activity，然后调用 `handle.getResult()` 阻塞直到 Activity
+完成并返回结果：
+
+```java
+String result = handle.getResult();
+```
+
+要异步等待而不阻塞调用线程，请使用 `handle.getResultAsync()`，它
+返回一个 `CompletableFuture<R>`：
+
+```java
+CompletableFuture<String> future = handle.getResultAsync();
+```
+
+或使用 Temporal CLI 按 Activity ID 等待结果：
+
+```bash
+./temporal activity result --activity-id standalone-activity-id
+```
+
+## 列出独立 Activity {#list-activities}
+
+使用
+[`client.listExecutions()`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/ActivityClient.html)
+列出匹配[列表过滤器](/list-filter)查询的独立 Activity 执行。结果是一个
+`Stream<ActivityExecutionMetadata>`，在流被消费时按需从服务器获取页面。
+
+这些 API 仅返回独立 Activity 执行。运行在 Workflow 中的 Activity 不包含在内。
+
+[ListActivities.java](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/standaloneactivities/ListActivities.java)
+
+```java
+client
+    .listExecutions("TaskQueue = '" + TASK_QUEUE + "'")
+    .forEach(
+        info ->
+            System.out.printf(
+                "ActivityID: %s, Type: %s, Status: %s%n",
+                info.getActivityId(), info.getActivityType(), info.getStatus()));
+```
+
+运行它：
+
+```bash
+./gradlew -q execute -PmainClass=io.temporal.samples.standaloneactivities.ListActivities
+```
+
+或使用 Temporal CLI：
+
+```bash
+./temporal activity list
+```
+
+查询参数接受与 [Workflow 可视性](/visibility) 相同的[列表过滤器](/list-filter)语法。例如，`ActivityType = 'composeGreeting' AND Status = 'Running'`。
+
+## 统计独立 Activity {#count-activities}
+
+使用
+[`client.countExecutions()`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/ActivityClient.html)
+统计匹配[列表过滤器](/list-filter)查询的独立 Activity 执行。这将返回
+执行（运行中、已完成、失败等）的总数——而不是排队任务的数量。
+其工作方式与统计 Workflow 执行相同。
+
+[CountActivities.java](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/standaloneactivities/CountActivities.java)
+
+```java
+ActivityExecutionCount resp = client.countExecutions("TaskQueue = '" + TASK_QUEUE + "'");
+System.out.println("Total activities: " + resp.getCount());
+resp.getGroups()
+    .forEach(
+        group ->
+            System.out.println("Group " + group.getGroupValues() + ": " + group.getCount()));
+```
+
+运行它：
+
+```bash
+./gradlew -q execute -PmainClass=io.temporal.samples.standaloneactivities.CountActivities
+```
+
+或使用 Temporal CLI：
+
+```bash
+./temporal activity count
+```
+
+## 使用 Temporal Cloud 运行独立 Activity {#run-standalone-activities-temporal-cloud}
+
+本页的代码示例使用 `ClientConfigProfile.load()`，因此相同的代码适用于
+Temporal Cloud——只需通过环境变量或 TOML 配置文件配置连接。无需代码
+更改。
+
+有关连接 Temporal Cloud 的分步指南，包括命名空间创建、证书
+生成和 Cloud UI 中的身份验证设置，请参阅
+[连接到 Temporal Cloud](/develop/java/client/temporal-client#connect-to-temporal-cloud)。
+
+### 使用 mTLS 连接
+
+使用 Temporal Cloud 命名空间设置中的值设置以下环境变量：
+
+```
+export TEMPORAL_ADDRESS=<your-namespace>.<your-account-id>.tmprl.cloud:7233
+export TEMPORAL_NAMESPACE=<your-namespace>.<your-account-id>
+export TEMPORAL_TLS_CLIENT_CERT_PATH='path/to/your/client.pem'
+export TEMPORAL_TLS_CLIENT_KEY_PATH='path/to/your/client.key'
+```
+
+### 使用 API 密钥连接
+
+使用 Temporal Cloud API 密钥设置中的值设置以下环境变量：
+
+```
+export TEMPORAL_ADDRESS=<region>.<cloud_provider>.api.temporal.io:7233
+export TEMPORAL_NAMESPACE=<your-namespace>.<your-account-id>
+export TEMPORAL_API_KEY=<your-api-key>
+```
+
+然后按前面章节所示运行 Worker 和启动器代码。

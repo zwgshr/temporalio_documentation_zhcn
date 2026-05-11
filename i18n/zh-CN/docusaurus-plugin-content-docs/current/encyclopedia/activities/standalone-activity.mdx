@@ -1,0 +1,128 @@
+---
+id: standalone-activity
+title: 独立活动
+sidebar_label: 独立活动
+description: 了解 Temporal 中的独立活动、它们的好处、执行模型以及何时使用它们。
+slug: /standalone-activity
+toc_max_heading_level: 4
+keywords:
+  - standalone activity
+  - explanation
+  - term
+  - timeouts
+tags:
+  - Concepts
+  - Activities
+  - Durable Execution
+---
+
+import ThemedImage from '@theme/ThemedImage';
+
+:::tip 支持、稳定性和依赖信息
+
+独立活动在 [Temporal Cloud](#temporal-cloud-support) 和 [Temporal CLI](#temporal-cli-support) v1.7.0 或更高版本（需要 Temporal Server v1.31.0 或更高版本）中作为[公开预览](/evaluate/development-production-features/release-stages#public-preview)功能提供。
+
+:::
+
+请参阅下面的[限制](#public-preview-limitations)。
+
+## 什么是独立活动？ {#standalone-activity}
+
+如果您需要编排多个活动，请使用[工作流](/workflows)。但如果您只需要执行单个活动，请使用独立活动。
+
+独立活动是 Temporal 的[任务队列](/evaluate/development-production-features/job-queue)——在 Temporal 上运行持久化、可重试任务的最简单方式。
+
+<div style={{textAlign: 'center', margin: '2rem 0'}}>
+  <a href="/diagrams/standalone-activities-vs-workflowlight.svg" target="_blank" rel="noopener noreferrer">
+    <ThemedImage
+      alt="Standalone Activity vs. Workflow - Standalone Activities execute a single function reliably as a top-level primitive, while Workflows orchestrate multiple Activity steps"
+      sources={{
+        light: '/diagrams/standalone-activities-vs-workflowlight.svg',
+        dark: '/diagrams/standalone-activities-vs-workflowdark.svg',
+      }}
+      style={{maxWidth: '100%', cursor: 'pointer'}}
+    />
+  </a>
+</div>
+
+独立活动是由[客户端](/encyclopedia/temporal-sdks#temporal-client)直接启动的顶级[活动执行](/activity-execution)，无需使用工作流。这导致在 Temporal Cloud 中比使用工作流运行单个活动产生更少的[计费操作](/cloud/actions-usage#actions-in-workflows)。如果您的活动执行是短命的，您还会注意到更低的延迟，因为 Worker 往返次数更少。
+
+您编写活动函数的方式与两者相同。事实上，相同的活动函数可以作为独立活动和工作流活动执行，无需任何代码更改。
+
+:::tip 开始使用
+
+选择您的 SDK 并按照快速入门操作：
+
+- [Go SDK - 独立活动快速入门和代码示例](/develop/go/activities/standalone-activities)
+- [Python SDK - 独立活动快速入门和代码示例](/develop/python/activities/standalone-activities)
+- [.NET SDK - 独立活动快速入门和代码示例](/develop/dotnet/activities/standalone-activities)
+- [Java SDK - 独立活动快速入门和代码示例](/develop/java/activities/standalone-activities)
+- [TypeScript SDK - 独立活动快速入门和代码示例](/develop/typescript/activities/standalone-activities)
+
+:::
+
+## 使用场景
+
+独立活动可用于[持久化任务处理用例](/evaluate/development-production-features/job-queue)，例如发送电子邮件、处理 webhook、同步数据，或使用内置重试和超时可靠地执行单个函数。
+
+## 关键特性
+- 将任何 Temporal 活动执行为顶级原语，无需工作流开销
+- 原生异步任务处理模型：调度 -> 分派 -> 处理 -> 结果
+- 无队头阻塞 - 慢任务不会阻止其他任务的调度
+- 任意长度任务，带心跳以保持活跃和检查点进度
+- 默认至少一次执行，原生重试策略和超时
+- 最多一次执行（如果重试最大尝试次数为 1）
+- 可寻址 - 获取活动 ID / 运行 ID 并获取结果、取消和终止
+- 去重 - 使用冲突策略：(USE_EXISTING, ...)、重用策略：(REJECT_DUPLICATES, ...)
+- 与工作流独立的 ID 空间 - 独立活动是一种不同类型的顶级执行
+- 优先级和公平性 - 多租户公平性、加权优先级层级，以及防止低权重任务饥饿的保障
+- 可观测性 - 列出活动执行并查看状态、重试计数和上次错误
+- 手动按 ID（或令牌）完成：忽略活动返回并等待外部完成
+- 活动指标 - 包括成功、失败、超时和取消的计数
+- 双重用途 - 在工作流内或独立执行活动，无需更改 Worker 代码
+
+## 可观测性 {#observability}
+
+所有现有的[活动指标](/cloud/metrics/openmetrics/metrics-reference#activity-metrics)都适用于独立活动。这包括已调度、已开始、已完成、失败、超时和取消活动的计数。
+
+您可以使用[列表过滤器](/list-filter)通过 SDK 或 `temporal activity list` CLI 命令按类型、状态、任务队列和其他属性查询独立活动执行。
+
+`CountActivities` 返回与过滤器匹配的独立活动执行的总数，类似于计算工作流执行。这是执行（运行中、已完成等）的总计数，而不是排队任务的数量。
+
+## 公开预览限制
+
+独立活动的公开预览有一些已知限制：
+
+- 暂停、重置和更新选项在公开预览中不支持，但已计划在 GA 中提供。
+- `TerminateExisting` 冲突策略 / `TerminateIfRunning` 重用策略尚不支持。
+
+## Temporal CLI 支持
+
+独立活动需要 [Temporal CLI](https://github.com/temporalio/cli/releases/tag/v1.7.0) v1.7.0 或更高版本以及 [Temporal Server](https://github.com/temporalio/temporal/releases/tag/v1.31.0) v1.31.0 或更高版本。
+
+使用 Homebrew 安装：
+
+```bash
+brew install temporal
+```
+
+或其他平台的安装说明，请参阅 [Temporal CLI 安装指南](/cli#install)。
+
+验证安装：
+
+```bash
+temporal --version
+```
+
+应该输出 v1.7.0 或更高版本，例如：
+```
+temporal version 1.7.0 (Server 1.31.0, UI 2.49.1)
+```
+
+`temporal activity` 子命令支持独立活动，命令包括：`start`、`execute`、`result`、`list`、`count`、`describe`、`cancel` 和 `terminate`。
+
+Temporal 开发服务器默认启用独立活动以进行本地测试。
+
+## Temporal Cloud 支持
+
+Temporal Cloud 中的独立活动作为公开预览功能提供。

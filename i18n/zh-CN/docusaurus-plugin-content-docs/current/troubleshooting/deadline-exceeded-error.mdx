@@ -1,0 +1,123 @@
+---
+id: deadline-exceeded-error
+title: 排查 deadline-exceeded 错误
+sidebar_label: Deadline-exceeded 错误
+description: 排查由网络问题、服务器过载和时间偏差引起的 Temporal Service 的 Context deadline exceeded 错误。配置或重启后同步系统时钟、检查前端日志、指标、Workflow 逻辑和服务健康状况。对于未解决的问题，请联系支持。
+toc_max_heading_level: 4
+keywords:
+  - error
+  - troubleshooting
+tags:
+  - Failures
+  - Errors
+---
+
+客户端或 Worker 向 [Temporal Service](/temporal-service) 发出的所有请求都是 [gRPC 请求](https://grpc.io/docs/what-is-grpc/core-concepts/#deadlines)。
+有时，当这些前端请求无法完成时，您会看到特定的错误消息：`Context: deadline exceeded`。
+网络中断、超时、服务器过载和查询错误是导致此错误的一些原因。
+
+以下部分讨论此错误的性质以及如何进行故障排除。
+
+### 检查系统时钟
+
+时间偏差可能导致 Worker 上的系统时钟落后于 Temporal Service 上的系统时钟。
+如果两个时钟之间的差异超过 Activity 的 Start-To-Close Timeout，则会发生 `Activity complete after timeout` 错误。
+
+如果您在 `Context: deadline exceeded` 的同时收到 `Activity complete after timeout` 错误，请检查 Temporal Service 系统和发送该错误的 Worker 系统上的时钟。
+如果 Worker 的时钟与 Temporal Service 不匹配，请将所有时钟同步到 NTP 服务器。
+
+### 检查 Frontend Service 日志
+
+:::note
+
+Cloud 用户无法访问诊断错误源所需的部分日志。
+
+如果您使用的是 Temporal Cloud，请创建[支持工单](/cloud/support#support-ticket)，并提供尽可能多的信息，包括 Namespace 名称和发生问题的部分 Workflow 执行的工作流 ID。
+
+:::
+
+[Frontend Service](/temporal-service/temporal-server#frontend-service) 日志可以显示 Temporal Service 的哪些部分不工作。
+要出现错误，服务 pod 或容器必须已启动并运行。
+
+OSS 用户可以使用 Temporal CLI 验证 Frontend Service 是否已连接并正在运行。
+
+```
+temporal operator cluster health --address 127.0.0.1:7233
+```
+
+使用 [`grpc-health-probe`](https://github.com/grpc-ecosystem/grpc-health-probe) 检查 Frontend Service、[Matching Service](/temporal-service/temporal-server#matching-service) 和 [History Service](/temporal-service/temporal-server#history-service) 的健康状况。
+
+```
+./grpc-health-probe -addr=frontendAddress:frontendPort -service=temporal.api.workflowservice.v1.WorkflowService
+
+./grpc-health-probe -addr=matchingAddress:matchingPort -service=temporal.api.workflowservice.v1.MatchingService
+
+./grpc-health-probe -addr=historyAddress:historyPort -service=temporal.api.workflowservice.v1.HistoryService
+```
+
+日志还可用于查找失败的客户端[查询](/sending-messages#sending-queries)请求。
+
+### 检查您的 Temporal Service 指标
+
+Temporal Service 指标可用于检测影响 Temporal Service 健康状况的问题（如 `resource exhausted`）。
+`resource exhausted` 错误会导致客户端请求失败，从而触发 `deadline exceeded` 错误。
+
+使用以下查询在指标仪表板上检查 `RpsLimit`、`ConcurrentLimit` 和 `SystemOverloaded` 上的错误。
+
+```
+sum(rate(service_errors_resource_exhausted{}[1m])) by (resource_exhausted_cause)
+```
+
+查找高延迟、短超时和其他异常 [Temporal Service 指标](/references/cluster-metrics)。如果指标来自特定服务（如 History Service），请检查该服务的健康状况和性能。
+
+### 检查 Workflow 逻辑
+
+检查您的[客户端和 Worker 配置](/references/configuration)文件是否缺少或无效的目标值，例如：
+
+- 服务器名称
+- 网络或主机地址
+- 证书
+
+无效目标也会导致 `deadline exceeded` 以及 `connection refused` 错误。
+更新文件后检查客户端是否连接。
+
+### 高级故障排除
+
+除前述部分列出的步骤外，还要检查每个以下场景中提到的区域。
+
+### 启用 mTLS 后
+
+使用 `temporal operator cluster health` 检查 Temporal Service 的健康状况。
+
+```
+temporal operator cluster health --address [SERVER_ADDRESS]
+```
+
+将缺少的[环境变量](/references/web-ui-environment-variables)添加到配置文件中，并更正任何不正确的值。服务器名称和证书必须在 Frontend 和节点间保持一致。
+
+### 重启 Temporal Service 后
+
+您可能没有给 Temporal Service 足够的时间来响应和重新连接。
+重启服务器，等待，然后检查所有服务的连接性和进一步错误。
+
+如果错误持续存在，请在继续故障排除之前查看您的 Workflow 执行历史和服务器日志以获取更具体的起因。
+
+### 执行或调度 Workflow 时
+
+一个或多个服务可能无法连接到 [Frontend Service](/temporal-service/temporal-server#frontend-service)。
+Workflow 可能无法在给定的连接时间内完成请求。
+
+增加 `frontend.keepAliveMaxConnectionAge` 的值，以便请求可以在连接终止前完成。
+
+:::note
+
+如果您增加 `frontend.keepAliveMaxConnectionAge` 值，请考虑监控服务器性能负载。
+
+:::
+
+---
+
+仍然无法解决您的问题？
+
+- 如果您使用 Temporal Cloud，请创建[支持工单](/cloud/support#support-ticket)。
+- 如果您使用我们的开源软件或 Temporal Cloud，请在我们的[社区论坛](https://community.temporal.io)或[社区 Slack](https://temporal.io/slack)中查看类似问题和可能的解决方案。

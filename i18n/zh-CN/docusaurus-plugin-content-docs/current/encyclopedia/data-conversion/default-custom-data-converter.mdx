@@ -1,0 +1,68 @@
+---
+id: default-custom-data-converters
+title: 默认和自定义数据转换器
+sidebar_label: 默认和自定义数据转换器
+description: 了解 Temporal SDK 中的默认数据转换器以及如何实现自定义数据转换器以满足自定义序列化和编码需求。
+slug: /default-custom-data-converters
+toc_max_heading_level: 4
+keywords:
+  - encryption
+  - explanation
+  - keys
+  - payloads
+  - secrets
+  - data-converters
+  - default-data-converter
+  - custom-data-converter
+tags:
+  - Concepts
+  - Encryption
+  - Data Converters
+  - Security
+---
+
+本页面讨论以下内容：
+
+- [默认数据转换器](#default-data-converter)
+- [自定义数据转换器](#custom-data-converter)
+
+## 什么是默认数据转换器？ {#default-data-converter}
+
+每个 Temporal SDK 都包含并使用一个默认数据转换器。
+默认数据转换器使用一系列 Payload 转换器将对象转换为字节，支持二进制、Protobuf 和 JSON 格式。
+它按以下顺序编码值：
+
+- Null
+- Byte array
+- Protobuf JSON
+- JSON
+
+在无法在运行时确定参数类型的 SDK 中（例如 TypeScript），Protobuf 不包含在默认转换器中。
+
+例如：
+
+- 如果一个值是 Protobuf 消息的实例，则使用 [proto3 JSON](https://developers.google.com/protocol-buffers/docs/proto3#json) 进行编码。
+- 如果一个值不是 null、二进制或 Protobuf，则被编码为 JSON。大多数常见输入类型（包括字符串、整数、浮点数和布尔值）都可以序列化为 JSON。如果其中任何部分无法序列化为 JSON（例如 Date——请参阅 JSON 数据类型），则会抛出错误。
+
+默认数据转换器根据对象的根类型而不是嵌套类型来序列化对象。
+某些 SDK 的 JSON 序列化器无法处理带有 Protobuf 子对象的列表，除非实现[自定义数据转换器](#custom-data-converter)。
+
+## 什么是自定义数据转换器？ {#custom-data-converter}
+
+自定义数据转换器通过自定义逻辑扩展默认数据转换器，用于 [Payload](/dataconversion#payload) 转换或编码。
+
+您可以创建自定义数据转换器来更改格式（例如使用 [MessagePack](https://msgpack.org/) 而不是 JSON）或添加压缩和加密。
+
+Payload Codec 对 [Payload](/dataconversion#payload) 进行编码和解码，是字节到字节的转换。
+要使用自定义加密或压缩逻辑，请在 `encode` 函数中创建带有加密/压缩逻辑的自定义 Payload Codec，在 `decode` 函数中创建解密/解压缩逻辑。
+要实现自定义 Payload Codec，您可以覆盖默认数据转换器，或创建一个定义自己的 Payload 转换器的自定义数据转换器。
+
+自定义数据转换器并非应用于所有数据；例如，[搜索属性](/search-attribute) 以未编码方式持久化，以便可以为其建立索引进行搜索。
+
+自定义数据转换器可以包含以下三个组件：
+
+- [Payload 转换器](/payload-converter)
+- [Payload Codec](/payload-codec)
+- [Failure 转换器](/failure-converter)
+
+有关如何在 SDK 中实现自定义加密和压缩的详细信息，请参阅[数据加密](/production-deployment/data-encryption)。

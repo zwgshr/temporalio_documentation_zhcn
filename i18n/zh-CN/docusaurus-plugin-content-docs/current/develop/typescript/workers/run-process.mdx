@@ -1,0 +1,245 @@
+---
+id: run-worker-process
+title: Worker 进程 - TypeScript SDK
+description: 展示如何使用 TypeScript SDK 运行 Worker 进程
+sidebar_label: Worker 进程
+slug: /develop/typescript/workers/run-worker-process
+toc_max_heading_level: 3
+tags:
+  - TypeScript SDK
+  - Temporal SDKs
+  - Worker
+---
+
+## 如何运行 Worker 进程 {#run-a-dev-worker}
+
+[Worker 进程](/workers#worker-process)是执行工作流函数和活动函数的地方。
+
+- Worker 进程中的每个 [Worker 实体](/workers#worker-entity) 必须注册它可能执行的精确工作流类型和活动类型。
+- 每个 Worker 实体还必须将自己与一个 [任务队列](/task-queue)相关联。
+- 轮询相同任务队列的每个 Worker 实体必须使用相同的工作流类型和活动类型注册。
+
+[Worker 实体](/workers#worker-entity)是 Worker 进程内监听特定任务队列的组件。
+
+尽管单个 Worker 进程中可以包含多个 Worker 实体，但单个 Worker 实体 Worker 进程可能完全足够。更多信息，请参阅 [Worker 调优指南](/develop/worker-performance)。
+
+Worker 实体包含工作流 Worker 和/或活动 Worker，它们分别使工作流执行和活动执行取得进展。
+
+## 如何在 Docker 中运行 Worker {#run-a-worker-on-docker}
+
+:::note
+
+为了改善 Worker 启动时间，我们建议提前准备工作流捆绑包。详细信息请参阅我们的 [production sample](https://github.com/temporalio/samples-typescript/tree/main/production)。
+
+:::
+
+基于 TypeScript SDK 的 Worker 可以作为 Docker 容器部署和运行。
+
+我们推荐使用 LTS Node.js 版本，如 18、20、22 或 24。支持 `amd64` 和 `arm64` 架构。需要基于 glibc 的镜像；不支持基于 musl 的镜像（见下文）。
+
+部署 TypeScript SDK Worker 最简单的方法是从 `node:20-bullseye` 镜像开始。例如：
+
+```dockerfile
+FROM node:20-bullseye
+
+# 为更好的缓存利用率，先复制 package.json 和锁文件，然后在复制
+# 应用程序的其余部分并构建之前安装依赖。
+COPY . /app
+WORKDIR /app
+
+# 或者，运行 npm ci，它只安装锁文件中指定的依赖，通常更快。
+RUN npm install --only=production \
+    && npm run build
+
+CMD ["npm", "start"]
+```
+
+对于更小的镜像和/或更安全的部署，也可以使用 `-slim` Docker 镜像变体（如 `node:20-bullseye-slim`）或 `distroless/nodejs` Docker 镜像（如 `gcr.io/distroless/nodejs20-debian11`），但有以下注意事项。
+
+### 使用 `node:slim` 镜像
+
+`node:slim` 镜像不包含常规镜像中的一些常见包。这会导致镜像明显变小。
+
+但是，TypeScript SDK 需要存在根 TLS 证书（`ca-certificates` 包），而 `slim` 镜像中不包含这些证书。即使连接到本地 Temporal Server 或使用不使用 TLS 的服务器连接配置，也需要 `ca-certificates` 包。
+
+因此，必须在构建 Docker 镜像时安装 `ca-certificates` 包。例如：
+
+```dockerfile
+FROM node:20-bullseye-slim
+
+RUN apt-get update \
+    && apt-get install -y ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# ... 与常规镜像相同
+```
+
+如果不安装此依赖，会导致 `[TransportError: transport error]` 运行时错误，因为无法验证证书。
+
+### 使用 `distroless/nodejs` 镜像
+
+`distroless/nodejs` 镜像只包含执行 `node` 所需的文件。这会导致更小的镜像（约为 `node:slim` 镜像大小的一半）。它还显著减少了可能导致黑客利用的潜在安全问题。
+
+通常可以安全地使用 `distroless/nodejs` 镜像执行 TypeScript SDK Worker（除非您的代码本身需要 `distroless/nodejs` 中不包含的依赖）。
+
+但是，构建过程中所需的一些工具（尤其是 `npm` 命令）不包含在 `distroless/nodejs` 镜像中。这可能会在 Docker 构建过程中导致各种错误消息。
+
+推荐的解决方案是使用多阶段 Dockerfile。例如：
+
+```dockerfile
+# -- 构建步骤 --
+
+FROM node:20-bullseye AS builder
+
+COPY . /app
+WORKDIR /app
+
+RUN npm install --only=production \
+    && npm run build
+
+# -- 结果镜像 --
+
+FROM gcr.io/distroless/nodejs20-debian11
+
+COPY --from=builder /app /app
+WORKDIR /app
+
+CMD ["node", "build/worker.js"]
+```
+
+### 在 Docker 中正确配置 Node.js 内存
+
+默认情况下，`node` 将其最大 old-gen 内存配置为机器物理内存的 25%，最高 4 GB。当在 Docker 环境中运行 Node.js 时，这可能不合适，可能导致内存使用不足（`node` 只使用分配给容器的一部分内存）或过度使用（`node` 试图使用比分配给容器的更多内存，最终会被操作系统终止）。
+
+因此，我们建议您始终明确设置 `--max-old-space-size` `node` 参数，约为您希望分配给 `node` 进程的最大大小（以兆字节为单位）的 80%。您可能需要一些实验和调整才能找到基于特定应用程序的最合适的值。
+
+在实践中，通过 [`NODE_OPTIONS` 环境变量](https://nodejs.org/api/cli.html#node_optionsoptions)提供此参数通常更容易。
+
+### 不要使用 Alpine
+
+Alpine 用 musl 替换了 glibc，这与 TypeScript SDK 的 Rust 核心不兼容。如果您收到类似以下的错误，很可能是因为您正在使用 Alpine。
+
+```sh
+Error: Error loading shared library ld-linux-x86-64.so.2: No such file or directory (needed by /opt/app/node_modules/@temporalio/core-bridge/index.node)
+```
+
+或这样的：
+
+```sh
+Error: Error relocating /opt/app/node_modules/@temporalio/core-bridge/index.node: __register_atfork: symbol not found
+```
+
+## 如何运行 Temporal Cloud Worker {#run-a-temporal-cloud-worker}
+
+要运行使用 [Temporal Cloud](/cloud) 的 Worker，您需要提供包括以下内容的额外连接和客户端选项：
+
+- 包含您的 [Cloud 命名空间名称](/namespaces) 和端口号的地址：
+  `<Namespace>.<ID>.tmprl.cloud:<port>`。
+- mTLS CA 证书。
+- mTLS 私钥。
+
+有关为 Temporal Cloud 管理和生成客户端证书的更多信息，请参阅[如何在 Temporal Cloud 中管理证书](/cloud/certificates)。
+
+有关配置 TLS 以保护 Temporal Service 的网络间和网络内通信的更多信息，请参阅 [Temporal 自定义示例](https://github.com/temporalio/samples-server)。
+
+### 如何注册类型 {#register-types}
+
+所有监听相同任务队列名称的 Worker 必须注册以处理完全相同的工作流类型和活动类型。
+
+如果 Worker 轮询它不知道的工作流类型或活动类型的任务，它会使该任务失败。但是，任务的失败不会导致关联的工作流执行失败。
+
+在开发中，使用 [`workflowsPath`](https://typescript.temporal.io/api/interfaces/worker.WorkerOptions/#workflowspath)：
+
+<!--SNIPSTART typescript-worker-create -->
+[snippets/src/worker.ts](https://github.com/temporalio/samples-typescript/blob/main/snippets/src/worker.ts)
+```ts
+import { Worker } from '@temporalio/worker';
+import * as activities from './activities';
+
+async function run() {
+  const worker = await Worker.create({
+    workflowsPath: require.resolve('./workflows'),
+    taskQueue: 'snippets',
+    activities,
+  });
+
+  await worker.run();
+}
+```
+<!--SNIPEND-->
+
+在此代码片段中，Worker 在运行时捆绑工作流代码。
+
+在生产中，您可以通过提前捆绑来改善 Worker 的启动时间：作为生产构建的一部分，调用 `bundleWorkflowCode`：
+
+<!--SNIPSTART typescript-bundle-workflow -->
+[production/src/scripts/build-workflow-bundle.ts](https://github.com/temporalio/samples-typescript/blob/main/production/src/scripts/build-workflow-bundle.ts)
+```ts
+import { bundleWorkflowCode } from '@temporalio/worker';
+import { writeFile } from 'fs/promises';
+import path from 'path';
+
+async function bundle() {
+  const { code } = await bundleWorkflowCode({
+    workflowsPath: require.resolve('../workflows'),
+  });
+  const codePath = path.join(__dirname, '../../workflow-bundle.js');
+
+  await writeFile(codePath, code);
+  console.log(`Bundle written to ${codePath}`);
+}
+```
+<!--SNIPEND-->
+
+然后可以将捆绑包传递给 Worker：
+
+<!--SNIPSTART typescript-production-worker-->
+[production/src/worker.ts](https://github.com/temporalio/samples-typescript/blob/main/production/src/worker.ts)
+```ts
+const workflowOption = () =>
+  process.env.NODE_ENV === 'production'
+    ? {
+        workflowBundle: {
+          codePath: require.resolve('../workflow-bundle.js'),
+        },
+      }
+    : { workflowsPath: require.resolve('./workflows') };
+
+async function run() {
+  const worker = await Worker.create({
+    ...workflowOption(),
+    activities,
+    taskQueue: 'production-sample',
+  });
+
+  await worker.run();
+}
+```
+<!--SNIPEND-->
+
+## 如何关闭 Worker 并跟踪其状态 {#shut-down-a-worker}
+
+如果 Worker 收到 [shutdownSignals](https://typescript.temporal.io/api/interfaces/worker.RuntimeOptions#shutdownsignals) 中列出的任何信号：`'SIGINT'`、`'SIGTERM'`、`'SIGQUIT'` 和 `'SIGUSR2'`，则会关闭。
+
+在开发中，我们使用 `Ctrl+C`（`SIGINT`）或 [nodemon](https://github.com/temporalio/samples-typescript/blob/c37bae3ea235d1b6956fcbe805478aa46af973ce/hello-world/package.json#L10)（`SIGUSR2`）关闭 Worker。在生产中，您通常希望通过设置 [shutdownGraceTime](https://typescript.temporal.io/api/interfaces/worker.WorkerOptions#shutdowngracetime) 给 Worker 时间来完成任何进行中的活动。
+
+一旦 Worker 收到关闭信号或请求，Worker 停止轮询新任务，并允许进行中的任务在达到 `shutdownGraceTime` 之前完成。此时仍在运行的任何活动将停止运行，并将在活动超时时由 Temporal Server 重新调度。
+
+如果您必须保证 Worker 最终关闭，可以设置 [shutdownForceTime](https://typescript.temporal.io/api/interfaces/worker.WorkerOptions#shutdownforcetime)。
+
+您可能需要在集成测试中或自动化 Worker 集群时以编程方式关闭 Worker（使用 [Worker.shutdown()](https://typescript.temporal.io/api/classes/worker.Worker#shutdown)）。
+
+### Worker 状态
+
+在任何时候，您可以使用 [Worker.getState()](https://typescript.temporal.io/api/classes/worker.Worker#getstate) 查询 Worker 状态。Worker 始终处于七种状态之一：
+
+- `INITIALIZED`：调用 [Worker.create()](https://typescript.temporal.io/api/classes/worker.Worker#create) 并成功连接到服务器后，Worker 的初始状态。
+- `RUNNING`：调用了 [Worker.run()](https://typescript.temporal.io/api/classes/worker.Worker#run)，Worker 正在轮询任务队列。
+- `FAILED`：Worker 遇到不可恢复的错误；`Worker.run()` 应该用错误拒绝。
+- 最后四个状态与 Worker 关闭过程相关：
+  - `STOPPING`：Worker 收到关闭信号或调用了 `Worker.shutdown()`。Worker 将在 `shutdownGraceTime` 到期后强制关闭。
+  - `DRAINING`：所有工作流任务已排出；等待活动和缓存的工作流驱逐。
+  - `DRAINED`：所有活动和工作流已完成；准备关闭。
+  - `STOPPED`：关闭完成；`worker.run()` 解决。
+
+如果您需要更深入地了解内部 Worker 状态，请参阅 API 参考中的 [Worker 类](https://typescript.temporal.io/api/classes/worker.Worker)。

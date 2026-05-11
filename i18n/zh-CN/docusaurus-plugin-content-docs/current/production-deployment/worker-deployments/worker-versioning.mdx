@@ -1,0 +1,703 @@
+---
+id: worker-versioning
+title: Worker 版本控制
+sidebar_label: Worker 版本控制
+description:
+  使用 Worker 版本控制将 Workflow 修订版固定到单个 Worker Deployment Version，避免了为支持多个代码路径而进行修补的需要。
+slug: /production-deployment/worker-deployments/worker-versioning
+toc_max_heading_level: 4
+keywords:
+  - scaling
+  - workers
+  - versioning
+  - deploys
+tags:
+  - Temporal Service
+  - Durable Execution
+---
+
+import { LANGUAGE_TAB_GROUP, getLanguageLabel } from '@site/src/constants/languageTabs';
+import SdkTabs from '@site/src/components';
+
+Worker 版本控制是 Temporal 的一个特性，允许您自信地部署对运行在 Worker 上的 Workflow 的新更改，而不会破坏它们。Temporal 通过帮助您管理不同的构建或版本（正式称为 [Worker Deployment Version](/worker-versioning#deployment-versions)）来实现这一点。
+
+对于大多数团队，Worker 版本控制应该是部署生产中 Workflow 代码更改的默认推荐方式。如果可以运行版本化 Worker 部署，请优先使用 Worker 版本控制而不是修补。
+
+Worker 版本控制为使用[蓝绿部署或彩虹部署](#deployment-systems)的用户解锁了重要优势。
+
+- 逐步将流量 ramping 到新的 Worker Deployment Version。
+- 在将生产流量发送到新 Deployment Version 之前，用测试对其进行验证。
+- 当检测到新 Deployment Version 有问题时，可以即时回滚。
+- 采用时可改善错误率。
+
+此外，Worker 版本控制引入了 **Workflow Pinning**。对于固定 (Pinned) 的 Workflow 类型，每次执行都在其开始的 Worker Deployment Version 上完全运行。您无需担心对正在运行的固定 Workflow 进行破坏性代码更改。
+
+要使用 Workflow Pinning，我们建议使用[彩虹部署](#deployment-systems)。
+
+:::tip
+
+观看此 Temporal Replay 2025 演讲，了解更多关于 Worker 版本控制的信息并观看演示。
+
+<div style={{ display: 'flex', justifyContent: 'center' }}>
+  <iframe
+    width="560"
+    height="315"
+    src="https://www.youtube.com/embed/rm4BlD9WXqc"
+    title="YouTube video player"
+    frameBorder="0"
+    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+    referrerPolicy="strict-origin-when-cross-origin"
+    allowFullScreen
+  ></iframe>
+</div>
+
+:::
+
+:::note
+
+Worker 版本控制目前处于公开预览阶段。
+
+最低版本要求：
+
+- Go SDK 版本 [v1.35.0](https://github.com/temporalio/sdk-go/releases/tag/v1.35.0)
+- Python [v1.11](https://github.com/temporalio/sdk-python/releases/tag/1.11.0)
+- Java [v1.29](https://github.com/temporalio/sdk-java/releases/tag/v1.29.0)
+- TypeScript [v1.12](https://github.com/temporalio/sdk-typescript/releases/tag/v1.12.0)
+- .NET [v1.7.0](https://github.com/temporalio/sdk-dotnet/releases/tag/1.7.0)
+- Ruby [v0.5.0](https://github.com/temporalio/sdk-ruby/releases/tag/v0.5.0)
+- 其他 SDK：即将推出！
+
+自托管用户：
+
+- 最低 Temporal CLI 版本 [v1.4.1](https://github.com/temporalio/cli/releases/tag/v1.4.1)
+- 最低 Temporal Server 版本：[v1.29.1](https://github.com/temporalio/temporal/releases/tag/v1.29.1)
+- 最低 Temporal UI 版本 [v2.38.0](https://github.com/temporalio/ui/releases/tag/v2.38.0)
+
+:::
+
+## 开始使用 Worker 版本控制 {#definition}
+
+要开始使用 Worker 版本控制，您应该了解一些关于版本控制和部署的概念。
+
+- **Worker Deployment** 是跨多个版本的部署或服务。在彩虹部署中，可以同时运行两个以上的活动 Deployment Version。
+- **Worker Deployment Version** 是部署或服务的版本。它可以在多个任务队列上有多个 Worker 轮询，但它们都运行相同的构建。
+- **Build ID** 与 Worker Deployment 名称组合使用，标识单个 Worker Deployment Version。
+- 当版本化 Worker 在任务队列上轮询时，该任务队列成为该 Worker 版本的一部分。该版本的 Worker Deployment 控制任务队列如何将 Workflow 任务与 Worker 匹配。
+- 使用 **Workflow Pinning**，您可以为每个 Workflow 类型声明 **Versioning Behavior**，可以是 Pinned 或 Auto-Upgrade。
+  - **Pinned** Workflow 保证在单个 Worker Deployment Version 上完成。
+  - **Auto-Upgrade** Workflow 会在您 rollout 新代码版本时自动移动到新代码版本，特别是其目标 Worker Deployment Version（见下文）。因此，Auto-Upgrade Workflow 不受限于单个 Deployment Version，需要手动保持 replay-safe，即使用[修补](/workflow-definition#workflow-versioning)。
+  - Pinned 和 Auto-Upgrade Workflow 都保证只在所属 Worker Deployment 的 Current 或 Ramping Version 上启动。
+  - Pinned Workflow 设计与彩虹部署配合使用。请参阅[部署系统](#deployment-systems)。
+  - Pinned Workflow 不需要修补，因为它们在同一 Worker 和构建上运行直到完成。
+  - 如果您期望 Workflow 运行时间超过您希望 Worker Deployment Version 存在的时间，您应该将 Workflow Type 标记为 Auto-Upgrade。
+- 每个 Worker Deployment 有一个单一的 [**Current Version**](/worker-versioning#versioning-definitions)，Workflow 除非之前固定在不同版本上，否则会被路由到该版本。
+- 每个 Worker Deployment 可以有一个 [**Ramping Version**](/worker-versioning#versioning-definitions)，一定比例的 Workflow 会被路由到该版本，除非之前固定在不同版本上。
+- 对于给定的 Workflow，其 [**Target Worker Deployment Version**](/worker-versioning#versioning-definitions) 是它下一步将移动到的版本。
+
+## 设置您的部署系统 {#deployment-systems}
+
+如果还没有为 Worker 选择容器部署解决方案。
+
+您还需要在三种常见部署策略中进行选择：
+
+- **滚动部署**策略就地升级 Worker，对切换速度的控制很少，回滚 Worker 的能力也很慢。滚动部署占用资源最少，但与其他策略相比往往提供较低的可用性，且与 Worker 版本控制不兼容。
+- **蓝绿部署**策略同时维护两个"颜色"或 Worker Deployment Version，并可以控制如何在它们之间路由流量。这使您能够通过即时回滚和 ramping 等功能最大化正常运行时间。Worker 版本控制提供了蓝绿部署所需的路由控制。
+- **彩虹部署**策略类似于蓝绿部署，但有更多颜色，允许 Workflow Pinning。您可以自由部署 Workflow 的新修订版，而旧版本则排空。使用 Worker 版本控制，Temporal 会让您知道给定版本的所有 Workflow 何时排空，以便您可以停用它。
+
+:::note
+
+您还可以选择使用 [Temporal Worker Controller](/production-deployment/worker-deployments/kubernetes-controller) 在使用 Kubernetes 时自动启用 Worker 的彩虹部署。
+
+:::
+
+如果您尚不能支持蓝绿或彩虹风格部署，在实现版本化部署模型时请使用[修补](/patching)作为临时方案。
+
+## 为 Worker 配置版本控制 {#configuring-a-worker-for-versioning}
+
+您需要向 Worker 添加一些额外的配置参数以启用 Worker 版本控制。有三个新参数，名称因语言而异：
+
+- `UseVersioning`：启用此 Worker 的版本控制功能。
+- `Version`：标识此 Worker 将被允许执行的修订版。这是部署名称和构建 ID 号的组合。
+- （可选）[默认版本控制行为](#definition)。如果未设置，您需要在每个 Workflow 上指定行为。或者可以默认 Pinned 或 Auto-Upgrade。
+
+按照您的 SDK 示例进行操作：
+
+<SdkTabs>
+<SdkTabs.Go>
+```go
+buildID:= mustGetEnv("MY_BUILD_ID")
+w := worker.New(c, myTaskQueue, worker.Options{
+  DeploymentOptions: worker.DeploymentOptions{
+    UseVersioning: true,
+    Version: worker.WorkerDeploymentVersion{
+      DeploymentName: "llm_srv",
+      BuildId:        buildID,
+    },
+    DefaultVersioningBehavior: workflow.VersioningBehaviorUnspecified,
+  },
+})
+```
+</SdkTabs.Go>
+<SdkTabs.Java>
+```java
+import io.temporal.worker.WorkerOptions;
+import io.temporal.common.VersioningBehavior;
+import io.temporal.common.WorkerDeploymentVersion;
+import io.temporal.worker.WorkerDeploymentOptions;
+
+WorkerOptions.newBuilder()
+  .setDeploymentOptions(
+      WorkerDeploymentOptions.newBuilder()
+      .setVersion(new WorkerDeploymentVersion("llm_srv", "1.0"))
+      .setUseVersioning(true)
+      .setDefaultVersioningBehavior(VersioningBehavior.AUTO_UPGRADE)
+      .build())
+  .build();
+
+```
+</SdkTabs.Java>
+<SdkTabs.Python>
+```python
+from temporalio.common import WorkerDeploymentVersion, VersioningBehavior
+from temporalio.worker import Worker, WorkerDeploymentConfig
+
+Worker(
+    client,
+    task_queue="mytaskqueue",
+    workflows=workflows,
+    activities=activities,
+    deployment_config=WorkerDeploymentConfig(
+        version=WorkerDeploymentVersion(
+            deployment_name="llm_srv",
+            build_id=my_env.build_id),
+        use_worker_versioning=True,
+        default_versioning_behavior=VersioningBehavior.UNSPECIFIED
+    ),
+)
+```
+
+</SdkTabs.Python>
+<SdkTabs.TypeScript>
+
+```ts
+const myWorker = await Worker.create({
+  workflowsPath: require.resolve('./workflows'),
+  taskQueue,
+  workerDeploymentOptions: {
+    useWorkerVersioning: true,
+    version: { buildId: '1.0', deploymentName: 'llm_srv' },
+  },
+  connection: nativeConnection,
+});
+```
+
+</SdkTabs.TypeScript>
+<SdkTabs.DotNet>
+
+```csharp
+var myWorker = new TemporalWorker(
+    Client,
+    new TemporalWorkerOptions(taskQueue)
+    {DeploymentOptions = new(new("llm_srv", "1.0"), true)
+      { DefaultVersioningBehavior = VersioningBehavior.Unspecified },
+    }.AddWorkflow<MyWorkflow>());
+```
+
+</SdkTabs.DotNet>
+<SdkTabs.Ruby>
+
+```ruby
+worker = Temporalio::Worker.new(
+  client: client,
+  task_queue: task_queue,
+  workflows: [MyWorkflow],
+  deployment_options: Temporalio::Worker::DeploymentOptions.new(
+      version: Temporalio::WorkerDeploymentVersion.new(
+          deployment_name: 'llm_srv',
+          build_id: '1.0'
+      ),
+      use_worker_versioning: true,
+      default_versioning_behavior: Temporalio::VersioningBehavior::UNSPECIFIED
+  )
+)
+```
+
+</SdkTabs.Ruby>
+</SdkTabs>
+
+## 选择版本控制行为 {#choosing-behavior}
+
+正确的版本控制行为取决于您的 Workflow 运行时间与部署频率的关系。
+
+### 决策指南 {#decision-guide}
+
+| Workflow 持续时间                        | 使用 Continue-as-New？ | 推荐行为                                     | 需要修补？ |
+| ---------------------------------------- | --------------------- | -------------------------------------------------------- | ------------------ |
+| **短**（下次部署前完成） | N/A                   | `PINNED`                                                 | 从不              |
+| **中**（跨越多个部署）      | No                    | `AUTO_UPGRADE`                                           | 是                |
+| **长**（数周到数年）                | Yes                   | `PINNED` + [在 CaN 上升级](#upgrade-on-continue-as-new) | 从不              |
+| **长**（数周到数年）                | No                    | `AUTO_UPGRADE` + 修补                                | 是                |
+
+### 按 Workflow 类型的示例 {#behavior-examples}
+
+| Workflow 类型        | 持续时间     | 推荐行为       | 备注                               |
+| -------------------- | ------------ | -------------------------- | ----------------------------------- |
+| 订单处理     | 分钟      | `PINNED`                   | 下次部署前完成        |
+| 付款重试        | 小时        | `PINNED` 或 `AUTO_UPGRADE` | 取决于部署频率         |
+| 订阅计费 | 天         | `AUTO_UPGRADE`             | 可能跨越多个部署           |
+| 客户实体      | 月-年 | `PINNED` + 在 CaN 上升级  | 使用 Continue-as-New 模式        |
+| AI 代理 / 聊天机器人   | 周        | `PINNED` + 在 CaN 上升级  | 长睡眠，使用 CaN               |
+| 合规审计     | 月       | `AUTO_UPGRADE` + 修补  | 不能使用 CaN（需要完整历史） |
+
+:::info 使用 Continue-as-New 的长期运行 Workflow
+
+如果您的 Workflow 使用 Continue-as-New 来管理历史大小，您可以在 CaN 边界升级到新的 Worker Deployment Version，而无需修补。请参阅下面的[在 Continue-as-New 上升级](#upgrade-on-continue-as-new)。
+
+:::
+
+### 默认版本控制行为注意事项
+
+如果您使用蓝绿部署，您应该默认为 Auto-Upgrade，不应使用 Workflow Pinning。
+否则，如果您的 Worker 和 Workflow 是新的，我们建议不提供 `DefaultVersioningBehavior`。
+
+一般来说，每个 Workflow Type 都应该被注解为 Auto-Upgrade 或 Pinned。如果所有 Workflow 在可预见的未来都是短期运行的，您可以默认为 Pinned。
+
+许多迁移到 Worker 版本控制的用户会默认使用 Auto-Upgrade，直到他们有时间注解他们的 Workflow。这个默认行为与旧行为最相似。一旦每个 Workflow Type 都被注解，您可以移除 `DefaultVersioningBehavior`。
+
+如果存在 ramp，但 Current 或 Ramping 版本之一关闭或没有足够的容量，则新的或 Auto-Upgrade Workflow 可能存在队列阻塞限制。这会导致其他版本无法获得任务或变慢。
+
+例如，您有一个 Current Version 和一个 Ramping Version 在 50%。如果所有 Current Version Worker 都关闭了，您期望至少 50% 的新 Workflow 会转到 Ramping Version。但这不会发生，因为 Current Version 的任务正在阻塞队列。
+
+:::note
+
+请记住，子 Workflow 继承父级或先前 Auto-Upgrade Workflow 的默认 Auto-Upgrade 行为，而不是 Unspecified。
+
+:::
+
+您还需要确保了解您的 Activity 如何在不同 Worker Deployment Version 之间工作。详情请参阅 [Worker 版本控制 Activity 行为文档](#choosing-behavior)。
+
+## 使用 CLI rollout 更改 {#rolling-out-changes-with-the-cli}
+
+接下来，使用附加配置参数部署您的 Worker。在进行任何 Workflow 修订之前，您可以使用 `temporal` CLI 检查哪些 Worker 版本当前正在轮询：
+
+您可以使用 `temporal worker deployment describe` 查看属于 Deployment 的版本：
+
+```bash
+temporal worker deployment describe --name="$MY_DEPLOYMENT"
+```
+
+要激活 Deployment Version，请使用 `temporal worker deployment set-current-version`，指定部署名称和 Build ID：
+
+```bash
+temporal worker deployment set-current-version \
+    --deployment-name "YourDeploymentName" \
+    --build-id "YourBuildID"
+```
+
+要使用 `set-ramping version` 将 Deployment Version ramping 到一定比例的总体 Worker 集群，请使用相同的参数和 ramping 百分比：
+
+```bash
+temporal worker deployment set-ramping-version \
+    --deployment-name "YourDeploymentName" \
+    --build-id "YourBuildID" \
+    --percentage=5
+```
+
+您可以使用 `describe -w YourWorkflowID` 验证 Workflow 是否正在切换到该版本：
+
+```bash
+temporal workflow describe -w YourWorkflowID
+```
+
+这会返回 Workflow 运行的新版本：
+
+```
+Versioning Info:
+
+  Behavior               AutoUpgrade
+  Version                llm_srv.2.0
+  OverrideBehavior       Unspecified
+```
+
+## 将 Workflow Type 标记为 Pinned {#marking-a-workflow-type-as-pinned}
+
+在注册时可以通过添加额外的 Pinned 参数将 Workflow Type 标记为 pinned。这将导致它保留在原始部署版本上：
+
+<SdkTabs>
+<SdkTabs.Go>
+```go
+// w is the Worker configured as in the previous example
+w.RegisterWorkflowWithOptions(HelloWorld, workflow.RegisterOptions{
+	// or workflow.VersioningBehaviorAutoUpgrade
+    VersioningBehavior: workflow.VersioningBehaviorPinned,
+})
+```
+</SdkTabs.Go>
+<SdkTabs.Java>
+```java
+@WorkflowInterface
+public interface HelloWorld {
+    @WorkflowMethod
+    String hello();
+}
+
+public static class HelloWorldImpl implements HelloWorld {
+    @Override
+    @WorkflowVersioningBehavior(VersioningBehavior.PINNED)
+    public String hello() {
+        return "Hello, World!";
+    }
+}
+
+```
+</SdkTabs.Java>
+<SdkTabs.Python>
+```python
+@workflow.defn(versioning_behavior=VersioningBehavior.PINNED)
+class HelloWorld:
+    @workflow.run
+    async def run(self):
+        return "hello world!"
+
+```
+
+</SdkTabs.Python>
+<SdkTabs.TypeScript>
+
+```ts
+setWorkflowOptions({ versioningBehavior: 'PINNED' }, helloWorld);
+export async function helloWorld(): Promise<string> {
+  return 'hello world!';
+}
+```
+
+</SdkTabs.TypeScript>
+<SdkTabs.DotNet>
+
+```csharp
+[Workflow(VersioningBehavior = VersioningBehavior.Pinned)]
+public class HelloWorld
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync()
+    {
+        return "hello world!";
+    }
+}
+```
+
+</SdkTabs.DotNet>
+<SdkTabs.Ruby>
+
+```ruby
+class HelloWorld < Temporalio::Workflow::Definition
+  workflow_versioning_behavior Temporalio::VersioningBehavior::PINNED
+
+  def execute
+    'hello world!'
+  end
+end
+```
+
+</SdkTabs.Ruby>
+</SdkTabs>
+
+## 移动固定 Workflow {#moving-a-pinned-workflow}
+
+有时您需要手动将一组固定 Workflow 从有 bug 的版本移动到有修复的版本。
+
+如果您需要将固定 Workflow 移动到新版本，请使用 `temporal workflow update-options`：
+
+```bash
+temporal workflow update-options \
+    --workflow-id "$WORKFLOW_ID" \
+    --versioning-override-behavior pinned \
+    --versioning-override-deployment-name "$TARGET_DEPLOYMENT" \
+    --versioning-override-build-id "$TARGET_BUILD_ID"
+```
+
+您可以使用 `--query` 参数一次移动多个匹配的 Workflow：
+
+```bash
+temporal workflow update-options \
+  --query="TemporalWorkerDeploymentVersion=$TARGET_DEPLOYMENT:$BAD_BUILD_ID" \
+  --versioning-override-behavior pinned \
+  --versioning-override-deployment-name "$TARGET_DEPLOYMENT" \
+  --versioning-override-build-id "$FIXED_BUILD_ID"
+```
+
+在这种情况下，您可能还需要使用其他 [Versioning APIs](/workflow-definition#workflow-versioning) 来修补"fixed"构建中的 Workflow，以便目标 Worker 可以正确处理移动的 Workflow。如果您对 Workflow 进行了[版本不兼容的更改](/workflow-definition#deterministic-constraints)，并且想要回滚到早期版本，则无法修补。考虑结合您的移动使用 [Workflow Reset](/workflow-execution/event#reset)。
+
+"Reset-with-Move" 允许您原子性地重置 Workflow 并在新重置的 Workflow 上设置 Versioning Override，这样当它恢复执行时，所有新的 Workflow 任务将在您的新 Worker 上执行。
+
+```bash
+temporal workflow reset with-workflow-update-options \
+    --workflow-id "$WORKFLOW_ID" \
+    --event-id "$EVENT_ID" \
+    --reason "$REASON" \
+    --versioning-override-behavior pinned \
+    --versioning-override-deployment-name "$TARGET_DEPLOYMENT" \
+    --versioning-override-build-id "$TARGET_BUILD_ID"
+```
+
+## 将 Workflow 从 Pinned 迁移到 Auto-Upgrade {#migrating-a-workflow-from-pinned-to-auto-upgrade}
+
+有时您需要将 Workflow 从 Pinned 迁移到 Auto-Upgrade，因为您为 Workflow Type 配置了错误的行为，或者您错误地将一个长期运行的 Workflow 固定了。
+
+固定 Workflow 会阻止版本排空，特别是当它们运行很长时间时。您可以将 Workflow 移动到新构建，但那只会将问题推到下一个构建。
+
+要进行此更改，您需要将 Workflow 的版本控制行为从 Pinned 更改为 Auto-Upgrade。
+您可以使用 `temporal workflow update-options` 执行此操作：
+
+```bash
+temporal workflow update-options \
+    --workflow-id "$WORKFLOW_ID" \
+    --versioning-override-behavior auto_upgrade
+```
+
+如果您想将某个类型的所有 Workflow 移动到此新配置，可以使用以下命令：
+
+```bash
+temporal workflow update-options \
+    --query="WorkflowType='$WORKFLOW_TYPE'" \
+    --versioning-override-behavior auto_upgrade
+```
+
+您还可以按特定构建 ID 过滤以限制应用的 Workflow 数量：
+
+```bash
+temporal workflow update-options \
+    --query="WorkflowType='$WORKFLOW_TYPE' AND TemporalWorkerDeploymentVersion='$TARGET_DEPLOYMENT:$OLD_VERSION'" \
+    --versioning-override-behavior auto_upgrade
+```
+
+:::note
+
+当您将行为更改为 Auto-Upgrade 时，Workflow 将在 Workflow 的 Target Version 上恢复工作。因此，如果 Workflow 的 Target Version 与之前的 Pinned Version 不同，您应该确保修补 Workflow 代码。
+
+:::
+
+## 在 Continue-as-New 上升级 {#upgrade-on-continue-as-new}
+
+使用 [Continue-as-New](/workflow-execution/continue-as-new) 的长期运行 Workflow 可以在 Continue-as-New 边界升级到新的 Worker Deployment Version，而无需修补。
+
+此模式非常适合：
+
+- **实体 Workflow**，运行数月或数年
+- **批处理** Workflow，使用 Continue-as-New 进行检查点
+- **AI agent Workflow**，等待用户输入时长时间睡眠
+
+:::note 公开预览
+
+此功能作为实验性 SDK 级选项处于公开预览阶段。
+
+:::
+
+### 工作原理 {#upgrade-on-can-how-it-works}
+
+默认情况下，Pinned Workflow 即使在 Continue-as-New 时也会保留在其原始 Worker Deployment Version 上。启用升级选项后：
+
+1. 每个 Workflow 运行保持在同一版本上（运行期间无需修补）
+2. Temporal Server 会在新的 [Target Version](/worker-versioning#versioning-definitions) 可用时通知 Workflow
+3. 当 Workflow 使用升级选项执行 Continue-as-New 时，新运行在 [Target Version](/worker-versioning#versioning-definitions) 上启动
+
+### 检查新版本 {#checking-for-new-versions}
+
+当新的 Worker Deployment Version 成为 Current 或 Ramping 时，活动 Workflow 可以通过 `target_worker_deployment_version_changed` 检测到：
+
+```go
+func (w *Workflows) ContinueAsNewWithVersionUpgradeV1(
+  ctx workflow.Context,
+  attempt int,
+) (string, error) {
+  if attempt > 0 {
+    return "v1.0", nil
+  }
+
+	// Check GetTargetWorkerDeploymentVersionChanged periodically.
+	// GetTargetWorkerDeploymentVersionChanged is refreshed after each WFT completes.
+  for {
+	// Trigger a WFT when timer expires, thereby refreshing the GetTargetWorkerDeploymentVersionChanged flag.
+	// Since this is just a test workflow, we aren't doing any real work. In a real workflow regularly
+	// doing non-sleep workflow tasks, you would not need to artificially trigger a WFT to refresh the
+	// GetTargetWorkerDeploymentVersionChanged flag. You could choose to check the field periodically, or you
+	// might want to check before accepting updates, starting activities, or starting child workflows.
+	err := workflow.Sleep(ctx, 10*time.Millisecond)
+	if err != nil {
+	  return "", err
+	}
+	info := workflow.GetInfo(ctx)
+	if info.GetTargetWorkerDeploymentVersionChanged() {
+	  return "", workflow.NewContinueAsNewErrorWithOptions(
+		ctx,
+		workflow.ContinueAsNewErrorOptions{
+		  // Pass InitialVersioningBehavior=workflow.ContinueAsNewVersioningBehaviorAutoUpgrade
+		  // to make the new run start with AutoUpgrade behavior and use the Target Version of
+		  // its Worker Deployment.
+		  InitialVersioningBehavior: workflow.ContinueAsNewVersioningBehaviorAutoUpgrade,
+		},
+		"ContinueAsNewWithVersionUpgrade",
+		attempt+1,
+	  )
+	}
+  }
+}
+
+func (w *Workflows) ContinueAsNewWithVersionUpgradeV2(
+  ctx workflow.Context,
+  attempt int,
+) (string, error) {
+  return "v2.0", nil
+}
+```
+
+### 限制 {#upgrade-on-can-limitations}
+
+:::caution 当前限制
+
+- **延迟移动：** Workflow 必须通过执行某个步骤被调用才能接收 Target-Version-Changed 信息。睡眠中的 Workflow 不会主动获取 Target-Version-Changed 信息。如果您有空闲的 Workflow 希望唤醒它们以便检查 `GetTargetWorkerDeploymentVersionChanged`，您可以向它们发送 Signal。
+- **接口兼容性：** 在继续到不同版本时，请确保您的前一个版本的工作流定义提供的 Workflow 输入与新版本的工作流定义兼容。如果不兼容，新运行可能在第一个 Workflow Task 上失败。
+
+:::
+
+## 停用旧 Deployment Version {#sunsetting-an-old-deployment-version}
+
+Worker Deployment Version 会经历以下状态：
+
+1. **Inactive**：该版本存在是因为带有该版本的 Worker 已轮询服务器。如果此版本从未变为 Active，它将永远不会处于 Draining 或 Drained 状态。
+2. **Active**：该版本是 Current 或 Ramping，因此它接受新的 Workflow 和现有的 Auto-Upgrade Workflow。
+3. **Draining**：该版本停止成为 Current 或 Ramping，并且有在其上运行的打开的固定 Workflow。短时间内可能处于 Draining 状态且没有打开的固定 Workflow，因为排空状态会定期更新。
+4. **Drained**：该版本正在排空，现在所有在其上运行的固定 Workflow 都已关闭。
+
+当您描述 Worker Deployment 时，可以在每个 `VersionSummary` 的 `WorkerDeploymentVersionStatus` 中看到这些状态，或者直接描述该版本。当版本处于 Draining 或 Drained 时，会在一个名为 `DrainageStatus` 的值中显示。Temporal Service 会定期刷新此状态，方法是计算使用该版本的任何打开的固定 Workflow。
+
+每次刷新时，`DrainageInfo.last_checked_time` 都会更新。最终，`DrainageInfo` 将报告该版本已完全排空。此时，没有 Workflow 仍在该版本上运行，也不会有更多 Workflow 自动路由到该版本，因此您可以考虑关闭正在运行的 Worker。
+
+您可以通过检查 `WorkerDeploymentInfo.VersionSummaries` 或使用 `temporal worker deployment describe-version` 来监控此情况：
+
+```bash
+temporal worker deployment describe-version \
+    --deployment-name "YourDeploymentName" \
+    --build-id "YourBuildID"
+```
+
+```
+Worker Deployment Version:
+  Version                  llm_srv.1.0
+  CreateTime               5 hours ago
+  RoutingChangedTime       32 seconds ago
+  RampPercentage           0
+  DrainageStatus           draining
+  DrainageLastChangedTime  31 seconds ago
+  DrainageLastCheckedTime  31 seconds ago
+
+Task Queues:
+     Name        Type
+  hello-world  activity
+  hello-world  workflow
+```
+
+如果您在已关闭的固定 Workflow 上实现了 [Queries](/sending-messages#sending-queries)，您可能需要保持一些 Worker 运行来处理它们。
+
+### 添加部署前测试 {#adding-a-pre-deployment-test}
+
+在部署新的 Workflow 修订版之前，您可以使用综合流量进行测试。
+
+为此，请在测试中使用固定，参考以下示例：
+
+<SdkTabs>
+<SdkTabs.Go>
+```go
+workflowOptions := client.StartWorkflowOptions{
+	ID:        "MyWorkflowId",
+	TaskQueue: "MyTaskQueue",
+	VersioningOverride: &client.PinnedVersioningOverride{
+        Version: worker.WorkerDeploymentVersion{
+            DeploymentName: "DeployName",
+            BuildId:        "1.0",
+        },
+    },
+}
+// c is an initialized Client
+we, err := c.ExecuteWorkflow(context.Background(), workflowOptions, HelloWorld, "Hello")
+```
+</SdkTabs.Go>
+<SdkTabs.Java>
+```java
+MyWorkflow handle = client.newWorkflowStub(
+    MyWorkflow.class,
+    WorkflowOptions.newBuilder()
+        .setWorkflowId("MyWorkflowId")
+        .setTaskQueue("MyTaskQueue")
+        .setVersioningOverride(new VersioningOverride.PinnedVersioningOverride(
+            new WorkerDeploymentVersion("DeployName", "1.0")))
+        .build()
+);
+WorkflowExecution we = WorkflowClient.start(handle::execute, "Hello");
+```
+</SdkTabs.Java>
+<SdkTabs.Python>
+```python
+handle = client.start_workflow(
+    MyWorkflow.run,
+    "Hello",
+    id="MyWorkflowId",
+    task_queue="MyTaskQueue",
+    versioning_override=PinnedVersioningOverride(
+        WorkerDeploymentVersion("DeployName", "1.0")
+    ),
+)
+```
+</SdkTabs.Python>
+<SdkTabs.TypeScript>
+```ts
+const handle = await client.workflow.start('helloWorld', {
+  taskQueue: 'MyTaskQueue',
+  workflowId: 'MyWorkflowId',
+  versioningOverride: {
+    pinnedTo: { buildId: '1.0', deploymentName: 'deploy-name' },
+  },
+});
+```
+</SdkTabs.TypeScript>
+<SdkTabs.DotNet>
+```csharp
+var workerV1 = new WorkerDeploymentVersion("deploy-name", "1.0");
+var handle = await Client.StartWorkflowAsync(
+    (HelloWorld wf) => wf.RunAsync(),
+      	new(id: "MyWorkflowId", taskQueue: "MyTaskQueue")
+      	{
+           VersioningOverride = new VersioningOverride.Pinned(workerV1),
+        }
+);
+```
+</SdkTabs.DotNet>
+<SdkTabs.Ruby>
+```ruby
+worker_v1 = Temporalio::WorkerDeploymentVersion.new(
+  deployment_name: 'deploy-name',
+  build_id: '1.0'
+)
+handle = env.client.start_workflow(
+  HelloWorld,
+  id: 'MyWorkflowId',
+  task_queue: 'MyTaskQueue',
+  versioning_override: Temporalio::VersioningOverride.pinned(worker_v1)
+)
+```
+</SdkTabs.Ruby>
+</SdkTabs>
+
+## 垃圾回收 {#garbage-collection}
+
+Worker Deployment 永远不会被垃圾回收，但 _Worker Deployment Version_（通常称为 Version、Worker Version、Deployment Version）会被垃圾回收。
+
+删除 Version 是为了将一个 Worker Deployment 中的版本总数保持在 [``matching.maxVersionsInDeployment``](https://github.com/temporalio/temporal/blob/a3a53266c002ae33b630a41977274f8b5b587031/common/dynamicconfig/constants.go#L1317-L1321) 以内或相等，该值目前在 Temporal Cloud 中设置为 100，但这是一个保守数字，如果需要可以增加。
+
+例如，当您在 Worker Deployment 中部署第 101 个 Worker Version 时，服务器会查看该 Worker 部署中最老的已排空版本。如果在过去 5 分钟内没有轮询器访问该版本，服务器会删除它。如果该版本仍有轮询器，服务器将尝试下一个最老的版本。如果 100 个版本中没有一个符合删除条件（即它们都不是已排空且没有轮询器），则不会删除任何版本，并且来自第 101 个版本的轮询将失败。
+
+此时，要成功部署您的第 101 个版本，您需要增加 `matching.maxVersionsInDeployment` 或停止从旧的已排空版本轮询，使其符合清理条件。
+
+如果您想重新部署以前删除的版本，请使用具有与已删除版本相同的 build ID 和 Deployment Name 的 Worker 开始轮询，服务器将重新创建它。
+
+本指南涵盖了使用 Worker 版本控制的完整生命周期。我们将继续改进此功能，欢迎使用侧边栏链接提供任何反馈或功能请求！

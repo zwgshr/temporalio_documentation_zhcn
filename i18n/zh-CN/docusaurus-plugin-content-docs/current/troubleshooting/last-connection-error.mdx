@@ -1,0 +1,102 @@
+---
+id: last-connection-error
+title: 排查"无法连接服务器"错误
+sidebar_label: 无法连接服务器错误
+description: 排查服务器连接错误，这些错误通常由 TLS 证书过期引起。验证、续期并更新服务器配置，以有效解决 Temporal 客户端请求问题。
+toc_max_heading_level: 4
+keywords:
+  - cloud
+  - namespaces
+tags:
+  - Temporal Cloud
+  - Namespaces
+---
+
+`Failed reaching server: last connection error` 消息通常由 TLS 证书过期或服务器启动过程中产生，即客户端请求在角色完全初始化之前就已到达服务器。
+
+本故障排除指南展示如何执行以下操作：
+
+- 验证证书到期日期
+- 续期证书
+- 更新服务器配置
+
+### 验证 TLS 证书到期日期
+
+排除此错误的第一步是验证 TLS 证书的到期日期。
+然后您可以续期证书并更新服务器配置。
+
+选择以下方法之一来验证 TLS 证书的到期日期：
+
+**验证 TLS 证书的到期日期**
+
+使用以下命令列出到期日期：
+
+```command
+tcld namespace accepted-client-ca list \
+    --namespace <namespace_id>.<account_id> | \
+    jq -r '.[0].notAfter'
+```
+
+如果返回的日期是过去的时间，则证书已过期。
+
+**现有证书管理基础设施**
+
+如果您使用的是现有证书管理基础设施，请使用它来验证 TLS 连接。
+例如，如果您使用的是 OpenSSL，请运行以下命令：
+
+```command
+openssl s_client -connect <namespace_grpc_endpoint> -showcerts -cert ~/certs/path.pem -key .~/certs/path.key -tls1_2
+```
+
+**自签名证书**
+
+如果您使用的是自签名证书，请运行以下 Temporal CLI 命令：
+
+```command
+temporal namespace describe \
+    --namespace <namespace_id>.<account_id> \
+    --address <namespace_grpc_endpoint> \
+    --tls-cert-path <path-to-mTLS-pem-file> \
+    --tls-key-path <path-to-mTLS-key-file>
+```
+
+您的命名空间 gRPC 端点可在 [Temporal Cloud 命名空间](https://cloud.temporal.io/namespaces) 的详情页获取。
+
+### 续期 TLS 证书
+
+如果证书已过期或即将过期，下一步是续期。
+
+您可以通过联系颁发证书的证书授权机构 (CA) 并请求续期来完成此操作。
+
+**现有证书管理基础设施**
+
+如果您使用的是现有证书管理基础设施，请联系该基础设施的管理员来续期证书。
+
+**自签名证书**
+
+如果您使用的是自签名证书或没有现有基础设施，您可以使用 OpenSSL、[step CLI](https://github.com/smallstep/cli) 或类似工具生成新证书。
+
+有关生成自签名证书的信息，请参阅[控制授权](/cloud/certificates#control-authorization)。
+
+### 在服务器配置中更新 CA 证书
+
+在 Temporal Cloud 服务器配置中更新新的 CA 证书。
+
+您可以使用以下任一方法更新证书：
+
+- [使用 Temporal Cloud UI 更新证书](/cloud/certificates#update-certificates-using-temporal-cloud-ui)
+- [使用 tcld 更新证书](/cloud/certificates#update-certificates-using-tcld)
+
+在服务器配置中更新 TLS 证书后，重试您的连接。
+
+### 设置提醒
+
+不要让证书过期。
+在日历中添加提醒，以便在现有证书到期日期之前很长时间就颁发新的 CA 证书。
+
+### 其他资源
+
+上述步骤应帮助您排除由过期 TLS 证书引起的 `failed reaching server: last connection error` 错误。
+
+如果问题仍然存在，请验证您用于连接服务器的客户端使用的是正确的 TLS 证书，并且客户端请求在角色完全初始化之后才到达服务器。
+如果仍需帮助，请[创建支持工单](/cloud/support#support-ticket)。

@@ -1,0 +1,313 @@
+---
+id: debugging
+title: Debugging - TypeScript SDK
+sidebar_label: Debugging
+slug: /develop/typescript/best-practices/debugging
+description: Temporal TypeScript SDK 调试指南提供了在开发和生产环境中调试 Workflows 和 Workers 的工具和技巧。使用 Web UI、Temporal CLI 等排查常见问题。
+toc_max_heading_level: 4
+keywords:
+  - debugging
+tags:
+  - Debugging
+  - TypeScript SDK
+  - Temporal SDKs
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+Temporal TypeScript SDK 开发人员指南的调试部分涵盖了用于调试的工具以及如何排查常见问题。
+
+## 如何在开发环境中调试 {#debug-in-a-development-environment}
+
+除了常规开发工具（日志记录和调试器）外，你还可以使用 [Web UI](/web-ui) 或 [Temporal CLI](/cli) 查看 Workflow 中发生的情况。
+
+## 如何在生产环境中调试 {#debug-in-a-production-environment}
+
+你可以使用以下方式调试生产 Workflows：
+
+- [Web UI](/web-ui)
+- [Temporal CLI](/cli)
+- [Replay](/develop/typescript/best-practices/testing-suite#replay)
+- [Tracing](/develop/typescript/platform/observability#tracing)
+- [Logging](/develop/typescript/platform/observability#logging)
+
+你可以使用指标和 [Worker 性能指南](/develop/worker-performance) 调试和调优 Worker 性能。
+有关设置 SDK 指标的信息，请参阅 TypeScript SDK 开发人员指南的可观测性部分中的[指标](/develop/typescript/platform/observability#metrics)。
+
+使用[云指标](/cloud/metrics/)或[自托管服务器指标](/self-hosted-guide/production-checklist#scaling-and-metrics)调试服务器性能。
+
+## 如何排查 TypeScript SDK 中的常见问题 {#troubleshoot-common-issues}
+
+{/* The following was ported from \docs-src\typescript\troubleshooting.md */}
+
+### 需要关注的两个位置
+
+- Workflow 错误反映在 Temporal Web 中。
+- Worker 错误和日志反映在终端中。
+
+如果事情没有按预期运行，请确保检查这两个位置以获取有用的错误消息。
+
+### 过时的 Workflows
+
+如果你正在开发 Workflow 并发现代码没有按预期执行，首先要看的是旧的 Workflow 是否仍在运行。
+
+如果这些旧 Workflow 具有相同的名称并在相同的 Task Queue 上，Temporal 将尝试通过设计在你的新代码上继续执行它们。你可能会收到对你没有意义的错误，因为：
+
+- Temporal 正在尝试执行你的代码库中不再存在的旧 Workflow 代码。
+- 你的新 Client 代码期望 Temporal 执行它尚不知道的旧 Workflow/Activity 代码。
+
+过时的 Workflow 通常不是问题，因为生成的错误只是你不再想运行的代码的噪音。如果需要终止旧的过时 Workflow，你可以使用 Temporal Web 或 Temporal CLI 来完成。
+
+### Workflow/Activity 注册错误
+
+**如果你的 Workflows 或 Activities 未被导入或拼写正确**，以下是一些我们见过的错误：
+
+- `ApplicationFailure: 'MyFunction' is not a function`
+- `Workflow did not register a handler for MyQuery`
+
+仔细检查你的 Worker 是否在正确的 Task Queue 上注册了正确的 Workflow 和 Activity 定义（函数名）。
+
+**如果你在 monorepo 中运行 Temporal**，那么你的 `node_modules` 可能在 Temporal 期望找到它的默认位置的不同位置，这会导致如下错误：
+
+```bash
+[ERROR] Module not found: Error: Can't resolve '@temporalio/workflow/lib/worker-interface.js' in '/src'
+```
+
+我们的 [Next.js 教程](https://learn.temporal.io/tutorials/typescript/nextjs) 是为在现有 monorepo 中设置 Temporal 的人编写的，可能在这里有用。
+
+当你传递 `workflowsPath` 时，我们的 Webpack 配置期望在相同或父/祖先目录中找到 `node_modules`。
+
+**如果你正在自定义捆绑你自己的 Workflow**，你可能会收到如下错误：
+
+```bash
+[ERROR] Failed to activate workflow {
+  runId: 'aaf84a83-51ce-462a-9ab7-6a641a703bff',
+  error: ReferenceError: exports is not defined,
+  workflowExists: false
+}
+```
+
+Temporal Workflow 捆绑包需要[导出一组从 `@temporalio/workflow` 编译的 `worker-interface.ts` 中符合的方法](https://github.com/temporalio/sdk-typescript/blob/eaa2d205c9bc5ff4a3b17c0b34f2dcf6b1e0264a/packages/worker/src/workflow/bundler.ts#L81)作为入口点。
+我们确实提供了一个 `bundleWorkflowCode` 方法来帮助你完成此操作，尽管它使用我们的 Webpack 设置。
+有关更多信息，请参阅[注册类型](/develop/typescript/workers/run-worker-process#register-types)部分。
+
+### Webpack 错误
+
+TypeScript SDK 的 Worker 使用 [Webpack](https://webpack.js.org/) 根据 `workflowsPath` 捆绑 Workflows，并在 v8 隔离区中运行它们。
+
+如果 Webpack 无法创建捆绑包，SDK 将抛出错误并使用 SDK 的[记录器](/develop/typescript/platform/observability#logging)发出 webpack 日志。
+
+如果你没有在终端中看到 Webpack 输出，请确保你没有禁用 SDK 日志记录（请参阅上述链接中 `Runtime.install()` 的参考）。
+
+**TypeScript SDK 新手的一个常见错误是试图在其 Workflow 代码中使用 Node.js 内置模块和模块。** 通常，最好的做法是将该代码移到 Activity。
+
+一些在 Workflow 隔离区中**不起作用**的常见示例：
+
+<details>
+    <summary>
+    导入 node 内置模块
+    </summary>
+
+:::danger 反模式
+
+```ts
+import fs from 'fs';
+
+const config = fs.readFileSync('config.json', 'utf8');
+```
+
+:::
+
+这是无效的，因为从文件系统读取是非确定性操作：文件可能会从原始 Workflow 执行时更改到 Workflow 被重放时。
+
+你通常会在 Webpack 输出中看到这种形式的错误：
+
+```
+2021-10-14T19:22:00.606Z [INFO] Module not found: Error: Can't resolve 'fs' in '/Users/you/your-project/src'
+2021-10-14T19:22:00.606Z [INFO] resolve 'fs' in '/Users/you/your-project/src'
+2021-10-14T19:22:00.606Z [INFO]   Parsed request is a module
+2021-10-14T19:22:00.606Z [INFO]   using description file: /Users/you/your-project/package.json (relative path: ./src)
+2021-10-14T19:22:00.606Z [INFO]     Field 'browser' doesn't contain a valid alias configuration
+```
+
+</details>
+
+<details>
+    <summary>
+    从 Workflow 代码中导入并直接调用 Activities
+    </summary>
+
+:::danger 反模式
+
+```ts
+import { makeHTTPRequest } from './activities';
+
+export async function yourWorkflow(): Promise<string> {
+  return await makeHTTPRequest('https://temporal.io');
+}
+```
+
+:::
+
+这是无效的，因为不应直接引用 Workflow 代码中的 Activity 实现。
+Activities 被 Workflow 使用是为了进行网络调用和从文件系统读取，由于它们依赖外部状态，这些操作本质上是非确定性的。
+Temporal 将 Activity 结果记录在 Workflow 历史记录中，如果你的 Workflow 被重放，已完成的 Activities 不会重新运行，而是将它们记录的结果传递给 Workflow。
+
+你通常会在 Webpack 输出中看到这种形式的错误：
+
+```
+2021-10-14T19:46:52.731Z [INFO] ERROR in ./src/activities.ts 8:31-46
+2021-10-14T19:46:52.731Z [INFO] Module not found: Error: Can't resolve 'http' in '/Users/you/your-project/src'
+2021-10-14T19:46:52.731Z [INFO]
+2021-10-14T19:46:52.731Z [INFO] BREAKING CHANGE: webpack < 5 used to include polyfills for node.js core modules by default.
+2021-10-14T19:46:52.731Z [INFO] This is no longer the case. Verify if you need this module and configure a polyfill for it.
+2021-10-14T19:46:52.731Z [INFO]
+2021-10-14T19:46:52.731Z [INFO] If you want to include a polyfill, you need to:
+2021-10-14T19:46:52.731Z [INFO]         - add a fallback 'resolve.fallback: { "http": require.resolve("stream-http") }'
+2021-10-14T19:46:52.731Z [INFO]         - install 'stream-http'
+2021-10-14T19:46:52.731Z [INFO] If you don't want to include a polyfill, you can use an empty module like this:
+2021-10-14T19:46:52.731Z [INFO]         resolve.fallback: { "http": false }
+```
+
+要从 Workflow 代码中正确调用你的 Activities，请使用 `proxyActivities` 并确保只导入 Activity 类型。
+
+```ts
+import { proxyActivities } from '@temporalio/workflow';
+
+import type * as activities from './activities';
+const { makeHTTPRequest } = proxyActivities<typeof activities>();
+
+export async function yourWorkflow(): Promise<string> {
+  return await makeHTTPRequest('https://temporal.io');
+}
+```
+
+</details>
+
+### 在 Dev 中可行但在 Prod 中不行
+
+开发和生产差异的两个主要来源是捆绑和连接。
+
+#### 生产捆绑
+
+你可能会遇到客户端在调度 Workflow 时发送剥离的名称作为 Workflow"类型"。
+Webpack 可以将 Workflow 的函数名更改为更短的名称。
+Temporal 不知道如何处理较短名称和预期 Workflow 类型之间的不匹配。
+
+你可能会遇到如下错误：
+
+```
+Error: 3 INVALID_ARGUMENT: WorkflowType is not set on request.
+```
+
+或者你可能会在 Temporal Service 的 Web UI 中看到较短的名称，当 Webpack 将 Workflow 的函数名更改为更短的名称时，在本例中为单个字母 's'：
+
+<CaptionedImage
+    src="/img/webui/stripped_workflow_types_in_webui.png"
+    title="Temporal Web UI showing stripped 'Workflow Type' entries, in this case the single letter 's'"
+/>
+
+当你的捆绑器剥离 Workflow 函数名时，可能会出现此问题。
+Temporal 依赖这些名称在 Service Web UI 中设置"Workflow Type"。
+要防止构建过程缩短 Workflow 函数名，请修改 webpack 配置文件（`webpack.config.js`）在 `TerserPlugin` 配置部分设置布尔值以保留原始名称。
+将选项（`keep_fnames`）设置为 `true` 可防止名称剥离。
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+<Tabs
+defaultValue="webpackterser"
+values={[
+{label: 'Webpack with Terser', value: 'webpackterser'},
+{label: 'ESbuild', value: 'esbuild'},
+]
+}>
+
+<TabItem value="webpackterser">
+
+```js
+// webpack.config.js
+module.exports = {
+  optimization: {
+    minimize: true,
+    minimizer: [
+      new TerserPlugin({
+        terserOptions: {
+          keep_fnames: true, // don't strip function names in production
+        },
+      }),
+    ],
+  },
+};
+```
+
+</TabItem>
+<TabItem value="esbuild">
+
+```js
+require('esbuild').buildSync({
+  entryPoints: ['app.js'],
+  minify: true,
+  keepNames: true,
+  outfile: 'out.js',
+});
+```
+
+请参阅 [esbuild 文档](https://esbuild.github.io/api/#keep-names)以获取更多信息。
+</TabItem>
+</Tabs>
+
+#### 连接到 Temporal Server
+
+如果你在生产中尝试连接并得到这个：
+
+```bash
+[TransportError: transport error]
+```
+
+这表明你的 Cert/Key 对有问题。
+记录下来并确保它与预期完全匹配（通常，当从生产 secrets 管理环境注入时，问题可能是空格）。
+
+### 重置 Workflows 以处理逻辑错误
+
+你可以使用 Temporal CLI"倒回时间"，将 Workflow 历史记录重置到之前的某个时间点。你可以阅读 Temporal CLI 文档：
+
+- [按 ID 重启和重置 Workflows](/cli)
+- [按二进制校验和标识符重置所有 Workflows](/cli)
+
+如果你需要以编程方式重置，TS SDK 没有为此提供任何高级 API，但你可以通过原始 gRPC 调用 [resetWorkflowExecution](https://typescript.temporal.io/api/classes/proto.temporal.api.workflowservice.v1.WorkflowService-1/#resetworkflowexecution)。
+
+重置只能用于处理严重的逻辑错误：它不适用于处理暂时性失败，比如下游服务无法访问。它不应用于正常应用程序流程中。
+
+### gRPC 调用超时（上下文截止日期超出）
+
+不透明的 `context deadline exceeded` 错误来自 `gRPC`：
+
+```
+Error: 4 DEADLINE_EXCEEDED: context deadline exceeded
+    at Object.callErrorFromStatus (/Users/swyx/Work/Temporal/samples-typescript/nextjs-oneclick/node_modules/@grpc/grpc-js/build/src/call.js:31:26)
+    at Object.onReceiveStatus (/Users/swyx/Work/Temporal/samples-typescript/nextjs-oneclick/node_modules/@grpc/grpc-js/build/src/client.js:179:52)
+    at Object.onReceiveStatus (/Users/swyx/Work/Temporal/samples-typescript/nextjs-oneclick/node_modules/@grpc/grpc-js/build/src/client-interceptors.js:336:141)
+    at Object.onReceiveStatus (/Users/swyx/Work/Temporal/samples-typescript/nextjs-oneclick/node_modules/@grpc/grpc-js/build/src/client-interceptors.js:299:181)
+    at /Users/swyx/Work/Temporal/samples-typescript/nextjs-oneclick/node_modules/@grpc/grpc-js/build/src/call-stream.js:145:78
+    at processTicksAndRejections (node:internal/process/task_queues:78:11) {
+  code: 4,
+  details: 'context deadline exceeded',
+  metadata: Metadata {
+    internalRepr: Map(1) { 'content-type' => [Array] },
+    options: {}
+  },
+  page: '/api/getBuyState'
+}
+```
+
+多种情况可能导致此错误，包括网络抖动、超时太短以及服务器过载。
+查询其查询处理器导致错误的 Workflow 执行可能导致查询调用超时。
+
+你可以采取的一些故障排除操作：
+
+- 验证你的 Worker 到 Temporal Server 的连接是否正常，延迟是否正常。
+- 如果你正在自己运行 Temporal Server，请检查你的[服务器指标](/self-hosted-guide/production-checklist#scaling-and-metrics)以确保它没有过载。
+- 如果超时的是查询，请检查你的 Worker 日志，看看它们在处理查询时是否有问题。
+
+如果前述操作都不能帮助你发现超时的原因，请尝试生成一个最小复现用例，我们将很乐意提供帮助。

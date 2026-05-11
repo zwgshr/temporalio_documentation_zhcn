@@ -1,0 +1,256 @@
+---
+id: braintrust
+title: Braintrust 集成
+sidebar_label: Braintrust
+toc_max_heading_level: 2
+keywords:
+  - ai
+  - agents
+  - braintrust
+  - observability
+  - tracing
+  - prompts
+tags:
+  - Braintrust
+  - Python SDK
+  - Temporal SDKs
+description:
+  使用 Temporal Python SDK 和 Braintrust 为 Python Workflows 添加 LLM 可观测性和提示管理。
+---
+
+Temporal 与 [Braintrust](https://braintrust.dev) 的集成让您可以完全洞察 AI 代理 Workflows——跟踪每个 LLM 调用、管理提示而不需要代码部署，以及跨模型跟踪成本。
+
+在使用 Temporal 构建 AI 代理时，您获得持久执行：自动重试、状态持久化以及从中间故障恢复的能力。Braintrust 添加了可观测性层：准确了解您的代理正在做什么，在 UI 中迭代提示，并衡量更改是否改善了结果。
+
+该集成以最少的代码更改连接这些功能。每个 Workflow 和 Activity 都成为 Braintrust 中的一个 span，每个 LLM 调用都带有输入、输出、令牌和延迟进行跟踪。
+
+:::info
+
+Temporal Python SDK 与 Braintrust 的集成目前处于 [公开预览版](/evaluate/development-production-features/release-stages#public-preview)。请参阅 [Temporal 产品发布阶段指南](/evaluate/development-production-features/release-stages) 了解更多信息。
+
+:::
+
+本指南中的所有代码片段均来自 [深度研究示例](https://github.com/braintrustdata/braintrust-cookbook/blob/main/examples/TemporalDeepResearch/TemporalDeepResearch.mdx)。请参阅该示例以获取完整代码并本地运行。
+
+## 先决条件
+
+- 本指南假定您已经熟悉 Braintrust。如果不熟悉，请参阅 [Braintrust 文档](https://www.braintrust.dev/docs) 了解更多详细信息。
+- 如果您是 Temporal 新手，我们建议阅读 [理解 Temporal](/evaluate/understanding-temporal) 或参加 [Temporal 101](https://learn.temporal.io/courses/temporal_101/) 课程。
+- 确保您已按照 [配置本地开发环境](/develop/python/set-up-your-local-python) 指南设置了本地开发环境。完成后，如果您想本地测试代码，请保持 Temporal 开发服务器运行。
+
+## 配置 Workers 使用 Braintrust
+
+Workers 执行定义 Workflows 和 Activities 的代码。要在 Braintrust 中跟踪 Workflow 和 Activity 执行，请将 `BraintrustPlugin` 添加到您的 Worker。
+
+按照以下步骤配置您的 Worker。
+
+1. 安装带有 Temporal 支持的 Braintrust SDK。
+
+   ```bash
+   uv pip install "braintrust[temporal]"
+   ```
+
+2. 在创建 Worker 之前初始化 Braintrust logger。必须首先初始化 logger，以便 span 被正确连接。
+
+   ```python
+   import os
+   from braintrust import init_logger
+
+   # 在创建 Temporal 客户端或 worker 之前初始化
+   init_logger(project=os.environ.get("BRAINTRUST_PROJECT", "my-project"))
+   ```
+
+3. 将 `BraintrustPlugin` 添加到您的 Worker。
+
+   ```python
+   from braintrust.contrib.temporal import BraintrustPlugin
+   from temporalio.worker import Worker
+
+   worker = Worker(
+       client,
+       task_queue="my-task-queue",
+       workflows=[MyWorkflow],
+       activities=[my_activity],
+       plugins=[BraintrustPlugin()],  # 添加此行
+   )
+   ```
+
+4. 也将插件添加到您的 Temporal Client。这启用 span 上下文传播，将客户端代码链接到它启动的 Workflows。
+
+   ```python
+   from temporalio.client import Client
+   from braintrust.contrib.temporal import BraintrustPlugin
+
+   client = await Client.connect(
+       "localhost:7233",
+       plugins=[BraintrustPlugin()],
+   )
+   ```
+
+5. 运行 Worker。确保 Worker 进程可以通过 `BRAINTRUST_API_KEY` 环境变量访问您的 Braintrust API 密钥。
+
+   ```bash
+   export BRAINTRUST_API_KEY="your-api-key"
+   python worker.py
+   ```
+
+   :::tip
+
+   您只需要向 Worker 进程提供 API 凭证。启动 Workflow 执行的客户端应用程序不需要 Braintrust API 密钥。
+
+   :::
+
+## 使用 wrap_openai 跟踪 LLM 调用
+
+跟踪 LLM 调用最简单的方法是包装您的 OpenAI 客户端。通过包装客户端的每次调用自动在 Braintrust 中创建一个带有输入、输出、令牌计数和延迟的 span。
+
+```python
+from braintrust import wrap_openai
+from openai import AsyncOpenAI
+
+# 包装客户端——所有调用现在都被跟踪
+# max_retries=0 因为 Temporal 处理重试
+client = wrap_openai(AsyncOpenAI(max_retries=0))
+```
+
+在您的 Activities 中使用此客户端：
+
+```python
+from temporalio import activity
+
+@activity.defn
+async def invoke_model(prompt: str) -> str:
+    client = wrap_openai(AsyncOpenAI(max_retries=0))
+
+    response = await client.chat.completions.create(
+        model="gpt-4o",
+        messages=[
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": prompt},
+        ],
+    )
+
+    return response.choices[0].message.content
+```
+
+运行 Workflow 后，您将在 Braintrust 中看到跟踪层次结构：
+
+```
+my-workflow-request (client span)
+└── temporal.workflow.MyWorkflow
+    └── temporal.activity.invoke_model
+        └── Chat Completion (gpt-4o)
+```
+
+## 为应用程序上下文添加自定义 spans
+
+添加您自己的 spans 以捕获业务级上下文，如用户查询、workflow 输入和最终输出。
+
+```python
+from braintrust import start_span
+
+async def run_research(query: str):
+    with start_span(name="research-request", type="task") as span:
+        span.log(input={"query": query})
+
+        result = await client.execute_workflow(
+            ResearchWorkflow.run,
+            query,
+            id=f"research-{uuid.uuid4()}",
+            task_queue="research-task-queue",
+        )
+
+        span.log(output={"result": result})
+        return result
+```
+
+## 使用 load_prompt 管理提示
+
+Braintrust 让您可以在 UI 中管理提示并无需代码部署即可发布更改。工作流程是：
+
+1. **开发** 代码中的提示，在 Braintrust 跟踪中查看结果
+2. **创建** 从您的最佳版本在 Braintrust UI 中创建提示
+3. **评估** 使用 Braintrust 的评估工具评估不同版本
+4. **部署** 将您的代码指向 Braintrust 提示
+5. **迭代** 在 UI 中——更改无需代码部署即可生效
+
+要在您的 Activity 中从 Braintrust 加载提示：
+
+```python
+import braintrust
+from temporalio import activity
+
+@activity.defn
+async def invoke_model(prompt_slug: str, user_input: str) -> str:
+    # 从 Braintrust 加载提示
+    prompt = braintrust.load_prompt(
+        project=os.environ.get("BRAINTRUST_PROJECT", "my-project"),
+        slug=prompt_slug,
+    )
+
+    # Build 返回完整提示配置
+    built = prompt.build()
+
+    # 提取系统消息
+    system_content = None
+    for msg in built.get("messages", []):
+        if msg.get("role") == "system":
+            system_content = msg["content"]
+            break
+
+    client = wrap_openai(AsyncOpenAI(max_retries=0))
+
+    response = await client.chat.completions.create(
+        model="gpt-4o",
+        messages=[
+            {"role": "system", "content": system_content},
+            {"role": "user", "content": user_input},
+        ],
+    )
+
+    return response.choices[0].message.content
+```
+
+:::tip
+
+在代码中提供后备提示以增强弹性。如果 Braintrust 不可用，您的 Workflow 继续使用硬编码提示。
+
+```python
+DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant."
+
+try:
+    prompt = braintrust.load_prompt(project="my-project", slug="my-prompt")
+    system_content = extract_system_message(prompt.build())
+except Exception as e:
+    activity.logger.warning(f"Failed to load prompt: {e}. Using fallback.")
+    system_content = DEFAULT_SYSTEM_PROMPT
+```
+
+:::
+
+## 示例：深度研究代理
+
+[深度研究示例](https://github.com/braintrustdata/braintrust-cookbook/blob/main/examples/TemporalDeepResearch/TemporalDeepResearch.mdx) 演示了一个完整的 AI 代理，可以：
+
+- 规划研究策略
+- 生成搜索查询
+- 并行执行网络搜索
+- 将发现综合成综合报告
+
+该示例展示了所有集成模式：包装的 OpenAI 客户端、Worker 和 Client 上的 BraintrustPlugin、自定义 spans，以及使用 `load_prompt()` 进行提示管理。
+
+运行示例：
+
+```bash
+# 终端 1：启动 Temporal
+temporal server start-dev
+
+# 终端 2：启动 worker
+export BRAINTRUST_API_KEY="your-api-key"
+export OPENAI_API_KEY="your-api-key"
+export BRAINTRUST_PROJECT="deep-research"
+uv run python -m worker
+
+# 终端 3：运行研究查询
+uv run python -m start_workflow "What are the latest advances in quantum computing?"
+```

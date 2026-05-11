@@ -1,0 +1,63 @@
+---
+id: workflow-message-passing
+title: Workflow message passing - Temporal feature
+description: 使用信号和查询增强您的工作流，允许对外部事件进行动态响应和实时状态访问，以实现全面的监控和跟踪。
+sidebar_label: 工作流消息传递
+tags:
+  - Signals
+  - Queries
+  - Updates
+  - Workflows
+  - Activities
+  - Workers
+keywords:
+  - temporal application
+  - workflow design
+  - business logic activities
+  - temporal workers
+  - temporal SDK tutorial
+  - learning temporal workflows
+  - developing with temporal
+  - temporal workflow execution
+  - temporal activity management
+  - worker process execution
+  - signals
+  - queries
+  - updates
+---
+
+import { RelatedReadContainer, RelatedReadItem } from '@site/src/components';
+
+需要从工作流外部与之交互？考虑以下用例：
+
+- 您的货运追踪工作流需要知道货物何时离开仓库并装载到卡车上。当卡车司机扫描条形码时，**发送信号**到您的工作流。
+- 公司里的人想要追踪数据迁移工作流的进度。**查询**您正在运行的批处理工作流，获取进度条的数据。
+- 您的电子商务购物车工作流需要知道何时添加了新商品。**更新**它以添加商品并接收当前商品列表以进行渲染。
+
+Temporal 提供信号、查询和更新，以允许与正在运行的工作流进行丰富的交互。
+
+**信号**：异步向正在运行的工作流发送消息，实时更改其状态或控制其流程。
+
+**查询**：检查工作流的进度或实时调试内部状态。
+
+**更新**：向您的工作流发送同步请求并实时跟踪。
+
+要了解有关使用这些强大原语的更多信息，请参阅我们的百科全书条目：
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/encyclopedia/workflow-message-passing" text="工作流消息传递（信号、查询和更新）" archetype="encyclopedia" />
+</RelatedReadContainer>
+
+要深入了解工作流消息传递，请注册我们的[课程](https://learn.temporal.io/courses/interacting_with_workflows)之一。
+
+如果您想直接进入实现细节，请参阅 SDK 功能指南。
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/develop/go/workflows/message-passing" text="Go SDK 工作流消息传递功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/java/workflows/message-passing" text="Java SDK 工作流消息传递功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/python/workflows/message-passing" text="Python SDK 工作流消息传递功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/typescript/workflows/message-passing" text="TypeScript SDK 工作流消息传递功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/php/workflows/message-passing" text="PHP SDK 工作流消息传递功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/dotnet/workflows/message-passing" text=".NET SDK 工作流消息传递功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/ruby/workflows/message-passing" text="Ruby SDK 工作流消息传递功能指南" archetype="feature-guide" />
+</RelatedReadContainer>

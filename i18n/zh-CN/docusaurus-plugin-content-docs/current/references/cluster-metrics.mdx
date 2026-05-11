@@ -1,0 +1,343 @@
+---
+id: cluster-metrics
+title: OSS Temporal Service 指标参考
+sidebar_label: Temporal Service 指标
+description: Temporal Service 发出指标以帮助运维人员监控性能并设置警报。跟踪服务请求、延迟和错误等指标。使用 metric_defs.go 获取更多信息。
+toc_max_heading_level: 4
+keywords:
+  - reference
+tags:
+  - Reference
+  - Metrics
+---
+
+:::info OSS Temporal Service 指标
+
+此页面上的信息与开源 [Temporal Service 部署](/temporal-service) 相关。
+
+有关 [Temporal Cloud](/cloud/overview) 发出的指标，请参阅 [Cloud 指标](/cloud/metrics/)。
+
+有关 [SDK](/encyclopedia/temporal-sdks) 发出的指标，请参阅 [SDK 指标](/references/sdk-metrics)。
+
+:::
+
+Temporal Service 发出一系列指标，以帮助运维人员了解 Temporal Service 的性能状况并设置警报。
+
+Temporal Service 发出的所有指标都列在 [metric_defs.go](https://github.com/temporalio/temporal/blob/main/common/metrics/metric_defs.go) 中。
+
+有关在 Temporal Service 配置中设置指标的详细信息，请参阅 [Temporal Service 配置参考](/references/configuration#global)。
+
+[仪表板仓库](https://github.com/temporalio/dashboards) 包含社区驱动的 Grafana 仪表板模板，可用作监控 Temporal Service 和 SDK 指标的起点。
+您可以使用这些模板作为构建自己仪表板的参考。
+对于仪表板中缺失的任何指标，请使用 [metric_defs.go](https://github.com/temporalio/temporal/blob/main/common/metrics/metric_defs.go) 作为参考。
+
+请注意，除了 Temporal Service 发出的这些指标外，您还应监控运行 Temporal Service 服务的主机的所有基础设施特定指标，如 CPU、内存和网络。
+
+## 常用指标
+
+Temporal 为每个 gRPC 服务请求发出指标。
+这些指标带有 `type`、`operation` 和 `namespace` 标签，提供对服务使用情况的可见性，并显示跨服务、命名空间和操作的请求速率。
+
+- 在查询中使用 `operation` 标签获取每个操作的请求速率、错误率或延迟。
+- 使用 `service_name` 标签以及[服务角色标签值](https://github.com/temporalio/temporal/blob/bba148cf1e1642fd39fa0174423b183d5fc62d95/common/metrics/defs.go#L108) 获取特定服务的详细信息。
+
+您可以在查询中添加的所有常用标签都在 [metric_defs.go](https://github.com/temporalio/temporal/blob/main/common/metrics/metric_defs.go) 文件中定义。
+
+例如，要查看 Frontend Service 按操作分类的服务请求，请使用以下命令：
+
+`sum by (operation) (rate(service_requests{service_name="frontend"}[2m]))`
+
+注意：此主题中的所有指标查询都是 [Prometheus 查询](https://prometheus.io/docs/prometheus/latest/querying/basics/)。
+
+以下是可以开始使用的一些指标列表。
+
+### `service_requests`
+
+显示每个任务队列接收的服务请求。
+示例：按操作分类的服务请求
+`sum(rate(service_requests{operation=\"AddWorkflowTask\"}[2m]))`
+
+### `service_latency`
+
+显示所有客户端请求操作的延迟。
+这些通常是调查哪些操作正在经历高延迟问题的起点。
+示例：Frontend Service 按操作分类的 P95 服务延迟
+`histogram_quantile(0.95, sum(rate(service_latency_bucket{service_name="frontend"}[5m])) by (operation, le))`
+
+### `service_error_with_type`
+
+（仅在 v1.17.0+ 中可用）识别服务遇到的错误。
+示例：Frontend Service 按类型分类的服务错误
+`sum(rate(service_error_with_type{service_name="frontend"}[5m])) by (error_type)`
+
+### `client_errors`
+
+不同服务器角色之间连接问题的指标。
+示例：客户端错误
+`sum(rate(client_errors{service_name="frontend",service_role="history"}[5m]))`
+
+除此之外，您可以定义一些服务特定指标以获取每个服务的性能详细信息。
+从以下列表开始，并使用 [metric_defs.go](https://github.com/temporalio/temporal/blob/main/common/metrics/metric_defs.go) 根据需要定义其他指标。
+
+## Matching Service 指标
+
+### `poll_success`
+
+显示成功匹配到轮询器的任务。
+示例：`sum(rate(poll_success{}[5m]))`
+
+### `poll_timeouts`
+
+当轮询器在轮询超时内没有可用任务时显示。
+示例：`sum(rate(poll_timeouts{}[5m]))`
+
+### `asyncmatch_latency`
+
+衡量异步匹配任务从创建到交付的时间。
+此延迟越大，任务在队列中等待 Worker 拾取的时间越长。
+示例：`histogram_quantile(0.95, sum(rate(asyncmatch_latency_bucket{service_name="matching"}[5m])) by (operation, le))`
+
+### `no_poller_tasks`
+
+每当任务被添加到没有轮询器的任务队列时发出，它是一个计数器指标。
+这通常表明 Worker 或启动程序使用了错误的任务队列。
+
+## History Service 指标
+
+History Task 是 Temporal 中的内部任务，作为更新 Workflow 状态的事务的一部分创建，由 Temporal History 服务处理。
+确保 History Task 处理系统健康至关重要。
+以下关键指标可用于监控 History Service 健康状况：
+
+### `task_requests`
+
+每次任务流程请求时发出。
+示例：`sum(rate(task_requests{operation=~\"TransferActive.*\"}[1m]))`
+
+### `task_errors`
+
+每次任务流程错误时发出。
+示例：`sum(rate(task_errors{operation=~\"TransferActive.*\"}[1m]))`
+
+### `task_attempt`
+
+每个任务执行上的尝试次数。
+任务会无限重试，每次重试都会增加尝试计数。
+示例：`histogram_quantile(0.95, sum(rate(task_attempt_bucket{operation=~\"TransferActive.*\"}[1m])) by (operation, le))`
+
+### `task_latency_processing`
+
+显示每次尝试的处理延迟。
+示例：`histogram_quantile(0.95, sum(rate(task_latency_processing_bucket{operation=~\"TransferActive.*\",service_name="history"}[1m])) by (operation, le))`
+
+### `task_latency`
+
+跨多次尝试衡量内存中延迟。
+
+### `task_latency_queue`
+
+从任务应该执行的时间（从触发时起）到任务完成，衡量端到端的持续时间。
+
+### `task_latency_load`
+
+（仅在 v1.18.0+ 中可用）衡量从任务生成到任务加载的持续时间（持久化队列的任务计划到开始延迟）。
+
+### `task_latency_schedule`
+
+（仅在 v1.18.0+ 中可用）衡量从任务提交（到任务调度程序）到处理（持久化队列的任务计划到开始延迟）的持续时间。
+
+### `queue_latency_schedule`
+
+（仅在 v1.18.0+ 中可用）衡量在主机级任务调度程序中在一个任务通道中调度 100 个任务的时间。
+如果任务通道中少于 100 个任务持续 30 秒，则在发出时将延迟缩放到 100 个任务。
+注意：这仍然是一个实验性指标，可能会有变化。
+
+### `service_latency_userlatency`
+
+显示由 Workflow 逻辑引入的延迟。
+例如，如果您有一个 Workflow 同时调度许多活动或子 Workflow，可能会导致每个 Workflow 锁争用。
+每个 Workflow 锁的等待时间被计为 `userlatency`。
+
+`operation` 标签包含任务类型和主动与待机状态的详细信息，可用于获取每个操作的请求速率、错误率或延迟，这可以帮助识别由数据库问题引起的问题。
+
+## 持久化指标
+
+Temporal Server 为每次持久化数据库读取和写入发出指标。
+其中一些最重要的如下：
+
+### `persistence_requests`
+
+每次持久化请求时发出。
+示例：
+
+- 用于获取 History Service 按操作分类的持久化请求总数的 Prometheus 查询：
+  `sum by (operation) (rate(persistence_requests{service_name="history"}[1m]))`
+- 用于获取 Matching Service 按操作分类的持久化请求总数的 Prometheus 查询：
+  `sum by (operation) (rate(persistence_requests{service_name="matching"}[1m]))`
+
+### `persistence_errors`
+
+显示所有持久化错误。
+此指标是 Temporal Service 与持久化存储之间连接问题的良好指标。
+示例：
+
+- 用于获取按服务分类的所有持久化错误的 Prometheus 查询 (history)
+  `sum (rate(persistence_errors{service_name="history"}[1m]))`
+
+### `persistence_error_with_type`
+
+显示与类型相关的所有持久化错误，并包含 `error_type` 标签。
+
+- 用于按 (history) 和错误类型获取持久化错误的 Prometheus 查询：
+  `sum(rate(persistence_error_with_type{service_name="history"}[1m])) by (error_type)`
+
+### `persistence_latency`
+
+显示持久化操作的延迟。
+示例：
+
+- 用于按百分位数获取延迟的 Prometheus 查询：
+  `histogram_quantile(0.95, sum(rate(persistence_latency_bucket{service_name="history"}[1m])) by (operation, le))`
+
+## 调度指标
+
+Temporal 发出的指标跟踪这些调度执行的性能和结果。
+
+以下附加指标可以帮助您监控和优化调度的工作流执行。
+
+### `schedule_buffer_overruns`
+
+指示调度工作流的缓冲区超出其最大容量的实例。
+当具有 `buffer_all` 重叠策略的调度的平均运行长度超过平均调度间隔时，通常会发生这种情况。
+
+示例：监控缓冲区溢出。
+
+`sum(rate(schedule_buffer_overruns{namespace="$namespace"}[5m]))`
+
+### `schedule_missed_catchup_window`
+
+跟踪系统在定义的追赶窗口内未能执行调度操作的时间。
+超出配置追赶期限的延长中断可能导致错过的追赶窗口。
+
+示例：识别错过的追赶机会。
+
+`sum(rate(schedule_missed_catchup_window{namespace="$namespace"}[5m]))`
+
+### `schedule_rate_limited`
+
+反映由于命名空间内的速率限制策略而限制按调度创建工作流的实例。
+此指标对于识别经常达到速率限制的调度模式至关重要，可能导致错过的追赶窗口。
+
+示例：评估速率限制对调度执行的影响。
+
+`sum(rate(schedule_rate_limited{namespace="$namespace"}[5m]))`
+
+### `schedule_action_success`
+
+衡量按调度或通过手动触发成功执行工作流的情况。
+此指标确认工作流按预期运行，没有延迟或错误。
+
+示例：跟踪调度工作流执行的成功率。
+
+`sum(rate(schedule_action_success{namespace="$namespace"}[5m]))`
+
+## Workflow 指标
+
+这些指标与 Workflow 统计相关。
+
+### `workflow_cancel`
+
+在完成执行之前取消的工作流数量。
+
+### `workflow_continued_as_new`
+
+从过去执行继续为新执行的工作流执行数量。
+
+### `workflow_failed`
+
+在完成之前失败的工作流数量。
+
+### `workflow_success`
+
+成功完成的工作流数量。
+
+### `workflow_timeout`
+
+在完成执行之前超时的工作流数量。
+
+## Nexus 指标
+
+这些指标与 Nexus 操作相关。
+
+### History Service 中的 Nexus 机制
+
+有关更多信息，请参阅[架构文档](https://github.com/temporalio/temporal/blob/5d55d6c707bd68d8f3274c57ae702331adf05e6e/docs/architecture/nexus.md#scheduler)。
+
+#### 内存缓冲区
+
+`dynamic_worker_pool_scheduler_enqueued_tasks`：将任务加入队列时递增的计数器。
+
+`dynamic_worker_pool_scheduler_dequeued_tasks`：从队列取出任务时递增的计数器。
+
+`dynamic_worker_pool_scheduler_rejected_tasks`：当缓冲区已满且任务被拒绝时递增的计数器。
+
+`dynamic_worker_pool_scheduler_buffer_size`：定期采样缓冲区大小。
+
+#### 并发限制器
+
+`dynamic_worker_pool_scheduler_active_workers`：定期采样运行中 goroutine 数量的仪表。
+
+#### 速率限制器
+
+`rate_limited_task_runnable_wait_time`：任务等待速率限制器的时间直方图。
+
+#### 熔断器
+
+`circuit_breaker_executable_blocked`：每次任务执行被熔断器阻止时递增的计数器。
+
+#### 任务执行器
+
+`nexus_outbound_requests`：history service 发出的 Nexus 出站请求数计数器。
+
+`nexus_outbound_latency`：history service 发出的 Nexus 出站请求延迟直方图。
+
+`callback_outbound_requests`：history service 发出的回调出站请求数计数器。
+
+`callback_outbound_latency`：history service 发出的回调出站请求延迟直方图。
+
+### Frontend Service 上的 Nexus 机制
+
+#### `nexus_requests`
+
+服务接收到的 Nexus 请求数。
+
+类型：计数器
+
+#### `nexus_latency`
+
+Nexus 请求的延迟。
+
+类型：直方图
+
+#### `nexus_request_preprocess_errors`
+
+预处理失败的 Nexus 请求数。
+
+类型：计数器
+
+#### `nexus_completion_requests`
+
+服务接收到的 Nexus 完成（回调）请求数。
+
+类型：计数器
+
+#### `nexus_completion_latency`
+
+Nexus 完成（回调）请求的延迟直方图。
+
+类型：直方图
+
+#### `nexus_completion_request_preprocess_errors`
+
+预处理失败的 Nexus 完成请求数。
+
+类型：计数器

@@ -1,0 +1,326 @@
+---
+id: multi-tenant-patterns
+title: 多租户应用程序模式
+sidebar_label: 多租户模式
+description: 了解如何使用 Temporal 构建多租户应用程序，包括任务队列隔离模式、Worker 设计和最佳实践。
+slug: /production-deployment/multi-tenant-patterns
+toc_max_heading_level: 4
+keywords:
+  - multi-tenant
+  - task queues
+  - worker patterns
+  - SaaS
+  - fairness
+  - task queue fairness
+tags:
+  - Multitenancy
+  - Best Practices
+---
+
+import { RelatedReadContainer, RelatedReadItem } from '@site/src/components';
+
+许多 SaaS 提供商和大型企业平台团队使用单个 Temporal [Namespace](/namespaces) 和[每租户任务队列](#1-task-queues-per-tenant-recommended)或[任务队列公平性](#2-single-task-queue-with-fairness)来驱动其多租户应用程序。这些方法在保持租户之间逻辑隔离的同时最大化资源效率。
+
+本指南涵盖使用 Temporal 构建多租户应用程序的架构模式、设计注意事项和实践示例。
+
+## 架构原则
+
+设计多租户 Temporal 应用程序时，请遵循以下原则：
+
+- **定义租户模型** - 确定您的业务中什么构成租户（客户、定价层级、团队等）
+- **优先考虑简单性** - 从满足您需求的最简单模式开始
+- **了解 Temporal 限制** - 在 Temporal 部署的约束范围内进行设计
+- **在规模下测试** - 性能测试必须驱动您的容量决策
+- **规划增长** - 考虑如何接入新租户和扩展 Worker
+
+## 架构模式
+
+Temporal 多租户应用程序有四种主要模式，从最推荐到最不推荐排列：
+
+### 1. 每租户任务队列（推荐）
+
+**为每个租户的 [Workflows](/workflows) 和 [Activities](/activities) 使用不同的 [Task Queues](/task-queue)。**
+
+这是大多数用例的推荐模式。每个租户获得专用任务队列，Worker 在单个进程中轮询多个租户任务队列。
+
+**优点：**
+- 租户之间强隔离
+- 高效的资源利用
+- 灵活的 Worker 扩展
+- 易于添加新租户
+- 每个 [Namespace](/namespaces) 可处理数千个租户
+
+**缺点：**
+- 需要 Worker 配置管理
+- 可能出现资源分布不均的情况
+- 需要在 Worker 层面防止"噪音邻居"问题
+
+<RelatedReadContainer>
+  <RelatedReadItem path="#task-queue-isolation-pattern" text="任务队列隔离模式详情" archetype="feature-guide" />
+</RelatedReadContainer>
+
+### 2. 单任务队列与公平性
+
+**使用单个 [Task Queue](/task-queue) 和[公平性密钥](/develop/task-queue-priority-fairness#task-queue-fairness)在租户之间分配工作。**
+
+此模式使用[任务队列公平性](/develop/task-queue-priority-fairness#task-queue-fairness)来管理单个任务队列内的多租户工作负载。每个租户被分配一个公平性密钥，公平性权重控制每个租户获得的任务队列容量。
+
+您还可以设置每个公平性密钥的速率限制（每秒请求数）来限制单个租户的吞吐量，防止任何单个租户消耗过多容量。
+
+**优点：**
+- 优先级和公平性密钥及权重可在不重新部署的情况下调整
+- 接入新租户无需启动额外的 [Workers](/workers)
+- 比每租户任务队列更简单的 Worker 拓扑
+
+**缺点：**
+- 公平性是概率性的，可能比严格隔离更难调试
+- 公平性权重在调度时应用，而不是在分发时应用，因此仅影响新调度的任务
+- 使用 [Worker Versioning](/worker-versioning) 时，公平性无法在版本之间保证
+
+:::tip
+当您有许多具有不同服务层级的租户，并且希望在不增加每租户任务队列或 Worker 操作开销的情况下管理它们时，此模式非常适合。
+:::
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/develop/task-queue-priority-fairness#task-queue-fairness" text="任务队列公平性参考" archetype="feature-guide" />
+</RelatedReadContainer>
+
+### 3. 共享 Workflow 任务队列，分离 Activity 任务队列
+
+**共享 [Workflow Task Queues](/task-queue)，但为每个租户使用不同的 [Activity Task Queues](/task-queue)。**
+
+当 [Workflows](/workflows) 是轻量级的，但 [Activities](/activities) 具有需要隔离的重资源需求或外部依赖时，使用此模式。
+
+**优点：**
+- 比完全隔离更容易管理 Worker
+- Activity 级别的租户隔离
+- 适合计算密集型 Activities
+
+**缺点：**
+- 比模式 #1 的隔离性弱
+- Workflow 可见性是共享的
+- 更难推理
+
+### 4. 每个租户一个 Namespace
+
+**为每个租户使用单独的 [Namespace](/namespaces)。**
+
+由于操作开销，只有少数高价值租户才实际可行。大多数团队发现对于少于 50 个租户来说是可管理的，尽管具有强大自动化能力的组织可能会扩展得更高。如果您预期有非常大量的租户（10,000+），则此模式不合适。
+
+**优点：**
+- 租户之间完全隔离——没有噪音邻居问题
+- 每个 Namespace 有自己的[速率限制](/cloud/limits)，可以按需为每个客户配置
+- 每个 Namespace 可以跨[多个区域](/cloud/service-availability)全局部署
+- 默认提供每个 Namespace 的可观察性
+- 最高安全边界
+
+**缺点：**
+- 操作开销较高
+- 每个 [Namespace](/namespaces) 的凭证和连接管理
+- 每个客户需要新的 [Worker](/workers) 池部署（每个 Namespace 至少 2 个以实现高可用性）
+- 在规模上不具备成本效益
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/evaluate/development-production-features/multi-tenancy#namespace-isolation" text="Temporal Cloud 中的 Namespace 隔离" archetype="cloud-guide" />
+</RelatedReadContainer>
+
+### 模式对比
+
+| | 每租户任务队列 | 基于公平性 | 共享 Workflow/分离 Activity TQ | 每个租户 Namespace |
+|---|---|---|---|---|
+| **隔离** | 任务队列级别 | 概率性（加权） | 仅 Activity 级别 | 完全 |
+| **噪音邻居保护** | 强 | 基于权重的节流 | Activity 级别 | 完全——独立速率限制 |
+| **Worker 管理** | 中等——每个租户配置 | 简单——单任务队列 | 中等 | 高——每个租户 Worker 池 |
+| **接入新租户** | 配置更新和重启 | 设置公平性和优先级值（无需新 Worker） | 配置更新和 Worker 重启 | 新 Namespace 和 Worker 池 |
+| **可观察性** | 每个任务队列指标 | 每个任务队列指标 | 混合 | 每个 Namespace |
+| **速率限制** | 跨任务队列共享 | 每密钥速率限制 | 跨 Namespace 共享 | 每个 Namespace 独立 |
+| **规模上限** | 数千个租户 | 数千个租户 | 数千个租户 | 10,000（Namespace 限制） |
+| **最适合** | 大多数多租户应用 | 具有许多租户的分层 SaaS | 重型 Activity 工作负载 | 高价值、合规敏感租户 |
+
+## 任务队列隔离模式
+
+本节详细介绍大多数多租户应用程序的推荐模式。
+
+### Worker 设计
+
+当 [Worker](/workers) 启动时：
+
+1. **加载租户配置** - 检索此 Worker 应处理的租户列表（从配置文件、API 或数据库）
+2. **创建 [Task Queues](/task-queue)** - 为每个租户生成唯一任务队列名称（例如 `customer-{tenant-id}`）
+3. **注册 [Workflows](/workflows) 和 [Activities](/activities)** - 一次注册您的 Workflow 和 Activity 实现，传入特定租户的任务队列名称
+4. **轮询多个任务队列** - 单个 Worker 进程轮询所有分配的租户任务队列
+
+```go
+// 示例：Go Worker 轮询多个租户任务队列
+for _, tenant := range assignedTenants {
+    taskQueue := fmt.Sprintf("customer-%s", tenant.ID)
+
+    worker := worker.New(client, taskQueue, worker.Options{})
+    worker.RegisterWorkflow(YourWorkflow)
+    worker.RegisterActivity(YourActivity)
+}
+```
+
+### 将请求路由到任务队列
+
+您的应用程序需要将 [Workflow](/workflows) 启动和其他操作路由到正确的租户 [Task Queue](/task-queue)：
+
+```go
+// 示例：为特定租户启动 Workflow
+taskQueue := fmt.Sprintf("customer-%s", tenantID)
+workflowOptions := client.StartWorkflowOptions{
+    ID:        workflowID,
+    TaskQueue: taskQueue,
+}
+```
+
+考虑创建一个 API 或服务来：
+- 将租户 ID 映射到任务队列名称
+- 跟踪哪些 [Workers](/workers) 正在处理哪些租户
+- 允许您的应用程序和 Worker 都读取以下映射：
+    1. 租户 ID 到任务队列
+    1. Worker 到租户
+
+### 容量规划
+
+通过性能测试回答的关键问题：
+
+**[Namespace](/namespaces) 容量：**
+- 您的 Namespace 支持多少并发任务队列轮询器？
+- 您的[每秒操作数（APS）](/cloud/limits#actions-per-second)限制是多少？
+- 您的[每秒操作数（OPS）](/references/operation-list)限制是多少？
+
+**[Worker](/workers) 容量：**
+- 单个 Worker 进程可以处理多少租户？
+- 每个租户的 CPU 和内存需求是多少？
+- 每个租户有多少并发 [Workflow](/workflows) 执行？
+- 每个租户有多少并发 [Activity](/activities) 执行？
+
+**要调整的 SDK 配置：**
+- `MaxConcurrentWorkflowTaskExecutionSize`
+- `MaxConcurrentActivityExecutionSize`
+- `MaxConcurrentWorkflowTaskPollers`
+- `MaxConcurrentActivityTaskPollers`
+- Worker 副本（在 Kubernetes 部署中）
+
+### 配置新租户
+
+使用 Temporal [Workflow](/workflows) 自动化租户接入：
+
+1. 创建一个租户接入 Workflow：
+   - 验证租户信息
+   - 配置基础设施
+   - 部署/更新 [Worker](/workers) 配置
+   - 触发 Worker 重启或扩展
+   - 验证租户可运行
+
+2. 在数据库或配置服务中存储租户到 Worker 的映射
+
+3. 更新 Worker 部署以获取新的租户分配
+
+## 实践示例
+
+**场景：** 一家 SaaS 公司有 1,000 个客户，预期在 3 年内增长到 5,000 个客户。他们有 2 个 [Workflows](/workflows) 和每个 Workflow 约 25 个 [Activities](/activities)。所有客户都在同一层级（尚无细分）。
+
+### 假设
+
+| 项目 | 值 |
+|------|-------|
+| 当前客户 | 1,000 |
+| 每个客户的工作流任务队列 | 1 |
+| 每个客户的 Activity 任务队列 | 1 |
+| 每个 Namespace 的最大任务队列轮询器 | 20,000（按 [Cloud 限制](/cloud/limits)） |
+| SDK 并发 Workflow 任务轮询器 | 5 |
+| SDK 并发 Activity 任务轮询器 | 5 |
+| 最大并发 Workflow 执行 | 200 |
+| 最大并发 Activity 执行 | 200 |
+
+### 容量计算
+
+**[任务队列](/task-queue) 轮询器限制：**
+- 每个 [Worker](/workers) 每个租户使用 10 个轮询器（5 个 Workflow + 5 个 Activity）
+- [Namespace](/namespaces) 中的最大 Worker：20,000 个轮询器 ÷ 10 = **2,000 个 Worker**
+
+**Worker 容量：**
+- 每个 Worker 理论上可以处理 200 个并发 [Workflows](/workflows) 和 200 个 [Activities](/activities)
+- 保守估计：**每个 Worker 250 个租户**（考虑开销）
+- 对于 1,000 个客户：**最少 4 个 Worker**（加上高可用性副本）
+- 对于 5,000 个客户：**最少 20 个 Worker**（加上高可用性副本）
+
+**Namespace 容量：**
+- 每个 Worker 处理 250 个租户时，需要每组租户 2 个 Worker（用于高可用性）
+- Namespace 中的最大租户：(2,000 个 Worker ÷ 2) × 250 = **250,000 个租户**
+
+:::note
+这些是基于 SDK 默认值的理论计算。**始终执行负载测试**以确定特定工作负载的实际容量。在测试期间监控 CPU、内存和 Temporal 指标。
+
+测试时，还要注意您的[指标容量和基数](/cloud/metrics/openmetrics/api-reference#managing-high-cardinality)。
+:::
+
+### Worker 分配策略
+
+**选项 1：静态配置**
+- 每个 [Worker](/workers) 读取列出分配租户 ID 的配置文件
+- 简单实现
+- 添加租户需要部署
+
+**选项 2：动态 API**
+- Worker 启动时调用 API 获取分配的租户
+- Worker 由静态 ID（1 到 N）标识
+- API 根据 Worker ID 返回租户列表
+- 更灵活，接入新租户无需部署
+
+## 最佳实践
+
+### 监控
+
+按租户跟踪这些[指标](/references/sdk-metrics)：
+- [Workflow 完成](/cloud/metrics/openmetrics/metrics-reference#workflow-completion-metrics)率
+- [Activity 执行](/cloud/metrics/openmetrics/metrics-reference#task-queue-metrics)率
+- [任务队列积压](/cloud/metrics/openmetrics/metrics-reference#task-queue-metrics)
+- [Worker 资源利用率](/references/sdk-metrics#worker_task_slots_used)
+- [Workflow 失败率](/encyclopedia/detecting-workflow-failures)
+
+### 处理噪音邻居
+
+即使有 [Task Queue](/task-queue) 隔离，也要监控以下租户：
+- 产生过多负载
+- 失败率高
+- 导致 [Worker](/workers) 资源耗尽
+
+策略：
+- 在您的应用程序中实现每租户速率限制
+- 实现公平性密钥并应用每密钥速率限制
+- 将有问题的租户移动到专用 Worker
+- 积极使用 [Workflow](/workflows)/[Activity](/activities) 超时
+
+### 租户生命周期
+
+规划：
+- **接入** - 自动化配置 [Workflow](/workflows)
+- **扩展** - 何时为增长的租户添加新 [Workers](/workers)
+- **退出** - 优雅的租户移除和数据清理
+- **重新平衡** - 在 Worker 之间重新分配租户
+
+### 搜索属性
+
+使用[搜索属性](/search-attribute)启用租户范围查询：
+```go
+// 将租户 ID 添加为搜索属性
+searchAttributes := map[string]interface{}{
+    "TenantId": tenantID,
+}
+```
+
+这允许在 UI 和 SDK 中按租户过滤 [Workflows](/workflows)：
+```sql
+TenantId = 'customer-123' AND ExecutionStatus = 'Running'
+```
+
+## 相关资源
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/evaluate/development-production-features/multi-tenancy" text="多租户概述" archetype="feature-guide" />
+  <RelatedReadItem path="/cloud/limits" text="Temporal Cloud 限制" archetype="cloud-guide" />
+  <RelatedReadItem path="/visibility" text="可见性和搜索属性" archetype="feature-guide" />
+</RelatedReadContainer>

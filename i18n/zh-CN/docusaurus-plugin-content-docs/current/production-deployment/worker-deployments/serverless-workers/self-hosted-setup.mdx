@@ -1,0 +1,213 @@
+---
+id: self-hosted-setup
+title: 无服务器 Workers 自托管设置
+sidebar_label: 自托管设置
+description: 配置自托管 Temporal Service 以使用 AWS Lambda 的无服务器 Workers。
+slug: /production-deployment/worker-deployments/serverless-workers/self-hosted-setup
+toc_max_heading_level: 4
+keywords:
+  - serverless
+  - self-hosted
+  - lambda
+  - aws
+  - worker
+  - deployment
+tags:
+  - Workers
+  - Deploy
+  - Serverless
+  - Self-hosted
+---
+
+:::tip 支持、稳定性和依赖信息
+
+无服务器 Workers 处于[预发布](/evaluate/development-production-features/release-stages#pre-release)阶段。
+
+API 是实验性的，可能会有向后不兼容的更改。
+
+:::
+
+无服务器 Workers 需要 Temporal Service v1.31.0 或更高版本。
+
+本页涵盖在 AWS Lambda 上运行[无服务器 Workers](/serverless-workers)的自托管 Temporal Service 的先决条件：
+
+1. 确保 Lambda 可以访问 Temporal Service。
+2. 通过动态配置在服务器上启用 Worker Controller Instance (WCI)。
+3. 为服务器提供 AWS 凭证以假设 IAM 角色。
+4. 在您的 AWS 账户中创建一个 IAM 角色，授予 Temporal 调用 Lambda 函数的权限。
+
+设置完成后，按照 [AWS Lambda 部署指南](/production-deployment/worker-deployments/serverless-workers/aws-lambda) 部署您的 Worker。
+
+## 确保 Lambda 可以访问 Temporal Service {#ensure-network-reachability}
+
+[Temporal Service 前端](/temporal-service/temporal-server#frontend-service) 必须可以从 Lambda 执行环境访问。如何实现这一点取决于您的网络设置。如果 Temporal Service 运行在私有网络上，您可能需要 [Lambda 的 VPC 访问](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html)、VPC 对等或类似机制来允许 Lambda 函数连接到 Temporal 前端。
+
+## 启用 Worker Controller Instance {#enable-worker-controller}
+
+[WCI](/serverless-workers#how-invocation-works) 是监控任务队列并调用计算提供商的服务器组件。它默认禁用，必须通过[动态配置](/references/dynamic-configuration)启用。
+
+将以下键添加到您的动态配置文件中：
+
+```yaml
+workercontroller.enabled:
+  - value: true
+
+workercontroller.compute_providers.enabled:
+  - value:
+      - aws-lambda
+
+workercontroller.scaling_algorithms.enabled:
+  - value:
+      - no-sync
+```
+
+要为特定 Namespace 而非全局启用 WCI，请在 `workercontroller.enabled` 下添加带有 Namespace 名称的 `constraints` 部分。例如，要仅为 `your-namespace` 启用 WCI：
+
+```yaml
+workercontroller.enabled:
+  - value: true
+    constraints:
+      namespace: 'your-namespace'
+```
+
+Temporal Service 会监视动态配置文件中的更改，并在无需重启的情况下应用更新。
+
+## 配置 AWS 凭证 {#configure-aws-credentials}
+
+Temporal Service 需要 AWS 凭证来假设调用 Lambda 函数的 IAM 角色。如何提供凭证取决于 Temporal Service 的运行位置。
+
+**在 AWS 基础设施上（EC2、ECS、EKS）：** 服务器自动使用附加的实例角色、任务角色或 Pod 角色。无需额外凭证配置。附加的角色必须拥有目标 Lambda 调用角色的 `sts:AssumeRole` 权限。
+
+**在 AWS 外部：** 使用 [IAM Roles Anywhere](https://aws.amazon.com/iam/roles-anywhere/)，或在服务器环境中配置静态 AWS 凭证（不推荐）：
+
+```
+AWS_ACCESS_KEY_ID=<access-key>
+AWS_SECRET_ACCESS_KEY=<secret-key>
+AWS_REGION=<region>
+```
+
+这些凭证必须属于拥有目标 Lambda 调用角色 `sts:AssumeRole` 权限的 IAM 用户或角色。
+
+## 创建 Lambda 调用角色 {#create-invocation-role}
+
+Temporal 通过假设您 AWS 账户中的 IAM 角色来调用 Lambda 函数。该角色需要 `lambda:GetFunction` 和 `lambda:InvokeFunction` 权限，以及允许 Temporal 服务器身份假设它的信任策略。
+
+部署以下 CloudFormation 模板以创建角色。
+[下载模板](/files/temporal-self-hosted-serverless-worker-role.yaml)。替换以下命令中的参数值并在终端中运行：
+
+```bash
+aws cloudformation create-stack \
+  --stack-name temporal-serverless-worker \
+  --template-body file://temporal-self-hosted-serverless-worker-role.yaml \
+  --parameters \
+    ParameterKey=TemporalIamRoleArn,ParameterValue=<TEMPORAL_SERVER_ROLE_ARN> \
+    ParameterKey=AssumeRoleExternalId,ParameterValue=<EXTERNAL_ID> \
+    ParameterKey=LambdaFunctionARNs,ParameterValue='"<LAMBDA_FUNCTION_ARN>"' \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --region <AWS_REGION>
+```
+
+| 参数                | 描述                                                                                                                                                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TemporalIamRoleArn`   | Temporal Service 运行所基于的 IAM 角色或用户的 ARN。这是服务器用来调用 `sts:AssumeRole` 的身份。要找到 ARN，请在服务器环境中运行 `aws sts get-caller-identity`。  |
+| `AssumeRoleExternalId` | 一个唯一字符串，用于防止[混淆代理](https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html)攻击。选择任何值并在创建 Worker Deployment Version 时传递相同的值。 |
+| `LambdaFunctionARNs`   | Temporal 可调用的 Lambda 函数 ARN 的逗号分隔列表。                                                                                                                                             |
+| `RoleName`            | 创建的 IAM 角色的基础名称。默认为 `Temporal-Serverless-Worker`。                                                                                                                                |
+
+<details>
+<summary>CloudFormation 模板</summary>
+
+```yaml
+AWSTemplateFormatVersion: '2010-09-09'
+Description:
+  Creates an IAM role that a self-hosted Temporal Service can assume to invoke Lambda functions for Serverless Workers.
+
+Parameters:
+  TemporalIamRoleArn:
+    Type: String
+    Description: The ARN of the IAM role or user that the Temporal Service runs as.
+
+  AssumeRoleExternalId:
+    Type: String
+    Description: A unique identifier to prevent confused deputy attacks.
+    AllowedPattern: '[a-zA-Z0-9_+=,.@-]*'
+    MinLength: 5
+    MaxLength: 45
+
+  LambdaFunctionARNs:
+    Type: CommaDelimitedList
+    Description: >-
+      Comma-separated list of Lambda function ARNs to invoke (e.g.,
+      arn:aws:lambda:us-west-2:123456789012:function:worker-1,arn:aws:lambda:us-west-2:123456789012:function:worker-2)
+
+  RoleName:
+    Type: String
+    Default: 'Temporal-Serverless-Worker'
+
+Resources:
+  TemporalServerlessWorker:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${RoleName}-${AWS::StackName}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: [!Ref TemporalIamRoleArn]
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                'sts:ExternalId': [!Ref AssumeRoleExternalId]
+      Description: 'The role the Temporal Service uses to invoke Lambda functions for Serverless Workers'
+      MaxSessionDuration: 3600
+
+  TemporalLambdaInvokePermissions:
+    Type: AWS::IAM::Policy
+    DependsOn: TemporalServerlessWorker
+    Properties:
+      PolicyName: 'Temporal-Lambda-Invoke-Permissions'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - lambda:InvokeFunction
+              - lambda:GetFunction
+            Resource: !Ref LambdaFunctionARNs
+      Roles:
+        - !Sub '${RoleName}-${AWS::StackName}'
+
+Outputs:
+  RoleARN:
+    Description: The ARN of the IAM role created for the Temporal Service
+    Value: !GetAtt TemporalServerlessWorker.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-RoleARN'
+
+  RoleName:
+    Description: The name of the IAM role
+    Value: !Ref RoleName
+
+  LambdaFunctionARNs:
+    Description: The Lambda function ARNs that can be invoked
+    Value: !Join [', ', !Ref LambdaFunctionARNs]
+```
+
+</details>
+
+堆栈创建完成后，从堆栈输出中检索 IAM 角色 ARN：
+
+```bash
+aws cloudformation describe-stacks \
+  --stack-name temporal-serverless-worker \
+  --query 'Stacks[0].Outputs[?OutputKey==`RoleARN`].OutputValue' \
+  --output text \
+  --region <AWS_REGION>
+```
+
+创建 Worker Deployment Version 时使用此角色 ARN。
+
+## 下一步 {#next-steps}
+
+按照 [AWS Lambda 部署指南](/production-deployment/worker-deployments/serverless-workers/aws-lambda) 编写 Worker 代码、将其部署到 Lambda，并使用上一步的 IAM 角色创建 Worker Deployment Version。

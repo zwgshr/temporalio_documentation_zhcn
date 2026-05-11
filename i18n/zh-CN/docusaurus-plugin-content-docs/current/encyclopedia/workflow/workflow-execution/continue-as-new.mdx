@@ -1,0 +1,63 @@
+---
+id: continue-as-new
+title: Continue-As-New
+sidebar_label: Continue-As-New
+description: Continue-As-New 是一种将最新相关状态传递给新工作流执行的机制，具有全新的事件历史。
+slug: /workflow-execution/continue-as-new
+keywords:
+  - continue-as-new
+  - workflow chain
+  - workflow state
+tags:
+  - Concepts
+  - Workflows
+---
+
+本页面讨论 [Continue-As-New](#continue-as-new) 以及如何决定 [何时使用它](#when)。
+
+## 什么是 Continue-As-New？ {#continue-as-New}
+
+Continue-As-New 允许您保存工作流的状态检查点并启动一个全新的工作流。
+
+您可能想要启动新工作流的两个主要原因：
+
+- 具有长或大 [事件历史](/workflow-execution/event#event-history) 的工作流执行（例如调用许多活动）可能会拖累并出现性能问题。
+  它甚至可能生成超出 [事件历史限制](/workflow-execution/event#event-history-limits) 允许的事件。
+- 工作流执行如果开始在较旧版本的代码上运行，然后开始在较新版本上执行，可能会遇到 [工作流版本控制](/workflow-definition#workflow-versioning) 问题。
+
+您的目标是创建一个全新的历史记录的新工作流，从上一个工作流离开的地方继续。
+首先，将您的最新相关状态传递到 Continue-As-New。
+这会将其传递给 [执行链](/workflow-execution#workflow-execution-chain) 中的新执行。
+状态作为参数传递到您的工作流。
+参数通常是可选的，由工作流的原始调用者留空。
+
+新的工作流执行具有相同的工作流 Id，但有不同的 Run Id，并开始自己的事件历史。
+
+您可以根据需要重复 Continue-As-New，这意味着您的工作流可以永远运行。
+这样做的工作流通常称为实体工作流，因为它们代表持久对象，而不仅仅是流程。
+
+- [如何使用 Go SDK Continue-As-New](/develop/go/workflows/continue-as-new#how)
+- [如何使用 Java SDK Continue-As-New](/develop/java/workflows/continue-as-new)
+- [如何使用 PHP SDK Continue-As-New](/develop/php/workflows/continue-as-new)
+- [如何使用 Python SDK Continue-As-New](/develop/python/workflows/continue-as-new#how)
+- [如何使用 TypeScript SDK Continue-As-New](/develop/typescript/workflows/continue-as-new)
+- [如何使用 .NET SDK Continue-As-New](/develop/dotnet/workflows/continue-as-new)
+- [如何使用 Ruby SDK Continue-As-New](/develop/ruby/workflows/continue-as-new)
+- [如何使用 Rust SDK Continue-As-New](/develop/rust/workflows/continue-as-new)
+
+## 在工作流中何时适合使用 Continue-As-New？ {#when}
+
+Temporal 会告诉您的工作流何时接近性能或可扩展性问题。
+通过在工作流中的实现位置检查 Continue-As-New Suggested 来确定是否是时候了，以便在准备好保存状态检查点的地方。
+
+为了防止长期运行的工作流在过时版本的代码上运行，您可能还需要定期 Continue-as-New，这取决于您部署的频率。
+这确保您只运行几个版本，从而避免一些向后兼容性问题。
+
+- [如何使用 Go SDK 确定何时 Continue-As-New](/develop/go/workflows/continue-as-new#when)
+- [如何使用 Java SDK 确定何时 Continue-As-New](/develop/java/workflows/continue-as-new)
+- [如何使用 PHP SDK 确定何时 Continue-As-New](/develop/php/workflows/continue-as-new)
+- [如何使用 Python SDK 确定何时 Continue-As-New](/develop/python/workflows/continue-as-new)
+- [如何使用 TypeScript SDK 确定何时 Continue-As-New](/develop/typescript/workflows/continue-as-new)
+- [如何使用 .NET SDK 确定何时 Continue-As-New](/develop/dotnet/workflows/continue-as-new)
+- [如何使用 Ruby SDK 确定何时 Continue-As-New](/develop/ruby/workflows/continue-as-new)
+- [如何使用 Rust SDK 确定何时 Continue-As-New](/develop/rust/workflows/continue-as-new)

@@ -1,0 +1,58 @@
+---
+id: payload-converter
+title: Payload Converter
+sidebar_label: Payload Converter
+description: Payload Converter 将值序列化和反序列化为字节，以在 Temporal SDK 中使用。
+slug: /payload-converter
+toc_max_heading_level: 4
+keywords:
+  - encryption
+  - explanation
+  - keys
+  - payloads
+  - secrets
+  - data-converters
+  - payload-converter
+tags:
+  - Concepts
+  - Encryption
+  - Data Converters
+  - Security
+---
+
+本页面讨论 [Payload Converter](#payload-converter)。
+
+## 什么是 Payload Converter？ {#payload-converter}
+
+Payload Converter 序列化数据，将值转换为字节并反向转换。
+
+当您通过客户端启动工作流执行并传递数据作为输入时，输入使用数据转换器进行序列化，该转换器通过一组 Payload 转换器运行它。
+当您的工作流执行启动时，此数据输入被反序列化并作为输入传递给您的工作流。
+
+### 复合数据转换器 {#composite-data-converters}
+
+复合数据转换器用于按指定顺序应用自定义的、类型特定的 Payload 转换器。
+复合数据转换器可以由您创建的自定义规则组成，也可以利用 Temporal 内置的默认数据转换器。
+事实上，默认数据转换器逻辑在 Temporal 源代码中作为复合数据转换器实现。它按以下顺序定义这些规则：
+
+```go
+defaultDataConverter = NewCompositeDataConverter(
+    NewNilPayloadConverter(),
+    NewByteSlicePayloadConverter(),
+    NewProtoJSONPayloadConverter(),
+    NewProtoPayloadConverter(),
+    NewJSONPayloadConverter(),
+)
+```
+
+应用 Payload 转换器的顺序很重要。
+在序列化期间，数据转换器按特定顺序尝试 Payload 转换器，直到某个 Payload 转换器返回非 nil Payload。
+自定义 PayloadConverter 必须实现以下函数：
+
+- `FromPayload`（用于单个值）或
+- `FromPayloads`（用于值列表）从 Payload 转换到值，以及
+- `ToPayload`（用于单个值）或
+- `ToPayloads`（用于值列表）将值转换到 Payload。
+
+实现自定义数据处理并不总是需要定义新的复合数据转换器。
+每个 SDK 都允许您使用自定义 Payload Codec 覆盖或配置默认转换器。

@@ -1,0 +1,816 @@
+---
+id: message-passing
+title: Workflow 消息传递 - TypeScript SDK
+sidebar_label: 消息传递
+description: 使用 Temporal TypeScript SDK 开发 Queries、Signals 和 Updates。
+toc_max_heading_level: 3
+keywords:
+  - temporal typescript signals
+  - send signal from client
+  - send signal from workflow
+  - signal with start
+  - workflow queries
+  - sending queries
+  - workflow updates
+  - dynamic workflows
+  - dynamic activities
+  - dynamic signals
+  - dynamic queries
+tags:
+  - Workflows
+  - Messages
+  - Signals
+  - Queries
+  - Updates
+  - TypeScript SDK
+  - Temporal SDKs
+---
+
+Workflow 可以像接收消息的有状态 Web 服务一样工作：包括 Queries、Signals 和 Updates。
+Workflow 实现通过处理器方法定义这些端点，这些方法可以响应传入的消息并返回值。
+Temporal Client 使用消息来读取 Workflow 状态并控制其执行。
+有关此主题的概述，请参阅 [Workflow 消息传递](/encyclopedia/workflow-message-passing)。
+本页介绍 Temporal TypeScript SDK 的这些功能。
+
+## 编写消息处理器 {#writing-message-handlers}
+
+:::info
+以下代码是一个可运行的 [消息传递示例](https://github.com/temporalio/samples-typescript/tree/main/message-passing/introduction) 的一部分。
+:::
+
+编写消息处理器时请遵循以下指南：
+
+- 使用 [`defineQuery`](https://typescript.temporal.io/api/namespaces/workflow#definequery)、[`defineSignal`](https://typescript.temporal.io/api/namespaces/workflow#definesignal) 或 [`defineUpdate`](https://typescript.temporal.io/api/namespaces/workflow#defineupdate) 将消息类型定义为全局变量。
+  这是你的客户端代码用来向 workflow 发送消息的内容。
+- 通过在 Workflow 函数中调用 [`workflow.setHandler`](https://typescript.temporal.io/api/namespaces/workflow#sethandler) 来定义消息处理器。
+- 处理器的参数和返回值以及主 Workflow 函数必须是[可序列化的](/dataconversion)。
+- 优先使用单个对象而不是多个输入参数。
+  单个对象允许你添加字段而不改变签名。
+
+### Query 处理器 {#queries}
+
+[Query](/sending-messages#sending-queries) 是一个同步操作，用于从 Workflow 执行中检索状态：
+
+```typescript
+export enum Language {
+  ARABIC = 'ARABIC',
+  CHINESE = 'CHINESE',
+  ENGLISH = 'ENGLISH',
+  FRENCH = 'FRENCH',
+  HINDI = 'HINDI',
+  PORTUGUESE = 'PORTUGUESE',
+  SPANISH = 'SPANISH',
+}
+
+interface GetLanguagesInput {
+  includeUnsupported: boolean;
+}
+
+// 👉 Use the object returned by defineQuery to set the query handler in
+// Workflow code, and when sending the Query in Client code.
+export const getLanguages = wf.defineQuery<Language[], [GetLanguagesInput]>('getLanguages');
+
+export async function greetingWorkflow(): Promise<string> {
+  const greetings: Partial<Record<Language, string>> = {
+    [Language.CHINESE]: '你好，世界',
+    [Language.ENGLISH]: 'Hello, world',
+  };
+
+  wf.setHandler(getLanguages, (input: GetLanguagesInput): Language[] => {
+    // 👉 A Query handler returns a value: it must not mutate the Workflow state
+    // and can't perform async operations.
+    if (input.includeUnsupported) {
+      return Object.values(Language);
+    } else {
+      return Object.keys(greetings) as Language[];
+    }
+  });
+
+  ...
+}
+```
+
+- Query 处理器不能是 `async`。
+  你不能在 Query 处理器中执行异步操作（如执行 Activity）。
+
+- `setHandler` 可以接受 `QueryHandlerOptions`（如 `description`），详见 [`workflow.setHandler`](https://typescript.temporal.io/api/namespaces/workflow#sethandler) 的 API 参考文档。
+
+### Signal 处理器 {#signals}
+
+[Signal](/sending-messages#sending-signals) 是发送到正在运行的 Workflow 执行的异步消息，用于改变其状态和控制其流程：
+
+```typescript
+// 👉 Use the object returned by defineSignal to set the Signal handler in
+// Workflow code, and to send the Signal from Client code.
+export const approve = wf.defineSignal<[ApproveInput]>('approve');
+
+export async function greetingWorkflow(): Promise<string> {
+  let approvedForRelease = false;
+  let approverName: string | undefined;
+
+  wf.setHandler(approve, (input) => {
+    // 👉 A Signal handler mutates the Workflow state but cannot return a value.
+    approvedForRelease = true;
+    approverName = input.name;
+  });
+
+  ...
+}
+...
+```
+
+- 处理器不能返回值。
+  响应立即从服务器发送，不等待 Workflow 处理 Signal。
+
+- Signal 和 Update 处理器可以是 `async`。
+  这允许你使用 Activities、Child Workflows、持久的 [`workflow.sleep`](https://typescript.temporal.io/api/namespaces/workflow#sleep) 定时器、[`workflow.condition`](https://typescript.temporal.io/api/namespaces/workflow#condition) 条件等。
+  请参阅[异步处理器](#async-handlers)和 [Workflow 消息传递](/encyclopedia/workflow-message-passing)以获取安全使用异步 Signal 和 Update 处理器的指南。
+
+- 如果你的 Workflow 在处理 Signal 或 Update 之前需要做一些异步初始化，请在处理器内部使用 [`workflow.condition`](https://typescript.temporal.io/api/namespaces/workflow#condition) 等待初始化完成。
+
+- `setHandler` 可以接受 `SignalHandlerOptions`（如 `description` 和 `unfinishedPolicy`），详见 [`workflow.setHandler`](https://typescript.temporal.io/api/namespaces/workflow#sethandler) 的 API 参考文档。
+
+### Update 处理器和验证器 {#updates}
+
+[Update](/sending-messages#sending-updates) 是发送到正在运行的 Workflow 执行的可追踪同步请求。
+它可以改变 Workflow 状态、控制其流程并返回结果。
+发送者必须等待 Worker 接受或拒绝该 Update。
+发送者可以进一步等待接收返回值或在出错时接收异常：
+
+```typescript
+// 👉 Use the object returned by defineUpdate to set the Update handler in
+// Workflow code, and to send Updates from Client code.
+export const setLanguage = wf.defineUpdate<Language, [Language]>('setLanguage');
+
+export async function greetingWorkflow(): Promise<string> {
+  const greetings: Partial<Record<Language, string>> = {
+    [Language.CHINESE]: '你好，世界',
+    [Language.ENGLISH]: 'Hello, world',
+  };
+
+  let language = Language.ENGLISH;
+
+wf.setHandler(
+    setLanguage,
+    (newLanguage: Language) => {
+      // 👉 An Update handler can mutate the Workflow state and return a value.
+      const previousLanguage = language;
+      language = newLanguage;
+      return previousLanguage;
+    },
+    {
+      validator: (newLanguage: Language) => {
+        // 👉 Update validators are optional
+        if (!(newLanguage in greetings)) {
+          throw new Error(`${newLanguage} is not supported`);
+        }
+      },
+    }
+  );
+
+  ...
+}
+```
+
+- `setHandler` 可以接受 `UpdateHandlerOptions`（如 `validator`、`description` 和 `unfinishedPolicy`），详见 [`workflow.setHandler`](https://typescript.temporal.io/api/namespaces/workflow#sethandler) 的 API 参考文档。
+
+- 关于验证器：
+  - 使用验证器在 Update 写入历史记录之前拒绝它。
+    验证器始终是可选的。
+    如果你不需要拒绝 Update，则不需要验证器。
+  - 要设置验证器，请在调用 [`workflow.setHandler`](https://typescript.temporal.io/api/namespaces/workflow#sethandler) 时在 `UpdateHandlerOptions` 中传递验证器函数。
+    验证器必须是一个非异步函数，接受与处理器相同的参数类型并返回 `void`。
+
+- 使用验证器接受和拒绝 Update：
+  - 要拒绝 Update，在验证器中抛出任何类型的错误。
+  - 没有验证器时，Update 总是被接受。
+- 验证器和事件历史记录：
+  - 无论接受是自动的还是由于验证器函数未抛出错误，`WorkflowExecutionUpdateAccepted` 事件都会被写入历史记录。
+  - 当验证器抛出错误时，Update 被拒绝，`WorkflowExecutionUpdateAccepted` **不会**被添加到事件历史记录中。
+    调用者收到"Update failed"错误。
+
+- 使用 [`workflow.currentUpdateInfo`](https://typescript.temporal.io/api/namespaces/workflow#current_update_info) 获取当前 Update 的信息。
+  这包括 Update ID，在使用 Continue-As-New 时可用于去重：请参阅[确保你的消息恰好处理一次](/handling-messages#exactly-once-message-processing)。
+- Update 和 Signal 处理器可以是 `async`，允许它们使用 Activities、Child Workflows、持久的 [`workflow.sleep`](https://typescript.temporal.io/api/namespaces/workflow#sleep) 定时器、[`workflow.condition`](https://typescript.temporal.io/api/namespaces/workflow#condition) 条件等。
+  请参阅[异步处理器](#async-handlers)和 [Workflow 消息传递](/encyclopedia/workflow-message-passing)以获取安全使用指南。
+- 如果你的 Workflow 在处理 Update 或 Signal 之前需要做一些异步初始化，请在处理器内部使用 [`workflow.condition`](https://typescript.temporal.io/api/namespaces/workflow#condition) 等待初始化完成。
+
+## 发送消息 {#send-messages}
+
+要发送 Queries、Signals 或 Updates，你需要调用 [WorkflowHandle](https://typescript.temporal.io/api/namespaces/client#workflowhandle) 对象上的方法：
+
+- 使用 [`client.workflow.start`](https://typescript.temporal.io/api/classes/client.WorkflowClient#start) 并返回其句柄。
+
+- 使用 [`client.workflow.getHandle`](https://typescript.temporal.io/api/classes/client.WorkflowClient#gethandle) 通过其 Workflow Id 检索 Workflow 句柄。
+
+例如：
+
+```typescript
+const handle = await client.workflow.start(greetingWorkflow, {
+  taskQueue: 'my-task-queue',
+  args: [myArg],
+  workflowId: 'my-workflow-id',
+});
+```
+
+要检查发送消息所需的参数类型——以及 Queries 和 Updates 的返回类型——请参阅 Workflow 定义中相应的处理器方法。
+
+:::warning 使用 Continue-as-New 和 Updates
+
+- Temporal **不支持**在 Update 处理器内使用 Continue-as-New 功能。
+- 在使用 Continue-as-New 之前完成所有处理器。
+- 从你的主 Workflow 定义方法中使用 Continue-as-New，就像你完成或失败一个 Workflow 执行一样。
+
+:::
+
+### 发送 Query {#send-query}
+
+使用 [`WorkflowHandle.query`](https://typescript.temporal.io/api/interfaces/client.WorkflowHandle/#query) 向 Workflow 执行发送 Query：
+
+```typescript
+const supportedLanguages = await handle.query(getLanguages, {
+  includeUnsupported: false,
+});
+```
+
+- 发送 Query 不会向 Workflow 的事件历史记录添加事件。
+
+- 你可以在 Namespace 的 Workflow 保留期内向已关闭的 Workflow 执行发送 Query。
+  这包括已完成、失败或超时的 Workflow。
+  查询已终止的 Workflow 是不安全的，因此不受支持。
+
+- Worker 必须在线并轮询 Task Queue 才能处理 Query。
+
+### 发送 Signal {#send-signal}
+
+你可以从 Temporal Client 或另一个 Workflow 执行向 Workflow 执行发送 Signal。
+但是，你只能向尚未关闭的 Workflow 执行发送 Signals。
+
+#### 从 Client 发送 Signal {#send-signal-from-client}
+
+使用 [WorkflowHandle.signal](https://typescript.temporal.io/api/interfaces/client.WorkflowHandle#signal) 发送 Signal：
+
+```typescript
+await handle.signal(greetingWorkflow.approve, { name: 'me' });
+```
+
+- 调用在服务器接受 Signal 时返回；它**不**等待 Signal 传送到 Workflow 执行。
+
+- [WorkflowExecutionSignaled](/references/events#workflowexecutionsignaled) 事件出现在 Workflow 的事件历史记录中。
+
+#### 从 Workflow 发送 Signal {#send-signal-from-workflow}
+
+Workflow 可以向另一个 Workflow 发送 Signal，这种情况下称为_外部 Signal_。
+使用 [`getExternalWorkflowHandle`](https://typescript.temporal.io/api/namespaces/workflow#getExternalWorkflowHandle)：
+
+```typescript
+import { getExternalWorkflowHandle } from '@temporalio/workflow';
+import { joinSignal } from './other-workflow';
+
+export async function yourWorkflowThatSignals() {
+  const handle = getExternalWorkflowHandle('workflow-id-123');
+  await handle.signal(joinSignal, { userId: 'user-1', groupId: 'group-1' });
+}
+```
+
+发送外部 Signal 时：
+
+- [SignalExternalWorkflowExecutionInitiated](/references/events#signalexternalworkflowexecutioninitiated) 事件出现在发送者的事件历史记录中。
+- [WorkflowExecutionSignaled](/references/events#workflowexecutionsignaled) 事件出现在接收者的事件历史记录中。
+
+`getExternalWorkflowHandle` 方法有助于确保 Workflow 保持确定性。
+回想一下，确定性 Workflow 的一个方面意味着不直接从 Workflow 发起网络调用。
+这意味着开发者不能直接在 Workflow 代码中使用 Temporal Client 来发送 Signals 或启动其他 Workflow。
+相反，为了在 Workflow 之间通信，我们使用 `getExternalWorkflowHandle` 来确保 Workflow 保持确定性，同时这些交互作为事件记录在 Workflow 的事件历史记录中。
+
+### Signal-With-Start {#signal-with-start}
+
+Signal-With-Start 允许 Client 向 Workflow 执行发送 Signal，如果该执行尚未运行，则启动它。
+使用 [`Client.workflow.signalWithStart`](https://typescript.temporal.io/api/classes/client.WorkflowClient#signalwithstart)：
+
+```typescript
+import { Client } from '@temporalio/client';
+import { joinSignal, yourWorkflow } from './workflows';
+
+const client = new Client();
+
+await client.workflow.signalWithStart(yourWorkflow, {
+  workflowId: 'workflow-id-123',
+  taskQueue: 'my-taskqueue',
+  args: [{ foo: 1 }],
+  signal: joinSignal,
+  signalArgs: [{ userId: 'user-1', groupId: 'group-1' }],
+});
+```
+
+Signal-With-Start 仅限于 Client 使用。
+不能从 Workflow 调用。
+
+### 发送 Update {#send-update-from-client}
+
+Update 是一个同步的、阻塞的调用，可以改变 Workflow 状态、控制其流程并返回结果。
+
+发送 Update 的 Client 必须等待服务器将 Update 传送到 Worker。
+Worker 必须可用且响应迅速。
+如果你需要在服务器收到请求后立即获得响应，请改用 Signal。
+你不能直接从另一个 Workflow 向另一个 Workflow 发送 Update，也不能执行 Update 等效的 Signal-With-Start。如果需要跨 Workflow 发送 Update（如 Child Workflow），请使用 Activity。
+
+- 当 Worker 确认 Update 通过验证时，`WorkflowExecutionUpdateAccepted` 被添加到事件历史记录中。
+- 当 Worker 确认 Update 已完成时，`WorkflowExecutionUpdateCompleted` 被添加到事件历史记录中。
+
+要向 Workflow 执行发送 Update，你可以：
+
+- 调用 [`WorkflowHandle.executeUpdate`](https://typescript.temporal.io/api/interfaces/client.WorkflowHandle/#executeUpdate) 并等待 Update 完成。
+  此代码获取 Update 结果：
+
+  ```typescript
+  let previousLanguage = await handle.executeUpdate(setLanguage, {
+    args: [Language.CHINESE],
+  });
+  ```
+
+- 发送 [`WorkflowHandle.startUpdate`](https://typescript.temporal.io/api/interfaces/client.WorkflowHandle/#startUpdate) 以在 Update 被接受或拒绝后立即接收 [`WorkflowUpdateHandle`](https://typescript.temporal.io/api/interfaces/client.WorkflowUpdateHandle)。
+
+  - 稍后使用此 `UpdateHandle` 获取结果。
+  - `async` Update 处理器通常执行长时间运行的异步操作，例如调用 Activity。
+  - `startUpdate` 仅等待直到 Worker 已接受或拒绝 Update，而不是等到所有异步操作完成。
+
+  例如：
+
+  ```typescript
+  const updateHandle = await handle.startUpdate(setLanguage, {
+    args: [Language.ENGLISH],
+    waitForStage: WorkflowUpdateStage.ACCEPTED,
+  });
+  previousLanguage = await updateHandle.result();
+  ```
+
+  有关更多详细信息，请参阅"异步处理器"部分。
+
+要获取 Update 句柄，你可以：
+
+- 使用 [`WorkflowHandle.startUpdate`](https://typescript.temporal.io/api/interfaces/client.WorkflowHandle/#startUpdate) 启动 Update 并返回句柄，如前一个示例所示。
+- 使用 [`getUpdateHandle`](https://typescript.temporal.io/api/interfaces/client.WorkflowHandle/#getupdatehandle) 使用 Update ID 获取进行中 Update 的句柄。
+
+#### Update-With-Start {#update-with-start}
+
+:::tip
+
+对于开源服务器用户，建议使用 Temporal Server 版本 [Temporal Server version 1.28](https://github.com/temporalio/temporal/releases/tag/v1.28.0)。
+
+:::
+
+[Update-with-Start](/sending-messages#update-with-start) 让你[发送一个 Update](/develop/typescript/workflows/message-passing#send-update-from-client)，它会检查是否存在具有该 ID 的已运行 Workflow：
+
+- 如果 Workflow 存在，则处理该 Update。
+- 如果 Workflow 不存在，则使用给定 ID 启动新的 Workflow 执行，并在主 Workflow 方法开始执行之前处理该 Update。
+
+使用 [`executeUpdateWithStart`](https://typescript.temporal.io/api/classes/client.WorkflowClient#executeUpdateWithStart) 启动 Update 并一步等待结果。
+
+或者，使用 [`startUpdateWithStart`](https://typescript.temporal.io/api/classes/client.WorkflowClient#startUpdateWithStart) 启动 Update 并接收 [`WorkflowUpdateHandle`](https://typescript.temporal.io/api/interfaces/client.WorkflowUpdateHandle)，然后使用 `await updateHandle.result()` 从 Update 中检索结果。
+
+这些调用在达到请求的 Update 等待阶段或请求超时时返回。
+
+你需要提供 [`WithStartWorkflowOperation`](https://typescript.temporal.io/api/classes/client.WithStartWorkflowOperation) 来定义在必要时将启动的 Workflow 及其参数。
+创建 `WithStartWorkflowOperation` 时必须指定 [WorkflowIdConflictPolicy](/workflow-execution/workflowid-runid#workflow-id-conflict-policy)。
+请注意，`WithStartWorkflowOperation`只能使用一次。
+
+以下是一个取自 [early-return](https://github.com/temporalio/samples-typescript/tree/main/early-return) 示例的示例：
+
+```typescript
+const startWorkflowOperation = new WithStartWorkflowOperation.create(
+  transactionWorkflow,
+  {
+    workflowId,
+    args: [transactionID],
+    taskQueue: 'early-return',
+    workflowIdConflictPolicy: 'FAIL',
+  },
+);
+
+const earlyConfirmation = await client.workflow.executeUpdateWithStart(
+  getTransactionConfirmation,
+  {
+    startWorkflowOperation,
+  },
+);
+
+const wfHandle = await startWorkflowOperation.workflowHandle();
+const finalReport = await wfHandle.result();
+```
+
+:::info 无类型安全发送消息
+
+在现实开发中，有时你可能无法导入由 `defineQuery`、`defineSignal` 或 `defineUpdate` 定义的消息类型对象。
+当你无法访问 Workflow 定义或它不是用 TypeScript 编写的时，你仍然可以使用非类型安全的 API 和动态方法调用。
+将消息类型名称而不是消息类型对象传递给：
+
+- [`client.workflow.start`](https://typescript.temporal.io/api/classes/client.WorkflowClient#start)
+- [`WorkflowHandle.query`](https://typescript.temporal.io/api/interfaces/client.WorkflowHandle/#query)
+- [WorkflowHandle.signal](https://typescript.temporal.io/api/interfaces/client.WorkflowHandle#signal)
+- [`WorkflowHandle.executeUpdate`](https://typescript.temporal.io/api/interfaces/client.WorkflowHandle/#executeUpdate)
+- [`WorkflowHandle.startUpdate`](https://typescript.temporal.io/api/interfaces/client.WorkflowHandle/#startUpdate)
+
+将 Workflow ID 传递给这些 API 以获取 Workflow 句柄：
+
+- [`client.workflow.getHandle`](https://typescript.temporal.io/api/classes/client.WorkflowClient#gethandle)
+- [`getExternalWorkflowHandle`](https://typescript.temporal.io/api/namespaces/workflow#getExternalWorkflowHandle)。
+
+:::
+
+## 消息处理器模式 {#message-handler-patterns}
+
+本节介绍常见的写操作，如 Signal 和 Update 处理器。
+它不适用于纯读操作，如 Queries 或 Update 验证器。
+
+:::tip
+
+有关其他信息，请参阅[将工作注入主 Workflow](/handling-messages#injecting-work-into-main-workflow)、[确保你的消息恰好处理一次](/handling-messages#exactly-once-message-processing)以及[此示例](https://github.com/temporalio/samples-typescript/blob/main/message-passing/safe-message-handlers/README.md)，演示了安全的 `async` 消息处理。
+
+:::
+
+### 使用异步处理器 {#async-handlers}
+
+Signal 和 Update 处理器可以是 `async` 函数。
+使用 `async` 允许你将 `await` 与 Activities、Child Workflows、持久的 [`workflow.sleep`](https://typescript.temporal.io/api/namespaces/workflow#sleep) 定时器、[`workflow.condition`](https://typescript.temporal.io/api/namespaces/workflow#condition) 条件等一起使用。
+这扩展了处理器可以完成的任务范围，但也意味着处理器执行和你的主 Workflow 方法都在并发运行，切换发生在 `await` 调用之间。
+理解可能出错的事情对于安全使用 `async` 处理器至关重要。
+请参阅 [Workflow 消息传递](/encyclopedia/workflow-message-passing)以获取安全使用异步 Signal 和 Update 处理器的指南、[安全消息处理器](https://github.com/temporalio/samples-typescript/blob/main/message-passing/safe-message-handlers/README.md)示例，以及下面的[控制处理器并发](#control-handler-concurrency)和[等待消息处理器完成](#wait-for-message-handlers)部分。
+
+以下代码执行一个 Activity 来调用远程服务的网络调用。
+它修改了本页前面的 Update 处理器，将其转换为一个 `async` 函数：
+
+```typescript
+// 👉 Use the objects returned by defineUpdate to set the Update handler in
+// Workflow code, and to send Updates from Client code.
+export const setLanguageUsingActivity = wf.defineUpdate<Language, [Language]>('setLanguageUsingActivity');
+
+export async function greetingWorkflow(): Promise<string> {
+  const greetings: Partial<Record<Language, string>> = {
+    [Language.CHINESE]: '你好，世界',
+    [Language.ENGLISH]: 'Hello, world',
+  };
+
+  let language = Language.ENGLISH;
+
+  const lock = new Mutex();
+  wf.setHandler(setLanguageUsingActivity, async (newLanguage) => {
+    // 👉 An Update handler can mutate the Workflow state and return a value.
+    // 👉 Since this update handler is async, it can execute an activity.
+    if (!(newLanguage in greetings)) {
+      // 👉 Do the following with the lock held to ensure that multiple calls to set_language are processed in order.
+      await lock.runExclusive(async () => {
+        if (!(newLanguage in greetings)) {
+          const greeting = await callGreetingService(newLanguage);
+          if (!greeting) {
+            // 👉 An update validator cannot be async, so cannot be used to check that the remote
+            // call_greeting_service supports the requested language. Raising ApplicationError
+            // will fail the Update, but the WorkflowExecutionUpdateAccepted event will still be
+            // added to history.
+            throw new wf.ApplicationFailure(`${newLanguage} is not supported by the greeting service`);
+          }
+          greetings[newLanguage] = greeting;
+        }
+      });
+    }
+    const previousLanguage = language;
+    language = newLanguage;
+    return previousLanguage;
+  });
+  ...
+}
+```
+
+将代码更新为使用 `async` 后，你的 Update 处理器可以调度一个 Activity 并等待结果。
+虽然 `async` Signal 处理器也可以执行 Activity，但使用 Update 处理器允许客户端在 Activity 完成后接收结果或错误。
+这让你的客户端能够跟踪 Update 的 Activities、Child Workflows 等执行的异步工作进度。
+
+### 添加等待条件来阻塞
+
+有时，`async` Signal 或 Update 处理器需要满足某些条件才能继续。
+你可以使用 [`workflow.condition`](https://typescript.temporal.io/api/namespaces/workflow#condition) 来阻止代码继续执行，直到条件为真。
+你通过传递一个返回 `true` 或 `false` 的函数来指定条件。
+这是一个重要的功能，帮助你控制处理器逻辑。
+
+以下是 `workflow.condition` 的三个重要用例：
+
+- 等待 Signal 或 Update 到达
+- 在处理器中等待，直到适当的时候继续。
+- 在主 Workflow 中等待，直到所有活动处理器都完成。
+
+#### 等待 Signal 或 Update 到达
+
+使用 `workflow.condition` 等待 Client 发送的特定 Signal 或 Update 很常见：
+
+```typescript
+export async function greetingWorkflow(): Promise<string> {
+  let approvedForRelease = false;
+  let approverName: string | undefined;
+
+  wf.setHandler(approve, (input) => {
+    approvedForRelease = true;
+    approverName = input.name;
+  });
+  ...
+
+  await wf.condition(() => approvedForRelease);
+  ...
+}
+```
+
+#### 在处理器中使用等待条件
+
+在处理器中使用 Workflow 等待条件很常见。
+例如，假设你的 Workflow 有一个可变变量 `readyForUpdateToExecute`，指示你的 Update 处理器是否应该被允许开始执行。
+你可以在处理器中使用 `workflow.condition` 使处理器暂停，直到条件满足：
+
+```typescript
+let readyForUpdateToExecute = false;
+
+wf.setHandler(myUpdate, async (input: MyUpdateInput): Promise<MyUpdateOutput> => {
+  await wf.condition(() => readyForUpdateToExecute);
+  ...
+});
+```
+
+请记住：处理器可以在主 Workflow 方法开始之前执行。
+
+你也可以在处理器的其他任何地方使用等待条件来等待特定条件变为真。
+这允许你编写在多个点暂停的处理器，每次都等待所需条件变为真。
+
+#### 确保处理器在 Workflow 完成前结束 {#wait-for-message-handlers}
+
+Workflow 等待条件可以确保你的处理器在 Workflow 结束前完成。
+当你的 Workflow 使用 `async` Signal 或 Update 处理器时，你的主 Workflow 方法可能在处理器仍在等待异步任务（如 Activity 结果）时返回或 Continue-as-New。
+Workflow 完成可能会在处理器完成关键工作之前中断它，并在尝试获取 Update 结果时导致客户端错误。
+使用 [`workflow.condition`](https://typescript.temporal.io/api/namespaces/workflow#condition) 和 [`allHandlersFinished`](https://typescript.temporal.io/api/namespaces/workflow#condition#allhandlersfinished) 来解决这个问题，让你的 Workflow 顺利结束：
+
+```typescript
+export async function myWorkflow(): Promise<MyWorkflowOutput> {
+  await wf.condition(wf.allHandlersFinished);
+  return workflowOutput;
+}
+```
+
+默认情况下，当你在未完成处理器执行的情况下允许 Workflow 执行结束时，你的 Worker 会记录警告。
+你可以通过在调用 [`workflow.setHandler`](https://typescript.temporal.io/api/namespaces/workflow#sethandler) 时在 `SignalHandlerOptions` 或 `UpdateHandlerOptions` 中设置 `unfinishedPolicy` 来消除这些警告。
+
+有关更多信息，请参阅[在 Workflow 完成前结束处理器](/handling-messages#finishing-message-handlers)。
+
+### 使用锁防止并发处理器执行 {#control-handler-concurrency}
+
+并发进程可能以不可预测的方式交互。
+编写不当的[并发消息传递](/handling-messages#message-handler-concurrency)代码在多个处理器实例同时运行时可能无法正常工作。
+以下是一个异常情况的示例：
+
+```typescript
+export async function myWorkflow(): Promise<MyWorkflowOutput> {
+  let x = 0;
+  let y = 0;
+  wf.setHandler(mySignal, async () => {
+    const data = await myActivity();
+    x = data.x;
+
+    // 🐛🐛 Bug!! If multiple instances of this handler are executing
+    // concurrently, then there may be times when the Workflow has x from one
+    // Activity execution and y from another.
+    await wf.sleep(500); // or await anything else
+
+    y = data.y;
+  });
+  ...
+}
+```
+
+使用锁（也称为互斥锁）协调访问可以纠正此代码。
+锁定确保在任意给定时间只有一个处理器实例可以执行代码的特定部分：
+
+```typescript
+import { Mutex } from 'async-mutex';  // https://github.com/DirtyHairy/async-mutex
+...
+
+export async function myWorkflow(): Promise<MyWorkflowOutput> {
+  let x = 0;
+  let y = 0;
+  const lock = new Mutex();
+
+  wf.setHandler(mySignal, async () => {
+    await lock.runExclusive(async () => {
+      const data = await myActivity();
+      x = data.x;
+
+      // ✅ OK: node's event loop may switch now to a different handler
+      // execution, or to the main workflow function, but no other execution of
+      // this handler can run until this execution finishes.
+      await wf.sleep(500); // or await anything else
+
+      y = data.y;
+    });
+  });
+  return {
+    name: 'hello',
+  };
+}
+```
+
+## 消息处理器故障排除 {#message-handler-troubleshooting}
+
+向 Workflow 发送 Signal、Update 或 Query 时，你的 Client 可能会遇到以下错误：
+
+- **客户端无法联系服务器**：
+  你会收到一个 [`client.ServiceError`](https://typescript.temporal.io/api/classes/client.ServiceError)，其 `cause.code` 属性是 [gRPC 状态代码](https://grpc.io/docs/guides/status-codes/) 14 `UNAVAILABLE`（经过一些重试后）。
+
+- **workflow 不存在**：
+  你会收到 [`common.WorkflowNotFoundError`](https://typescript.temporal.io/api/classes/common.WorkflowNotFoundError) 错误。
+
+### 发送 Signal 时的问题 {#signal-problems}
+
+使用 Signal 时，上述两个错误是你请求唯一会产生的错误。
+
+对于 Queries 和 Updates，客户端等待来自 Worker 的响应，因此在处理器执行过程中可能会发生其他错误。
+
+### 发送 Update 时的问题 {#update-problems}
+
+使用 Updates 时，你可能会遇到以下问题：
+
+- **没有 Workflow Worker 轮询 Task Queue**：
+  你的请求将被 SDK Client 无限重试。
+
+- **Update 失败**：你会收到 [`client.WorkflowUpdateFailedError`](https://typescript.temporal.io/api/classes/client.WorkflowUpdateFailedError) 异常。
+  发生这种情况有两种方式：
+
+  - Update 被 Workflow 中与 Update 处理器一起定义的 Update 验证器拒绝。
+
+  - Update 在被接受后失败。
+
+  Update 失败类似于 [Workflow 失败](/references/failures#errors-in-workflows)。
+  导致主方法中 Workflow 失败的问题也会导致 Update 处理器中的 Update 失败。
+  这些可能包括：
+
+      - 子 Workflow 失败
+      - Activity 失败（如果 Activity 重试次数设置为有限次数）
+      - Workflow 作者抛出 `ApplicationFailure`
+
+- **处理器导致 Workflow Task 失败**：[Workflow Task 失败](/references/failures#errors-in-workflows) 导致服务器无限重试 Workflow Tasks。你的 Update 请求发生什么取决于其阶段：
+  - 如果请求尚未被服务器接受，你收到一个 [`client.ServiceError`](https://typescript.temporal.io/api/classes/client.ServiceError)，其 `cause.code` 属性是 [gRPC 状态代码](https://grpc.io/docs/guides/status-codes/) 9 `FAILED_PRECONDITION`（经过一些重试后）。
+  - 如果请求已被接受，它是持久化的。
+    在代码部署后 Workflow 恢复健康时，使用 [`WorkflowUpdateHandle`](https://typescript.temporal.io/api/interfaces/client.WorkflowUpdateHandle) 获取 Update 结果。
+
+- **Update 处理器执行进行中时 Workflow 已结束**：
+  你会收到一个 [`client.ServiceError`](https://typescript.temporal.io/api/classes/client.ServiceError)，其 `cause.code` 属性是 [gRPC 状态代码](https://grpc.io/docs/guides/status-codes/) 5 `NOT_FOUND`。
+  如果在 Update 处理器执行进行中 Workflow 已结束（例如因为），就会发生这种情况
+
+  - Workflow 被取消或失败。
+
+  - Workflow 正常完成或 continue-as-new，但 Workflow 作者没有[等待处理器完成](/handling-messages#finishing-message-handlers)。
+
+### 发送 Query 时的问题 {#query-problems}
+
+使用 Queries 时，你可能会遇到以下错误：
+
+- **没有 Workflow Worker 轮询 Task Queue**：
+  你会收到一个 [`client.ServiceError`](https://typescript.temporal.io/api/classes/client.ServiceError)，其 `cause.code` 属性是 [gRPC 状态代码](https://grpc.io/docs/guides/status-codes/) 9 `FAILED_PRECONDITION`。
+
+- **Query 失败**：
+  如果在 Query 期间出现问题，你会收到 [`client.QueryNotRegisteredError`](https://typescript.temporal.io/api/classes/client.QueryNotRegisteredError) 异常。
+  Query 处理器中的任何错误都会触发此错误。
+  这与 Signal 和 Update 请求不同，后者的错误可能导致 Workflow Task 失败。
+
+- **处理器导致 Workflow Task 失败。**
+  例如，如果 Query 处理器阻塞线程太久而不产生，就会发生这种情况。
+
+## 静态或动态定义 Signals 和 Queries {#dynamic-handler}
+
+- Signals 和 Queries 的处理器都可以接受参数，这些参数可以在 `setHandler` 逻辑中使用。
+- 只有 Signal 处理器可以改变状态，只有 Query 处理器可以返回值。
+
+* [静态定义 Signals 和 Queries](#static-signals-and-queries)
+* [动态定义 Signals 和 Queries](#dynamic-signals-and-queries)
+
+### 静态定义 Signals 和 Queries {#static-signals-and-queries}
+
+如果你提前知道 Signals 和 Queries 的名称，我们建议在 Workflow 定义之外声明它们。
+
+<!--SNIPSTART typescript-blocked-workflow-->
+[signals-queries/src/workflows.ts](https://github.com/temporalio/samples-typescript/blob/main/signals-queries/src/workflows.ts)
+```ts
+import * as wf from '@temporalio/workflow';
+
+export const unblockSignal = wf.defineSignal('unblock');
+export const isBlockedQuery = wf.defineQuery<boolean>('isBlocked');
+
+export async function unblockOrCancel(): Promise<void> {
+  let isBlocked = true;
+  wf.setHandler(unblockSignal, () => void (isBlocked = false));
+  wf.setHandler(isBlockedQuery, () => isBlocked);
+  wf.log.info('Blocked');
+  try {
+    await wf.condition(() => !isBlocked);
+    wf.log.info('Unblocked');
+  } catch (err) {
+    if (err instanceof wf.CancelledFailure) {
+      wf.log.info('Cancelled');
+    }
+    throw err;
+  }
+}
+```
+<!--SNIPEND-->
+
+这项技术有助于提供类型安全，因为你可以导出将供 Client 调用 Signal 或 Query 的类型签名。
+
+### 动态定义 Signals 和 Queries {#dynamic-signals-and-queries}
+
+对于更灵活的用例，你可能需要动态 Signal（如生成的 ID）。
+你可以通过两种方式处理它：
+
+- 通过将所有 Signals 合并到一个处理器中并将 ID 移到有效载荷来避免使其动态化。
+- 通过在每个处理器中内联 Signal 定义使 Signal 名称真正动态化。
+
+```ts
+import * as wf from '@temporalio/workflow';
+
+// "fat handler" solution
+wf.setHandler(`genericSignal`, (payload) => {
+  switch (payload.taskId) {
+    case taskAId:
+      // do task A things
+      break;
+    case taskBId:
+      // do task B things
+      break;
+    default:
+      throw new Error('Unexpected task.');
+  }
+});
+
+// "inline definition" solution
+wf.setHandler(wf.defineSignal(`task-${taskAId}`), (payload) => {
+  /* do task A things */
+});
+wf.setHandler(wf.defineSignal(`task-${taskBId}`), (payload) => {
+  /* do task B things */
+});
+
+// utility "inline definition" helper
+const inlineSignal = (signalName, handler) =>
+  wf.setHandler(wf.defineSignal(signalName), handler);
+inlineSignal(`task-${taskBId}`, (payload) => {
+  /* do task B things */
+});
+```
+
+<details>
+  <summary>
+    API 设计常见问题
+  </summary>
+
+**为什么不是"new Signal"和"new Query"？**
+
+`defineSignal` 和 `defineQuery` 的语义是有意设计的。
+它们返回的是 Signal 和 Query **定义**，而不是 Signal 和 Query 本身的唯一实例。
+以下是它们的[完整源代码](https://github.com/temporalio/sdk-typescript/blob/fc658d3760e6653aec47732ab17a0062b7dd23fc/packages/workflow/src/workflow.ts#L883-L907)：
+
+```ts
+/**
+ * Define a signal method for a Workflow.
+ */
+export function defineSignal<Args extends any[] = []>(
+  name: string,
+): SignalDefinition<Args> {
+  return {
+    type: 'signal',
+    name,
+  };
+}
+
+/**
+ * Define a query method for a Workflow.
+ */
+export function defineQuery<Ret, Args extends any[] = []>(
+  name: string,
+): QueryDefinition<Ret, Args> {
+  return {
+    type: 'query',
+    name,
+  };
+}
+```
+
+Signal 和 Query 仅在 `setHandler` 中实例化，并且特定于特定的 Workflow 执行。
+
+这些区别可能看起来很小，但它们模拟了 Temporal 在后台的工作方式，因为 Signals 和 Queries 是由"只是字符串"标识的消息，并且在 Workflow 有监听器处理它们之前没有独立于 Workflow 的意义。
+如果你参考 Client 端 API，这会更清楚。
+
+**为什么是 setHandler 而不是 OTHER_API？**
+
+我们将其命名为 `setHandler` 而不是 `subscribe`，因为 Signal 或 Query 同时只能有一个"处理器"，而 `subscribe` 可能暗示一个具有多个消费者的 Observable，这是一个更高级别的构造。
+
+```ts
+wf.setHandler(MySignal, handlerFn1);
+wf.setHandler(MySignal, handlerFn2); // replaces handlerFn1
+```
+
+如果你熟悉 [RxJS](https://rxjs.dev/)，你可以随意将 Signals 和 Queries 包装成 Observables，或者你可以根据你的业务逻辑或 Workflow 状态动态重新分配监听器。
+
+</details>

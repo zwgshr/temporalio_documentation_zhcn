@@ -1,0 +1,255 @@
+---
+id: versioning
+title: 版本控制 - Java SDK
+sidebar_label: 版本控制
+slug: /develop/java/workflows/versioning
+toc_max_heading_level: 2
+description: Temporal Platform确保确定性Workflow代码，通过Workflow Patching API和Worker Build ID在Java SDK中提供版本控制功能，实现高效更新。
+keywords:
+  - determinism
+  - java sdk
+  - patching
+  - versioning
+  - workflows
+tags:
+  - Workflows
+  - Versioning
+  - Patching
+  - Java SDK
+  - Temporal SDKs
+---
+
+由于Temporal中的Workflow Execution可以运行很长时间——有时甚至数月或数年——因此需要对Workflow Definition进行更改的情况很常见，即使特定的Workflow Execution仍在进行中。
+
+Temporal Platform要求Workflow代码是[确定性的](/workflow-definition#deterministic-constraints)。如果对Workflow代码进行更改而导致Replay时出现非确定性行为，则需要使用我们的某种版本控制方法来优雅地更新正在运行的Workflow。这仅适用于Workflow编排逻辑。非确定性工作（如API调用和数据库查询）应放在Activity中，Temporal会可靠地重试。
+
+通过版本控制，您可以修改Workflow Definition，使新的执行使用更新后的代码，而现有的执行继续运行原始版本。
+主要有两种版本控制方法可以使用：
+
+- [Worker版本控制](/production-deployment/worker-deployments/worker-versioning)。Worker版本控制功能允许您标记Worker并以版本化部署的方式以编程方式推出，使旧Worker可以运行旧代码路径，新Worker可以运行新代码路径。
+- [使用Patching进行版本控制](#patching)。此方法通过添加与特定修订版关联的代码分支来工作。它将代码更改应用于新的Workflow Execution，同时避免对正在进行的Workflow Execution造成破坏性更改。
+
+:::danger
+2025年之前对experimental Worker Versioning方法的支持将在2026年3月从Temporal Server中移除。请参阅[最新的Worker版本控制文档](/worker-versioning)获取指导。如有需要，您仍可参阅[Worker版本控制旧版文档](/develop/java/worker-versioning-legacy)。
+:::
+
+## Worker版本控制
+
+Temporal的[Worker版本控制](/production-deployment/worker-deployments/worker-versioning)功能允许您标记Worker并以Deployment Versions的方式以编程方式推出，使旧Worker可以运行旧代码路径，新Worker可以运行新代码路径。这样，您可以将Workflow固定到特定修订版，从而避免打补丁的需要。
+
+## 使用Patching进行版本控制 {#patching}
+
+### 使用GetVersion进行Patching
+
+Patch为特定更改定义了Workflow中的逻辑分支，类似于功能开关。
+它将代码更改应用于新的Workflow Execution，同时避免对正在进行的Workflow Execution造成破坏性更改。
+当您要进行可能影响现有Workflow Execution的实质性代码更改时，请创建patch。请注意，无需对[Pinned Workflows](/worker-versioning)进行patch。
+
+考虑以下Workflow Definition：
+
+```java
+public void processFile(Arguments args) {
+    String localName = null;
+    String processedName = null;
+    try {
+        localName = activities.download(args.getSourceBucketName(), args.getSourceFilename());
+        processedName = activities.processFile(localName);
+        activities.upload(args.getTargetBucketName(), args.getTargetFilename(), processedName);
+    } finally {
+        if (localName != null) { // File was downloaded.
+            activities.deleteLocalFile(localName);
+        }
+        if (processedName != null) { // File was processed.
+            activities.deleteLocalFile(processedName);
+        }
+    }
+}
+```
+
+假设您想通过添加另一个Activity来计算文件校验和来修订此Workflow。
+如果现有的Workflow Execution是由原始版本的Workflow代码启动的（当时没有`calculateChecksum()` Activity），然后在添加了该Activity的新Worker上恢复运行，则服务器端Event History将不同步。
+这将导致Workflow因非确定性错误而失败。
+
+要解决此问题，您可以使用`workflow.GetVersion()`为Workflow打补丁：
+
+```java
+public void processFile(Arguments args) {
+    String localName = null;
+    String processedName = null;
+    try {
+        localName = activities.download(args.getSourceBucketName(), args.getSourceFilename());
+        processedName = activities.processFile(localName);
+        int version = Workflow.getVersion("checksumAdded", Workflow.DEFAULT_VERSION, 1);
+        if (version == Workflow.DEFAULT_VERSION) {
+            activities.upload(args.getTargetBucketName(), args.getTargetFilename(), processedName);
+        } else {
+            long checksum = activities.calculateChecksum(processedName);
+            activities.uploadWithChecksum(
+                args.getTargetBucketName(), args.getTargetFilename(), processedName, checksum);
+        }
+    } finally {
+        if (localName != null) { // File was downloaded.
+            activities.deleteLocalFile(localName);
+        }
+        if (processedName != null) { // File was processed.
+            activities.deleteLocalFile(processedName);
+        }
+    }
+}
+```
+
+当为新的Workflow Execution运行`workflow.GetVersion()`时，它会在Event History中记录一个标记，以便此Workflow Execution上此change id（示例中为`checksumAdded`）的所有未来`GetVersion`调用将始终返回给定的版本号（本例中为`1`）。
+
+在版本1之前的所有Workflow Execution离开保留期后，您可以删除该版本的代码。
+
+```java
+public void processFile(Arguments args) {
+    String localName = null;
+    String processedName = null;
+    try {
+        localName = activities.download(args.getSourceBucketName(), args.getSourceFilename());
+        processedName = activities.processFile(localName);
+        // getVersion call is left here to ensure that any attempt to replay history
+        // for a different version fails. It can be removed later when there is no possibility
+        // of this happening.
+        Workflow.getVersion("checksumAdded", 1, 1);
+        long checksum = activities.calculateChecksum(processedName);
+        activities.uploadWithChecksum(
+            args.getTargetBucketName(), args.getTargetFilename(), processedName, checksum);
+    } finally {
+        if (localName != null) { // File was downloaded.
+            activities.deleteLocalFile(localName);
+        }
+        if (processedName != null) { // File was processed.
+            activities.deleteLocalFile(processedName);
+        }
+    }
+}
+```
+
+### 在Event History中添加版本化Workflow可见性支持
+
+当您调用`getVersion`时，SDK可以在history中记录一个`UpsertWorkflowSearchAttribute` Event。
+这添加了一个[Search Attribute](/search-attribute#default-search-attribute)，名为`TemporalChangeVersion`，允许您根据版本过滤Workflow。
+
+#### 启用自动upsert（Java SDK v1.30.0+）
+
+从Java SDK v1.30.0开始，您可以通过在`WorkflowImplementationOptions`中设置`enableUpsertVersionSearchAttributes`来启用自动`TemporalChangeVersion` upsert：
+
+```java
+WorkflowImplementationOptions options = WorkflowImplementationOptions.newBuilder()
+    .setEnableUpsertVersionSearchAttributes(true)
+    .build();
+
+worker.registerWorkflowImplementationTypes(options, YourWorkflowImpl.class);
+```
+
+启用后，每次调用`Workflow.getVersion`都会自动使用`"<Change ID>-<Version>"`条目的关键字列表upsert `TemporalChangeVersion` Search Attribute。
+
+:::note
+
+此选项向后兼容，可在运行中的Workflow上安全启用。
+但是，启用后，您无法回滚到不支持此选项的SDK版本。
+
+:::
+
+#### 手动Upsert
+
+如果您使用的是早于v1.30.0的Java SDK版本，或者更喜欢自己控制upsert，则可以手动设置该属性。
+
+```java
+import io.temporal.common.SearchAttributeKey;
+
+public static final SearchAttributeKey<List<String>> TEMPORAL_CHANGE_VERSION =
+    SearchAttributeKey.forKeywordList("TemporalChangeVersion");
+```
+
+在调用`getVersion`时设置此属性：
+
+```java
+int version = Workflow.getVersion("MovedThankYouAfterLoop", Workflow.DEFAULT_VERSION, 1);
+
+if (version != Workflow.DEFAULT_VERSION) {
+  Workflow.upsertTypedSearchAttributes(TEMPORAL_CHANGE_VERSION
+      .valueSet(Arrays.asList("MovedThankYouAfterLoop-" + version)));
+}
+```
+
+对于多个`getVersion`调用，收集所有版本更改并一次性设置属性：
+
+```java
+List<String> list = new ArrayList<String>();
+int versionOne = Workflow.getVersion("versionOne", Workflow.DEFAULT_VERSION, 1);
+int versionTwo = Workflow.getVersion("versionTwo", Workflow.DEFAULT_VERSION, 1);
+if (versionOne != Workflow.DEFAULT_VERSION) {
+   list.add("versionOne-" + versionOne);
+}
+if (versionTwo != Workflow.DEFAULT_VERSION) {
+   list.add("versionTwo-" + versionTwo);
+}
+Workflow.upsertTypedSearchAttributes(TEMPORAL_CHANGE_VERSION.valueSet(list));
+```
+
+Patching允许您对当前运行的Workflow进行更改。
+这是引入兼容更改而不引入非确定性错误的强大方法。
+
+### Workflow迁移
+
+要理解Patching的用处，演示整个Workflow的迁移会很有帮助。
+
+由于不兼容的更改仅影响同一类型的开放Workflow Execution，因此可以通过在更改时创建全新的Workflow来避免确定性错误。
+为此，您可以复制Workflow Definition函数，赋予不同的名称，并向Worker注册这两个名称。
+
+例如，您可以将`PizzaWorkflow`复制为`PizzaWorkflowV2`：
+
+```java
+import io.temporal.workflow.WorkflowInterface;
+import io.temporal.workflow.WorkflowMethod;
+
+@WorkflowInterface
+public interface PizzaWorkflow {
+
+  @WorkflowMethod
+  public OrderConfirmation pizzaWorkflow(PizzaOrder order);
+}
+
+public class PizzaWorkflowImpl{
+
+  @Override
+  public OrderConfirmation pizzaWorkflow(PizzaOrder order){
+      // implementation code omitted for this example
+  }
+}
+
+@WorkflowInterface
+public interface PizzaWorkflowV2 {
+
+  @WorkflowMethod
+  public OrderConfirmation pizzaWorkflow(PizzaOrder order);
+}
+
+public class PizzaWorkflowImplV2 implements PizzaWorkflowV2{
+
+  @Override
+  public OrderConfirmation pizzaWorkflow(PizzaOrder order){
+      // implementation code omitted for this example
+  }
+}
+```
+
+必须创建单独的接口，因为Workflow Interface只能有一个Workflow Method。
+
+然后您需要更新Worker配置和任何其他标识符字符串，以注册两种Workflow Types：
+
+```java
+worker.registerWorkflowImplementationTypes(PizzaWorkflowImpl.class);
+worker.registerWorkflowImplementationTypes(PizzaWorkflowImplV2.class);
+```
+
+此方法的缺点是它要求您复制代码并更新用于启动Workflow的任何命令。
+随着时间的推移，这可能变得不切实际。
+此方法也不提供对仍在运行的Workflow进行版本控制的方法——它本质上是只是一个迁移，而不是Patching。
+
+### 测试Workflow的重放安全性
+
+要确定您的Workflow是否需要patch，或者您已成功patch了它，您应该将[Replay Testing](/develop/java/best-practices/testing-suite#replay)纳入测试中。

@@ -1,0 +1,1047 @@
+---
+id: temporal-client
+title: Temporal Client - Java SDK
+sidebar_label: Temporal Client
+toc_max_heading_level: 3
+description:
+  本指南介绍 Temporal Client，解释它们在 Java 中的角色和配置，以连接到各种 Temporal
+  Services，包括启动 Workflow 执行和自定义 Workflow 选项。
+keywords:
+  - temporal java sdk
+  - temporal client java sdk
+  - connect to temporal service
+  - start workflow execution
+  - java sdk workflow execution
+  - temporal cloud connection
+  - workflow execution in java
+  - java sdk client options
+  - temporal sdk features
+  - temporal cloud namespace id
+  - java sdk mtls configuration
+  - temporal service communication
+  - temporal workflow options
+  - temporal sdk code samples
+  - java sdk task queue management
+  - workflow id customization in java
+  - temporal client setup
+  - java sdk temporal cloud integration
+tags:
+  - Temporal Client
+  - Java SDK
+  - Temporal SDKs
+  - Certificates
+---
+
+[Temporal Client](/encyclopedia/temporal-sdks#temporal-client) 使您能够与 [Temporal Service](/temporal-service) 通信。
+与 Temporal Service 通信让您可以执行诸如启动 Workflow 执行、向 Workflow 发送信号、向 Workflow 发送查询、获取 Workflow 执行结果以及提供 Activity Task Token 等操作。
+
+本页面介绍如何使用 Java SDK 和 Temporal Client 执行以下操作：
+
+- [连接到本地开发 Temporal Service](#connect-to-development-service)
+- [连接到 Temporal Cloud](#connect-to-temporal-cloud)
+- [启动 Workflow 执行](#start-workflow-execution)
+- [获取 Workflow 结果](#get-workflow-results)
+
+:::caution
+
+不能在工作流内部初始化和使用 Temporal Client。但是，在 Activity 内部使用 Temporal Client 与 Temporal Service 通信是可行且常见的。
+
+:::
+
+## 连接到开发 Temporal Service {#connect-to-development-service}
+
+使用 `newLocalServiceStubs` 方法创建一个指向 Temporal 开发服务的 stub，然后使用 [`WorkflowClient.newInstance` 方法](https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowClient.html#newInstance(io.temporal.serviceclient.WorkflowServiceStubs)) 创建 Temporal Client。
+
+<!--SNIPSTART javasdk-build-caller-app-using-local-client {"selectedLines": ["11-17"], "highlightedLines": ["3","7"]}-->
+[sample-apps/java/client/devserver-client-sample/src/main/java/clientsample/YourCallerApp.java](https://github.com/temporalio/documentation/blob/main/sample-apps/java/client/devserver-client-sample/src/main/java/clientsample/YourCallerApp.java)
+```java {3,7}
+// ...
+        // Create an instance that connects to a Temporal Service running on the local
+        // machine, using the default port (7233)
+        WorkflowServiceStubs serviceStub = WorkflowServiceStubs.newLocalServiceStubs();
+
+        // Initialize the Temporal Client
+        // This application uses the Client to communicate with the local Temporal Service
+        WorkflowClient client = WorkflowClient.newInstance(serviceStub);
+```
+<!--SNIPEND-->
+
+当您使用 `newLocalServiceStubs` 的实例创建新 Client 时，Client 连接到默认本地端口 7233。当您不指定自定义 Namespace 时，Client 连接到 `default` Namespace。
+
+要连接到自定义 Namespace，请使用 `WorkflowClientOptions.Builder.setNamespace` 方法设置 Namespace。然后将 `clientOptions` 传递给 `WorkflowClient.newInstance` 方法。
+
+<Tabs groupId="connect-options" defaultValue="config-file" >
+
+<TabItem value="config-file" label="配置文件">
+
+您可以使用 TOML 配置文件为 Temporal Client 设置连接选项。配置文件允许您配置多个配置文件，每个配置文件都有自己的一组连接选项。然后您可以在创建 Temporal Client 时指定要使用的配置文件。您可以使用环境变量 `TEMPORAL_CONFIG_FILE` 指定 TOML 文件的位置，或直接在代码中提供文件路径。如果不提供配置文件路径，SDK 会在路径 `~/.config/temporalio/temporal.toml` 中查找它。有关所有可用配置选项的列表，请参阅[环境配置](/references/client-environment-configuration)
+
+:::info
+
+配置文件中设置的连接选项的优先级低于环境变量。这意味着如果您在配置文件和环境变量中设置了相同的选项，环境变量值将覆盖配置文件中设置的选项。
+
+:::
+
+例如，以下 TOML 配置文件定义了两个配置文件：`default` 和 `prod`。每个配置文件都有自己的一组连接选项。
+
+```toml
+# Default profile for local development
+[profile.default]
+address = "localhost:7233"
+namespace = "default"
+
+# Custom gRPC headers
+[profile.default.grpc_meta]
+my-custom-header = "development-value"
+trace-id = "dev-trace-123"
+
+# Production profile for Temporal Cloud
+[profile.prod]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+api_key = "your-api-key-here"
+
+# TLS configuration for production
+[profile.prod.tls]
+# TLS is auto-enabled when this TLS config or API key is present, but you can configure it explicitly
+# disabled = false
+# Use certificate files for mTLS
+client_cert_path = "/etc/temporal/certs/client.pem"
+client_key_path = "/etc/temporal/certs/client.key"
+
+# Custom headers for production
+[profile.prod.grpc_meta]
+environment = "production"
+service-version = "v1.2.3"
+```
+
+您可以按如下方式使用配置文件中的特定配置文件创建 Temporal Client。首先使用 `ClientConfigProfile.load` 从配置文件加载配置文件。然后使用 `profile.toWorkflowServiceStubsOptions` 和 `profile.toWorkflowClientOptions` 将配置文件分别转换为 `WorkflowServiceStubsOptions` 和 `WorkflowClientOptions`。然后使用 `WorkflowClient.newInstance` 创建 Temporal Client。
+
+```java {21-25,32-34}
+import io.temporal.client.WorkflowClient;
+import io.temporal.client.WorkflowClientOptions;
+import io.temporal.envconfig.ClientConfigProfile;
+import io.temporal.envconfig.LoadClientConfigProfileOptions;
+import io.temporal.serviceclient.WorkflowServiceStubs;
+import io.temporal.serviceclient.WorkflowServiceStubsOptions;
+import java.nio.file.Paths;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class LoadFromFile {
+
+  private static final Logger logger = LoggerFactory.getLogger(LoadFromFile.class);
+
+  public static void main(String[] args) {
+    try {
+
+      String configFilePath =
+          Paths.get(LoadFromFile.class.getResource("/config.toml").toURI()).toString();
+
+      ClientConfigProfile profile =
+          ClientConfigProfile.load(
+              LoadClientConfigProfileOptions.newBuilder()
+                  .setConfigFilePath(configFilePath)
+                  .build());
+
+      WorkflowServiceStubsOptions serviceStubsOptions = profile.toWorkflowServiceStubsOptions();
+      WorkflowClientOptions clientOptions = profile.toWorkflowClientOptions();
+
+      try {
+        // Create the workflow client using the loaded configuration
+        WorkflowClient client =
+            WorkflowClient.newInstance(
+                WorkflowServiceStubs.newServiceStubs(serviceStubsOptions), clientOptions);
+
+        // Test the connection by getting system info
+        var systemInfo =
+            client
+                .getWorkflowServiceStubs()
+                .blockingStub()
+                .getSystemInfo(
+                    io.temporal.api.workflowservice.v1.GetSystemInfoRequest.getDefaultInstance());
+
+        logger.info("✅ Client connected successfully!");
+        logger.info("   Server version: {}", systemInfo.getServerVersion());
+
+      } catch (Exception e) {
+        logger.error("❌ Failed to connect: {}", e.getMessage());
+      }
+
+    } catch (Exception e) {
+      logger.error("Failed to load configuration: {}", e.getMessage(), e);
+      System.exit(1);
+    }
+  }
+}
+```
+
+</TabItem>
+<TabItem value="env-vars" label="环境变量">
+
+使用 `envconfig` 包通过环境变量为 Temporal Client 设置连接选项。有关所有可用环境变量及其默认值列表，请参阅[环境配置](/references/client-environment-configuration)。
+
+例如，以下代码片段加载所有环境变量并使用这些变量中指定的选项创建 Temporal Client。如果您已在默认位置 (`~/.config/temporalio/temporal.toml`) 或 `TEMPORAL_CONFIG_FILE` 环境变量指定的自定义位置定义了配置文件，这也将加载配置文件中的默认配置文件。但是，通过环境变量设置的任何选项都将优先。
+
+```java {18-19,26-28}
+import io.temporal.client.WorkflowClient;
+import io.temporal.client.WorkflowClientOptions;
+import io.temporal.envconfig.ClientConfigProfile;
+import io.temporal.envconfig.LoadClientConfigProfileOptions;
+import io.temporal.serviceclient.WorkflowServiceStubs;
+import io.temporal.serviceclient.WorkflowServiceStubsOptions;
+import java.nio.file.Paths;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class LoadFromFile {
+
+  private static final Logger logger = LoggerFactory.getLogger(LoadFromFile.class);
+
+  public static void main(String[] args) {
+    try {
+
+      ClientConfigProfile profile =
+          ClientConfigProfile.load(LoadClientConfigProfileOptions.newBuilder().build());
+
+      WorkflowServiceStubsOptions serviceStubsOptions = profile.toWorkflowServiceStubsOptions();
+      WorkflowClientOptions clientOptions = profile.toWorkflowClientOptions();
+
+      try {
+        // Create the workflow client using the loaded configuration
+        WorkflowClient client =
+            WorkflowClient.newInstance(
+                WorkflowServiceStubs.newServiceStubs(serviceStubsOptions), clientOptions);
+
+        // Test the connection by getting system info
+        var systemInfo =
+            client
+                .getWorkflowServiceStubs()
+                .blockingStub()
+                .getSystemInfo(
+                    io.temporal.api.workflowservice.v1.GetSystemInfoRequest.getDefaultInstance());
+
+        logger.info("✅ Client connected successfully!");
+        logger.info("   Server version: {}", systemInfo.getServerVersion());
+
+      } catch (Exception e) {
+        logger.error("❌ Failed to connect: {}", e.getMessage());
+      }
+
+    } catch (Exception e) {
+      logger.error("Failed to load configuration: {}", e.getMessage(), e);
+      System.exit(1);
+    }
+  }
+}
+```
+
+</TabItem>
+
+<TabItem value="code" label="代码">
+
+如果您不想使用环境变量或配置文件，可以直接在代码中指定连接选项。这对本地开发和测试很方便。您也可以从环境变量或配置文件加载基础配置，然后在代码中覆盖特定选项。
+
+<!--SNIPSTART javasdk-build-caller-app-using-local-client-custom-namespace {"selectedLines": ["23-31"]}-->
+[sample-apps/java/client/devserver-namespace-client-sample/src/main/java/clientsample/YourCallerApp.java](https://github.com/temporalio/documentation/blob/main/sample-apps/java/client/devserver-namespace-client-sample/src/main/java/clientsample/YourCallerApp.java)
+```java
+// ...
+        // Add the Namespace as a Client Option
+        WorkflowClientOptions clientOptions = WorkflowClientOptions
+            .newBuilder()
+            .setNamespace(namespace)
+            .build();
+
+        // Initialize the Temporal Client
+        // This application uses the Client to communicate with the Temporal Service
+        WorkflowClient client = WorkflowClient.newInstance(service, clientOptions);
+```
+<!--SNIPEND-->
+
+</TabItem>
+</Tabs>
+
+## 连接到 Temporal Cloud {#connect-to-temporal-cloud}
+
+您可以使用 [API 密钥](/cloud/api-keys) 或通过 [mTLS](/cloud/certificates) 连接到 Temporal Cloud。
+连接到 Temporal Cloud 或任何受保护的 Temporal Service 相比连接到无保护的本地开发实例需要额外的连接选项：
+
+- 您的身份验证凭据。
+  - 如果您使用 API 密钥，请提供 API 密钥值。
+  - 如果您使用 mTLS，请提供 mTLS CA 证书和 mTLS 私钥。
+- 您的 Namespace 和 Account ID 组合，格式为 `<namespace_id>.<account_id>`。
+- 推荐的端点是 gRPC Namespace 端点：`<namespace>.<account>.tmprl.cloud:7233`。
+  此端点适用于所有 Namespace，并自动将流量定向到具有[高可用性](/cloud/high-availability)的 Namespace 的活跃区域。
+  有关端点选项的更多信息，请参阅[访问 Namespace](/cloud/namespaces#access-namespaces)。
+
+您可以在 Namespaces 选项卡上找到 Namespace 和 Account ID 以及端点：
+
+![The Namespace and Account ID combination on the left, and the regional endpoint on the right](/img/cloud/apikeys/namespaces-and-regional-endpoints.png)
+
+您可以使用环境变量、配置文件或直接在代码中提供这些连接选项。
+
+<Tabs groupId="connect-options" defaultValue="config-file" >
+
+<TabItem value="config-file" label="配置文件">
+
+您可以使用 TOML 配置文件为 Temporal Client 设置连接选项。配置文件允许您配置多个配置文件，每个配置文件都有自己的一组连接选项。然后您可以在创建 Temporal Client 时指定要使用的配置文件。有关可以在 TOML 文件中设置的所有可用配置选项的列表，请参阅[环境配置](/references/client-environment-configuration)。
+
+您可以使用环境变量 `TEMPORAL_CONFIG_FILE` 指定 TOML 文件的位置，或直接在代码中提供文件路径。如果不提供配置文件路径，SDK 会在默认路径 `~/.config/temporalio/temporal.toml` 中查找它。
+
+:::info
+
+配置文件中设置的连接选项的优先级低于环境变量。这意味着如果您在配置文件和环境变量中设置了相同的选项，环境变量值将覆盖配置文件中设置的选项。
+
+:::
+
+例如，以下 TOML 配置文件定义了一个 `cloud` 配置文件，其中包含通过 API 密钥连接到 Temporal Cloud 所需的连接选项：
+
+```toml
+# Cloud profile for Temporal Cloud
+[profile.cloud]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+api_key = "your-api-key-here"
+```
+
+如果您想使用 mTLS 身份验证而不是 API 密钥，请将 `api_key` 字段替换为您的 mTLS 证书和私钥：
+
+```toml
+# Cloud profile for Temporal Cloud
+[profile.cloud]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+tls_client_cert_data = "your-tls-client-cert-data"
+tls_client_key_path = "your-tls-client-key-path"
+```
+
+使用配置文件中定义的连接选项，使用 `envconfig` 包中的 `LoadClientOptions` 函数创建 Temporal Client，如下所示。加载配置文件后，您还可以在创建客户端之前以编程方式覆盖特定连接选项。
+
+```java {25-30,33-35,42-44}
+import io.temporal.client.WorkflowClient;
+import io.temporal.client.WorkflowClientOptions;
+import io.temporal.envconfig.ClientConfigProfile;
+import io.temporal.envconfig.LoadClientConfigProfileOptions;
+import io.temporal.serviceclient.WorkflowServiceStubs;
+import io.temporal.serviceclient.WorkflowServiceStubsOptions;
+import java.nio.file.Paths;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class LoadProfile {
+
+  private static final Logger logger = LoggerFactory.getLogger(LoadProfile.class);
+
+  public static void main(String[] args) {
+    String profileName = "cloud";
+
+    try {
+      String configFilePath =
+          Paths.get(LoadProfile.class.getResource("/config.toml").toURI()).toString();
+
+      logger.info("--- Loading '{}' profile from {} ---", profileName, configFilePath);
+
+      // Load specific profile from file with environment variable overrides
+      ClientConfigProfile profile =
+          ClientConfigProfile.load(
+              LoadClientConfigProfileOptions.newBuilder()
+                  .setConfigFilePath(configFilePath)
+                  .setConfigFileProfile(profileName)
+                  .build());
+
+      // Demonstrate programmatic override - fix the incorrect address from staging profile
+      ClientConfigProfile.Builder profileBuilder = profile.toBuilder();
+      profileBuilder.setAddress("localhost:7233"); // Override the incorrect address
+      profile = profileBuilder.build();
+
+      WorkflowServiceStubsOptions serviceStubsOptions = profile.toWorkflowServiceStubsOptions();
+      WorkflowClientOptions clientOptions = profile.toWorkflowClientOptions();
+
+      try {
+        // Create the workflow client using the loaded configuration
+        WorkflowClient client =
+            WorkflowClient.newInstance(
+                WorkflowServiceStubs.newServiceStubs(serviceStubsOptions), clientOptions);
+
+        // Test the connection by getting system info
+        var systemInfo =
+            client
+                .getWorkflowServiceStubs()
+                .blockingStub()
+                .getSystemInfo(
+                    io.temporal.api.workflowservice.v1.GetSystemInfoRequest.getDefaultInstance());
+
+        logger.info("✅ Client connected successfully!");
+        logger.info("   Server version: {}", systemInfo.getServerVersion());
+
+      } catch (Exception e) {
+        logger.error("❌ Failed to connect: {}", e.getMessage());
+      }
+
+    } catch (Exception e) {
+      logger.error("Failed to load configuration: {}", e.getMessage(), e);
+      System.exit(1);
+    }
+  }
+}
+```
+
+</TabItem>
+<TabItem value="env-vars" label="环境变量">
+
+以下环境变量是连接到 Temporal Cloud 所必需的：
+
+- `TEMPORAL_NAMESPACE`：您的 Namespace 和 Account ID 组合，格式为 `<namespace_id>.<account_id>`。
+- `TEMPORAL_ADDRESS`：您的 Temporal Cloud Namespace 的 gRPC 端点。
+- `TEMPORAL_API_KEY`：您的 API 密钥值。如果使用 API 密钥身份验证，则为必填。
+- `TEMPORAL_TLS_CLIENT_CERT_DATA` 或 `TEMPORAL_TLS_CLIENT_CERT_PATH`：您的 mTLS 客户端证书数据或文件路径。如果使用 mTLS 身份验证，则为必填。
+- `TEMPORAL_TLS_CLIENT_KEY_DATA` 或 `TEMPORAL_TLS_CLIENT_KEY_PATH`：您的 mTLS 客户端私钥数据或文件路径。如果使用 mTLS 身份验证，则为必填。
+
+在运行 Java 应用程序之前，请确保这些环境变量存在于您的环境中。
+
+导入 `io.temporal.envconfig` 包以使用环境变量为 Temporal Client 设置连接选项。`ClientConfigProfile.load` 方法将自动加载所有环境变量。有关所有可用环境变量及其默认值列表，请参阅[环境配置](/references/client-environment-configuration)。
+
+例如，以下代码片段加载所有环境变量并使用这些变量中指定的选项创建 Temporal Client。如果您已在默认位置 (`~/.config/temporalio/temporal.toml`) 或 `TEMPORAL_CONFIG_FILE` 环境变量指定的自定义位置定义了配置文件，这也将加载配置文件中的默认配置文件。但是，通过环境变量设置的任何选项都将优先。
+
+```java {17-18,25-27}
+import io.temporal.client.WorkflowClientOptions;
+import io.temporal.envconfig.ClientConfigProfile;
+import io.temporal.envconfig.LoadClientConfigProfileOptions;
+import io.temporal.serviceclient.WorkflowServiceStubs;
+import io.temporal.serviceclient.WorkflowServiceStubsOptions;
+import java.nio.file.Paths;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class LoadFromFile {
+
+  private static final Logger logger = LoggerFactory.getLogger(LoadFromFile.class);
+
+  public static void main(String[] args) {
+    try {
+
+      ClientConfigProfile profile =
+          ClientConfigProfile.load(LoadClientConfigProfileOptions.newBuilder().build());
+
+      WorkflowServiceStubsOptions serviceStubsOptions = profile.toWorkflowServiceStubsOptions();
+      WorkflowClientOptions clientOptions = profile.toWorkflowClientOptions();
+
+      try {
+        // Create the workflow client using the loaded configuration
+        WorkflowClient client =
+            WorkflowClient.newInstance(
+                WorkflowServiceStubs.newServiceStubs(serviceStubsOptions), clientOptions);
+
+        // Test the connection by getting system info
+        var systemInfo =
+            client
+                .getWorkflowServiceStubs()
+                .blockingStub()
+                .getSystemInfo(
+                    io.temporal.api.workflowservice.v1.GetSystemInfoRequest.getDefaultInstance());
+
+        logger.info("✅ Client connected successfully!");
+        logger.info("   Server version: {}", systemInfo.getServerVersion());
+
+      } catch (Exception e) {
+        logger.error("❌ Failed to connect: {}", e.getMessage());
+      }
+
+    } catch (Exception e) {
+      logger.error("Failed to load configuration: {}", e.getMessage(), e);
+      System.exit(1);
+    }
+  }
+}
+```
+
+</TabItem>
+<TabItem value="code" label="代码">
+
+在 Temporal Java SDK 代码中实例化 Temporal `client` 时，使用 `WorkflowServiceStubsOptions` 提供 API 密钥，并在 `WorkflowClient.newInstance` 中提供 Namespace 和 Account ID：
+
+```java
+    WorkflowServiceStubs service =
+        WorkflowServiceStubs.newServiceStubs(
+            WorkflowServiceStubsOptions.newBuilder()
+                .addApiKey(
+                    () ->
+                        <API key>)
+                .setTarget(<endpoint>)
+                .setEnableHttps(true)
+                ...
+                .build());
+
+    WorkflowClient client =
+        WorkflowClient.newInstance(
+            service, WorkflowClientOptions.newBuilder().setNamespace(<namespace_id>.<account_id>).build());
+```
+
+要更新 API 密钥，请更新 `stubOptions`：
+
+```java
+String myKey = <APIKey>;
+WorkflowServiceStubsOptions stubOptions =
+    WorkflowServiceStubsOptions.newBuilder()
+        .addApiKey(() -> myKey)
+        .build();
+// Update by replacing, this must be done in a thread safe way
+myKey = "Bearer " + <new APIKey>;
+```
+
+要使用 mTLS 连接到 Temporal Cloud，您需要提供 mTLS CA 证书和 mTLS 私钥。然后您可以使用 `SimpleSslContextBuilder` 构建 SSL 上下文。然后使用 `WorkflowServiceStubsOptions.Builder.setSslContext` 方法设置 SSL 上下文。
+
+当您使用远程服务时，您不使用 `newLocalServiceStubs` 便捷方法。相反，将您的连接详情设置为 stub 配置选项：
+
+<!--SNIPSTART javasdk-build-caller-app-using-temporal-cloud {"selectedLines": ["46-54"]}-->
+[sample-apps/java/client/cloudserver-client-sample/src/main/java/clientsample/YourCallerApp.java](https://github.com/temporalio/documentation/blob/main/sample-apps/java/client/cloudserver-client-sample/src/main/java/clientsample/YourCallerApp.java)
+```java
+// ...
+            // Set the Service Stub options (SSL context and gRPC endpoint)
+            WorkflowServiceStubsOptions stubsOptions = WorkflowServiceStubsOptions
+                .newBuilder()
+                .setSslContext(sslContext)
+                .setTarget(gRPCEndpoint)
+                .build();
+
+             // Create a stub that accesses a Temporal Service
+            WorkflowServiceStubs serviceStub = WorkflowServiceStubs.newServiceStubs(stubsOptions);
+```
+<!--SNIPEND-->
+
+每个 Temporal Cloud 服务 Client 有四个先决条件。
+
+- 来自 [Cloud Namespace](https://cloud.temporal.io/namespaces) 详情页的完整 Namespace Id
+- 来自 [Cloud Namespace](https://cloud.temporal.io/namespaces) 详情页的 gRPC 端点
+- 您的 mTLS 私钥
+- 您的 mTLS x509 证书
+
+在构建 Client 之前检索这些值。
+
+以下示例从 mTLS .pem 和 .key 文件生成 SSL 上下文。连同 gRPC 端点，此信息为 Temporal Cloud 配置服务 stub。将 Namespace 添加到您的 Client 构建选项并初始化新 Client：
+
+<!--SNIPSTART javasdk-build-caller-app-using-temporal-cloud {"selectedLines": ["41-64"]}-->
+[sample-apps/java/client/cloudserver-client-sample/src/main/java/clientsample/YourCallerApp.java](https://github.com/temporalio/documentation/blob/main/sample-apps/java/client/cloudserver-client-sample/src/main/java/clientsample/YourCallerApp.java)
+```java
+// ...
+            // Generate an SSL context
+            InputStream clientCertInputStream = new FileInputStream(clientCertPath);
+            InputStream clientKeyInputStream = new FileInputStream(clientKeyPath);
+            SslContext sslContext = SimpleSslContextBuilder.forPKCS8(clientCertInputStream, clientKeyInputStream).build();
+
+            // Set the Service Stub options (SSL context and gRPC endpoint)
+            WorkflowServiceStubsOptions stubsOptions = WorkflowServiceStubsOptions
+                .newBuilder()
+                .setSslContext(sslContext)
+                .setTarget(gRPCEndpoint)
+                .build();
+
+             // Create a stub that accesses a Temporal Service
+            WorkflowServiceStubs serviceStub = WorkflowServiceStubs.newServiceStubs(stubsOptions);
+
+            // Set the Client options
+            WorkflowClientOptions clientOptions = WorkflowClientOptions
+                .newBuilder()
+                .setNamespace(namespace)
+                .build();
+
+            // Initialize the Temporal Client
+            // This application uses the Client to communicate with the Temporal Service
+            WorkflowClient client = WorkflowClient.newInstance(serviceStub, clientOptions);
+```
+<!--SNIPEND-->
+
+</TabItem>
+</Tabs>
+
+## 启动 Workflow 执行 {#start-workflow-execution}
+
+[Workflow 执行](/workflow-execution) 语义依赖于多个参数——即，要启动 Workflow 执行，您必须提供将用于 Tasks 的 Task Queue（Worker 正在轮询的）、Workflow Type、语言特定的上下文数据和 Workflow Function 参数。
+
+在下面的示例中，所有 Workflow 执行都使用 Temporal Client 启动。要从另一个 Workflow 执行中生成 Workflow 执行，请使用 [子 Workflow](/develop/java/workflows/child-workflows) 或外部 Workflow API。
+
+请参阅[自定义 Workflow Type](/develop/java/workflows/basics#workflow-type) 部分以了解如何自定义 Workflow Type 的名称。
+
+生成启动 Workflow 执行的请求会导致 Temporal Service 在 Workflow 执行事件历史中创建第一个事件（[WorkflowExecutionStarted](/references/events#workflowexecutionstarted)）。然后 Temporal Service 创建第一个 Workflow Task，导致第一个 [WorkflowTaskScheduled](/references/events#workflowtaskscheduled) 事件。
+
+使用 `WorkflowStub` 从 Client 内启动 Workflow 执行，并使用 `ExternalWorkflowStub` 从 Workflow 内启动其他 Workflow 执行。
+
+请参阅[`SignalwithStart`](/develop/java/workflows/message-passing#signal-with-start) 以启动 Workflow 执行以从另一个 Workflow 内接收信号。
+
+**使用 `WorkflowStub`**
+
+`WorkflowStub` 是由 `WorkflowClient` 生成的代理。每次启动新的 Workflow 执行时，都会创建 Workflow 实现对象的一个实例。然后，可以调用其中一个方法（取决于实例的 Workflow Type），该方法带有 `@WorkflowMethod` 注解。当此方法返回时，Workflow 执行被认为已完成。
+
+您可以在客户端代码中使用类型化或非类型化的 `WorkflowStub`。
+
+- 类型化 `WorkflowStub` 很有用，因为它们是类型安全的，允许您直接调用 `@WorkflowMethod`、`@QueryMethod` 和 `@SignalMethod` 等 Workflow 方法。
+- 非类型化 `WorkflowStub` 不使用 Workflow 接口，也不是类型安全的。它更灵活，因为它具有 `WorkflowStub` 接口的方法，例如 `start`、`signalWithStart`、`getResults`（同步和异步）、`query`、`signal`、`cancel` 和 `terminate`。请注意，Temporal Java SDK 还为这些方法提供了类型化 `WorkflowStub` 版本。使用非类型化 `WorkflowStub` 时，我们依赖 Workflow Type、Activity Type、子 Workflow Type 以及查询和信号名称。有关详细信息，请参阅 [Temporal Client](#connect-to-development-service)。
+
+Workflow 执行可以同步或异步启动。
+
+- 同步调用启动一个 Workflow，然后等待其完成。如果启动 Workflow 的进程崩溃或停止等待，Workflow 会继续执行。由于 Workflow 可能是长期运行的，而且 Client 崩溃会发生，因此在生产中不太常见。以下是同步启动 Workflow 执行的类型安全方法的示例。
+
+  ```java
+    NotifyUserAccounts workflow = client.newWorkflowStub(
+          NotifyUserAccounts.class,
+          WorkflowOptions.newBuilder()
+                  .setWorkflowId("notifyAccounts")
+                  .setTaskQueue(taskQueue)
+                  .build()
+          );
+
+  // start the Workflow and wait for a result.
+    workflow.notify(new String[] { "Account1", "Account2", "Account3", "Account4", "Account5",
+                  "Account6", "Account7", "Account8", "Account9", "Account10"});
+      }
+  // notify(String[] accountIds) is a Workflow method defined in the Workflow Definition.
+  ```
+
+- 异步启动启动 Workflow 执行并立即返回给调用者。这是生产代码中启动 Workflow 最常见的方式。
+  [`WorkflowClient`](https://github.com/temporalio/sdk-java/blob/master/temporal-sdk/src/main/java/io/temporal/client/WorkflowClient.java) 提供了一些静态方法，如 `start`、`execute`、`signalWithStart` 等，帮助您异步启动 Workflow。
+
+  以下示例显示如何异步启动 Workflow 执行，使用类型化或非类型化 `WorkflowStub`。
+  - **类型化 WorkflowStub 示例**
+
+    ```java
+    // create typed Workflow stub
+    FileProcessingWorkflow workflow = client.newWorkflowStub(FileProcessingWorkflow.class,
+          WorkflowOptions.newBuilder()
+                  .setTaskQueue(taskQueue)
+                  .setWorkflowId(workflowId)
+                  .build());
+    // use WorkflowClient.execute to return future that contains Workflow result or failure, or
+    // use WorkflowClient.start to return WorkflowId and RunId of the started Workflow).
+    WorkflowClient.start(workflow::greetCustomer);
+    ```
+
+  - **非类型化 WorkflowStub 示例**
+
+    ```java
+    WorkflowStub untyped = client.newUntypedWorkflowStub("FileProcessingWorkflow",
+          WorkflowOptions.newBuilder()
+                  .setWorkflowId(workflowId)
+                  .setTaskQueue(taskQueue)
+                  .build());
+
+    // blocks until Workflow Execution has been started (not until it completes)
+    untyped.start(argument);
+    ```
+
+您可以使用非类型化 `WorkflowStub` 调用动态 Workflow 实现。以下示例显示如何在 Client 代码中调用动态 Workflow 实现。
+
+```java
+    WorkflowClient client = WorkflowClient.newInstance(service);
+    /**
+      * Note that for this part of the client code, the dynamic Workflow implementation must
+      * be known to the Worker at runtime in order to dispatch Workflow tasks, and may be defined
+      * in the Worker definition as:*/
+    // worker.registerWorkflowImplementationTypes(DynamicGreetingWorkflowImpl.class);
+
+    /* Create the Workflow stub to call the dynamic Workflow.
+    * Note that the Workflow Type is not explicitly registered with the Worker.*/
+    WorkflowOptions workflowOptions =
+        WorkflowOptions.newBuilder().setTaskQueue(TASK_QUEUE).setWorkflowId(WORKFLOW_ID).build();
+    WorkflowStub workflow = client.newUntypedWorkflowStub("DynamicWF", workflowOptions);
+```
+
+`DynamicWorkflow` 可用于调用不同的 Workflow Type。要在动态 Workflow `execute` 方法运行时检查正在运行的类型，请在实现代码中使用 `getWorkflowType()`。
+
+```java
+String type = Workflow.getInfo().getWorkflowType();
+```
+
+请参阅 [Workflow 执行结果](#get-workflow-results) 以获取有关如何获取 Workflow 执行结果的详细信息。
+
+**使用 `ExternalWorkflowStub`**
+
+在工作流内使用 `ExternalWorkflowStub` 按类型调用和发送信号给其他工作流。
+
+这对于执行用其他语言 SDK 编写的 Workflow 特别有用，如以下示例所示。
+
+```java
+@Override
+  public String yourWFMethod(String name) {
+      ExternalWorkflowStub callOtherWorkflow = Workflow.newUntypedExternalWorkflowStub("OtherWFId");
+    }
+```
+
+请参阅 [Temporal Polyglot](https://github.com/tsurdilo/temporal-polyglot) 代码以获取执行用其他语言 SDK 编写的 Workflow 的示例。
+
+**定期启动**
+
+您可以使用 Client 代码中的 [`setCronSchedule`](/develop/java/workflows/schedules#cron-schedule) Workflow 选项按常规计划启动 Workflow 执行。
+
+### 如何设置 Workflow 的 Task Queue {#set-task-queue}
+
+在大多数 SDK 中，唯一必须设置的 Workflow 选项是 [Task Queue](/task-queue) 的名称。
+
+为了执行您的代码，必须有一个 Worker 进程正在运行。此进程需要一个正在轮询相同 Task Queue 名称的 Worker 实体。
+
+使用 Client 代码中的 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例和 [`WorkflowOptions.Builder.setTaskQueue`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html) 设置 Workflow Task Queue。
+
+- 类型：`String`
+- 默认值：无
+
+```java
+//create Workflow stub for YourWorkflowInterface
+YourWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("YourWF")
+                // Set the Task Queue
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                .build());
+```
+
+### 如何设置 Workflow Id {#workflow-id}
+
+虽然不是必需的，但我们建议提供您自己的 [Workflow Id](/workflow-execution/workflowid-runid#workflow-id)，映射到业务流程或业务实体标识符，例如订单标识符或客户标识符。
+
+使用 Client 代码中的 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例和 [`WorkflowOptions.Builder.setWorkflowId​`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html) 设置 Workflow Id。
+
+- 类型：`String`
+- 默认值：无
+
+```java
+//create Workflow stub for YourWorkflowInterface
+YourWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                // Set the Workflow Id
+                .setWorkflowId("YourWF")
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                .build());
+```
+
+### Java WorkflowOptions 参考 {#workflow-options-reference}
+
+在 Temporal Client 代码中创建 [`newWorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html)，调用 Workflow 实例，并使用 [`WorkflowOptions.Builder`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html) 类设置 Workflow 选项。
+
+以下字段可用：
+
+| 选项 | 必需 | 类型 |
+| ------------------------------------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| [`WorkflowId`](#workflowid) | 否（但推荐） | String |
+| [`TaskQueue`](#taskqueue) | **是** | String |
+| [`WorkflowExecutionTimeout`](#workflowexecutiontimeout) | 否 | `Duration` |
+| [`WorkflowRunTimeout`](#workflowruntimeout) | 否 | `Duration` |
+| [`WorkflowTaskTimeout`](#workflowtasktimeout) | 否 | `Duration` |
+| [`WorkflowIdReusePolicy`](#workflowidreusepolicy) | 否 | `WorkflowIdReusePolicy` |
+| [`RetryOptions`](#retryoptions) | 否 | [`RetryOptions`](https://www.javadoc.io/static/io.temporal/temporal-sdk/1.17.0/io/temporal/common/RetryOptions.html) |
+| [`CronSchedule`](#cronschedule) | 否 | String |
+| [`Memo`](#memo) | 否 | string |
+| [`SearchAttributes`](#searchattributes) | 否 | `Map<String, Object>` |
+
+#### WorkflowId
+
+使用 Client 代码中的 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例和 [`WorkflowOptions.Builder.setWorkflowId​`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html) 设置 Workflow Id。
+
+- 类型：`String`
+- 默认值：无
+
+```java
+//create Workflow stub for YourWorkflowInterface
+YourWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                // Set the Workflow Id
+                .setWorkflowId("YourWF")
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                .build());
+```
+
+#### TaskQueue
+
+使用 Client 代码中的 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例和 [`WorkflowOptions.Builder.setTaskQueue`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html) 设置 Workflow Task Queue。
+
+- 类型：`String`
+- 默认值：无
+
+```java
+//create Workflow stub for YourWorkflowInterface
+YourWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("YourWF")
+                // Set the Task Queue
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                .build());
+```
+
+#### WorkflowExecutionTimeout
+
+使用 Client 代码中的 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例和 [`WorkflowOptions.Builder.setWorkflowExecutionTimeout`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html) 设置 [Workflow 执行超时](/encyclopedia/detecting-workflow-failures#workflow-execution-timeout)。
+
+- 类型：`Duration`
+- 默认值：无限制
+
+```java
+//create Workflow stub for YourWorkflowInterface
+YourWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("YourWF")
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                // Set Workflow Execution Timeout duration
+                .setWorkflowExecutionTimeout(Duration.ofSeconds(10))
+                .build());
+```
+
+#### WorkflowRunTimeout
+
+使用 Client 代码中的 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例和 [`WorkflowOptions.Builder.setWorkflowRunTimeout`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html) 设置 Workflow Run Timeout。
+
+- 类型：`Duration`
+- 默认值：与 [WorkflowExecutionTimeout](#workflowexecutiontimeout) 相同。
+
+```java
+//create Workflow stub for YourWorkflowInterface
+YourWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("YourWF")
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                // Set Workflow Run Timeout duration
+                .setWorkflowRunTimeout(Duration.ofSeconds(10))
+                .build());
+```
+
+#### WorkflowTaskTimeout
+
+使用 Client 代码中的 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例和 [`WorkflowOptions.Builder.setWorkflowTaskTimeout`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html) 设置 Workflow Task Timeout。
+
+- 类型：`Duration`
+- 默认值：10 秒。
+- 值：最大接受值为 60 秒。
+
+```java
+//create Workflow stub for YourWorkflowInterface
+YourWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("YourWF")
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                // Set Workflow Task Timeout duration
+                .setWorkflowTaskTimeout(Duration.ofSeconds(10))
+                .build());
+```
+
+#### WorkflowIDReusePolicy
+
+- 类型：`WorkflowIdReusePolicy`
+- 默认值：`AllowDuplicate`
+- 值：
+  - `enums.AllowDuplicateFailedOnly`：如果早期 Workflow 执行失败、取消或终止，则可以启动 Workflow。
+  - `AllowDuplicate`：无论早期执行的关闭状态如何，都可以启动 Workflow。
+  - `RejectDuplicate`：如果存在早期运行，则不能启动 Workflow。
+
+```java
+//create Workflow stub for GreetWorkflowInterface
+GreetWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("GreetWF")
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                // Set Workflow Id Reuse Policy
+                .setWorkflowIdReusePolicy(
+                        WorkflowIdReusePolicy.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE)
+                .build());
+```
+
+#### RetryOptions
+
+在 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例中使用 [`WorkflowOptions.Builder.setWorkflowRetryOptions`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html) 设置 Workflow 重试选项。
+
+- 类型：`RetryOptions`
+- 默认值：`Null`，表示不会尝试重试。
+
+```java
+//create Workflow stub for GreetWorkflowInterface
+GreetWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("GreetWF")
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                // Set Workflow Retry Options
+                .setRetryOptions(RetryOptions.newBuilder()
+                .build());
+```
+
+#### CronSchedule
+
+[Temporal Cron Job](/cron-job) 是在调用生成 Workflow 执行的请求时提供 Cron Schedule 的 Workflow 执行系列。
+
+在调用生成 Workflow 执行的请求时提供 Cron Schedule 作为选项。
+
+使用 Client 代码中的 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例和 [`WorkflowOptions.Builder.setCronSchedule`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html) 设置 Cron Schedule。
+
+设置 `setCronSchedule` 会将 Workflow 执行更改为 Temporal Cron Job。Cron 的默认时区是 UTC。
+
+- 类型：`String`
+- 默认值：无
+
+```java
+//create Workflow stub for YourWorkflowInterface
+YourWorkflowInterface workflow1 =
+    YourWorker.yourclient.newWorkflowStub(
+        YourWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("YourWF")
+                .setTaskQueue(YourWorker.TASK_QUEUE)
+                // Set Cron Schedule
+                .setCronSchedule("* * * * *")
+                .build());
+```
+
+更多详情，请参阅 [HelloCron 示例](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/hello/HelloCron.java)。
+
+#### Memo
+
+- 类型：`String`
+- 默认值：无
+
+```java
+//create Workflow stub for GreetWorkflowInterface
+GreetWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("GreetWF")
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                // Set Memo. You can set additional non-indexed info via Memo
+                        .setMemo(ImmutableMap.of(
+                                "memoKey", "memoValue"
+                        ))
+                .build());
+```
+
+#### SearchAttributes
+
+搜索属性是归因于 Workflow 并用于搜索和可见性的附加索引信息。这些可用于 List/Scan/Count Workflow API 的查询。键及其值类型必须在 Temporal 服务器端注册。
+
+- 类型：`Map<String, Object>`
+- 默认值：无
+
+```java
+private static void parentWorkflow() {
+        ChildWorkflowOptions childworkflowOptions =
+                ChildWorkflowOptions.newBuilder()
+                        // Set Search Attributes
+                        .setSearchAttributes(ImmutableMap.of("MySearchAttributeNAme", "value"))
+                        .build();
+```
+
+支持以下 Java 类型：
+
+- String
+- Long、Integer、Short、Byte
+- Boolean
+- Double
+- OffsetDateTime
+- 此列表中类型的集合。
+
+### 如何在 Java 中获取 Workflow 执行的结果 {#get-workflow-results}
+
+如果启动 Workflow 执行的调用成功，您将可以访问 Workflow 执行的 Run Id。
+
+Workflow Id、Run Id 和 Namespace 可用于在系统中唯一标识 Workflow 执行并获取其结果。
+
+可以阻塞结果（同步执行）或在其他时间点获取结果（异步执行）。
+
+在 Temporal Platform 中，使用 Queries 作为访问 Workflow 执行状态和结果的首选方法也是可以接受的。
+
+同步 Workflow 执行会阻塞客户端线程，直到 Workflow 执行完成（或失败）并获得结果（或失败情况下的错误）。
+
+以下示例是获取同步 Workflow 执行结果的类型安全方法。
+
+```java
+ FileProcessingWorkflow workflow = client.newWorkflowStub(
+                FileProcessingWorkflow.class,
+                WorkflowOptions.newBuilder()
+                        .setWorkflowId(workflowId)
+                        .setTaskQueue(taskQueue)
+                        .build();
+
+// start sync and wait for results (or failure)
+String result = workflow.processfile(new Argument());
+```
+
+异步 Workflow 执行会立即向调用者返回一个值。
+
+以下示例显示如何通过类型化和非类型化 `WorkflowStub` 获取 Workflow 执行的结果。
+
+- **类型化 WorkflowStub 示例**
+
+  ```java
+  // create typed Workflow stub
+  FileProcessingWorkflow workflow = client.newWorkflowStub(FileProcessingWorkflow.class,
+                WorkflowOptions.newBuilder()
+                        .setTaskQueue(taskQueue)
+                        .setWorkflowId(workflowId)
+                        .build());
+  // use WorkflowClient.execute (if your Workflow takes in arguments) or WorkflowClient.start (for zero arguments)
+  WorkflowClient.start(workflow::greetCustomer);
+  ```
+
+- **非类型化 WorkflowStub 示例**
+
+  ```java
+  WorkflowStub untyped = client.newUntypedWorkflowStub("FileProcessingWorkflow",
+                  WorkflowOptions.newBuilder()
+                          .setWorkflowId(workflowId)
+                          .setTaskQueue(taskQueue)
+                          .build());
+
+  // blocks until Workflow Execution has been started (not until it completes)
+  untyped.start(argument);
+  ```
+
+如果您需要在异步启动后等待 Workflow 执行完成，最直接的方法是再次调用阻塞 Workflow 实例。
+
+请注意，如果 `WorkflowOptions.WorkflowIdReusePolicy` 未设置为 `AllowDuplicate`，则不会抛出 `DuplicateWorkflowException`，而是重新连接到现有 Workflow 并等待其完成。
+
+以下示例显示如何从与启动 Workflow 执行不同的进程执行此操作。
+
+```java
+YourWorkflow workflow = client.newWorkflowStub(YourWorkflow.class, workflowId);
+
+// Returns the result after waiting for the Workflow to complete.
+String result = workflow.yourMethod();
+```
+
+从另一个进程连接到现有 Workflow 并等待其完成的另一种方法是使用 `UntypedWorkflowStub`。例如：
+
+```java
+WorkflowStub workflowStub = client.newUntypedWorkflowStub(workflowType, workflowOptions);
+
+// Returns the result after waiting for the Workflow to complete.
+String result = untyped.getResult(String.class);
+```
+
+**获取上次（成功）完成结果**
+
+对于 Temporal Cron Job，使用 `GetLastCompletionResult()` 获取先前成功运行的结果。如果之前没有完成，则返回 `null`。以下示例显示如何在 Workflow 中实现此功能。
+
+```java
+public String cronWorkflow() {
+    String lastProcessedFileName = Workflow.getLastCompletionResult(String.class);
+
+    // Process work starting from the lastProcessedFileName.
+    // Business logic implementation goes here.
+    // Updates lastProcessedFileName to the new value.
+
+    return lastProcessedFileName;
+}
+```
+
+请注意，即使某个 Cron 计划运行失败，这也有效。下一个计划仍会获取上一次成功运行的结果（如果至少成功完成过一次）。例如，对于每日 Cron Workflow，如果第一天运行成功而第二天失败，则第三天运行将使用此 API 从第一天运行获取结果。

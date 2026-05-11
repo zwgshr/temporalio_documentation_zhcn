@@ -1,0 +1,470 @@
+---
+id: feature-guide
+title: 功能指南 - TypeScript SDK 功能指南
+sidebar_label: 功能指南
+description: 在 TypeScript SDK 中使用 Temporal Nexus，通过 Nexus 端点、Nexus 服务契约和 Nexus 操作来连接命名空间内部和之间的持久执行。
+toc_max_heading_level: 4
+keywords:
+  - temporal
+  - nexus
+  - typescript
+  - sdk
+tags:
+  - Nexus
+  - TypeScript SDK
+---
+
+import { CaptionedImage } from "@site/src/components";
+
+:::tip 支持、稳定性和依赖信息
+
+Temporal TypeScript SDK 对 Nexus 的支持处于[公开预览阶段](/evaluate/development-production-features/release-stages#public-preview)。
+
+:::
+
+使用 [Temporal Nexus](/evaluate/nexus) 通过 Nexus 端点、Nexus 服务契约和 Nexus 操作来连接命名空间内部和之间的 Temporal 应用。
+
+本页展示如何执行以下操作：
+
+- [运行启用 Nexus 的开发 Temporal Service](#run-the-temporal-nexus-development-server)
+- [创建调用方和处理方命名空间](#create-caller-handler-namespaces)
+- [创建 Nexus 端点以将请求从调用方路由到处理方](#create-nexus-endpoint)
+- [定义 Nexus 服务契约](#define-nexus-service-contract)
+- [开发 Nexus 服务和操作处理程序](#develop-nexus-service-operation-handlers)
+- [开发使用 Nexus 服务的调用方 Workflow](#develop-caller-workflow-nexus-service)
+- [了解 Nexus 操作中的异常](#exceptions-in-nexus-operations)
+- [取消 Nexus 操作](#canceling-a-nexus-operation)
+- [在 Temporal Cloud 中跨命名空间进行 Nexus 调用](#nexus-calls-across-namespaces-temporal-cloud)
+
+<br />
+
+:::note
+
+本文档使用来自 [TypeScript Nexus 示例](https://github.com/temporalio/samples-typescript/tree/main/nexus-hello) 的源代码。
+
+:::
+
+## 运行启用 Nexus 的 Temporal 开发服务器 {#run-the-temporal-nexus-development-server}
+
+前置条件：
+
+- [安装最新 Temporal CLI](https://learn.temporal.io/getting_started/typescript/dev_environment/#set-up-a-local-temporal-service-for-development-with-temporal-cli)（推荐 `v1.3.0` 或更高）
+- [安装最新 Temporal TypeScript SDK](https://learn.temporal.io/getting_started/typescript/dev_environment/#add-temporal-typescript-sdk-dependencies)（`v1.12.3` 或更高）
+
+使用 Temporal Nexus 的第一步是启动启用了 Nexus 的 Temporal Server。
+
+```
+temporal server start-dev
+```
+
+此命令自动启动带 Web UI 的 Temporal 开发服务器，并创建 `default` 命名空间。它使用内存数据库，因此不要将其用于实际用例。
+
+Temporal Web UI 现在应该在 [http://localhost:8233](http://localhost:8233) 可访问，Temporal Server 现在应该在 `localhost:7233` 上接受客户端连接。
+
+## 创建调用方和处理方命名空间 {#create-caller-handler-namespaces}
+
+在设置 Nexus 端点之前，为调用方和处理方创建单独的命名空间。
+
+```
+temporal operator namespace create --namespace my-target-namespace
+temporal operator namespace create --namespace my-caller-namespace
+```
+
+在此示例中，`my-target-namespace` 将包含 Nexus 操作处理程序，您将使用 `my-caller-namespace` 中的 Workflow 来调用该操作处理程序。我们使用不同的命名空间来演示跨命名空间的 Nexus 调用。
+
+## 创建 Nexus 端点以将请求从调用方路由到处理方 {#create-nexus-endpoint}
+
+在建立调用方和处理方命名空间后，下一步是创建 Nexus 端点来路由请求。
+
+```
+temporal operator nexus endpoint create \
+  --name my-nexus-endpoint-name \
+  --target-namespace my-target-namespace \
+  --target-task-queue my-handler-task-queue
+```
+
+您也可以使用 Web UI 创建命名空间和 Nexus 端点。
+
+## 定义 Nexus 服务契约 {#define-nexus-service-contract}
+
+为 Nexus 服务定义清晰的契约对于顺利通信至关重要。
+
+在此示例中，有一个服务包描述了服务名称和操作名称，以及调用方 Workflow 使用 Nexus 端点所需的输入/输出类型。
+
+每个 [Temporal SDK 都包含并使用默认数据转换器](https://docs.temporal.io/dataconversion)。默认数据转换器按以下顺序对 Payload 进行编码：Null、字节数组和 JSON。在多语言环境中（即使用多种语言和 SDK 开发 Temporal 解决方案的地方），JSON 是常见选择。此示例使用纯 TypeScript 对象，序列化为 JSON。
+
+注意：默认情况下，TypeScript SDK [不支持 Protobuf JSON 编码](https://typescript.temporal.io/api/interfaces/common.PayloadConverter)。如果传递 Protobuf Payload，请改用 [ProtobufJsonPayloadConverter](https://typescript.temporal.io/api/classes/protobufs.ProtobufJsonPayloadConverter)。
+
+<!--SNIPSTART typescript-nexus-hello-service-->
+[nexus-hello/src/api.ts](https://github.com/temporalio/samples-typescript/blob/main/nexus-hello/src/api.ts)
+```ts
+import * as nexus from 'nexus-rpc';
+
+export const helloService = nexus.service('hello', {
+  /**
+   * Return the input message, unmodified. In the present sample, this Operation
+   * will be implemented using the Synchronous Nexus Operation handler syntax.
+   */
+  echo: nexus.operation<EchoInput, EchoOutput>(),
+
+  /**
+   * Return a salutation message, in the requested language. In the present sample,
+   * this Operation will be implemented by starting the `helloWorkflow` Workflow.
+   */
+  hello: nexus.operation<HelloInput, HelloOutput>(),
+});
+
+export interface EchoInput {
+  message: string;
+}
+
+export interface EchoOutput {
+  message: string;
+}
+
+export interface HelloInput {
+  name: string;
+  language: LanguageCode;
+}
+
+export interface HelloOutput {
+  message: string;
+}
+
+export type LanguageCode = 'en' | 'fr' | 'de' | 'es' | 'tr';
+```
+<!--SNIPEND-->
+
+## 开发 Nexus 服务处理程序和操作处理程序 {#develop-nexus-service-operation-handlers}
+
+Nexus 服务处理程序使用 `nexus-rpc` 的 [`serviceHandler`](https://nexus-rpc.github.io/sdk-typescript/functions/serviceHandler.html) 函数定义。Nexus 服务处理程序通常在与它们抽象的底层 Temporal 原语相同的 Worker 中定义。服务处理程序必须为服务声明的每个操作提供操作处理程序。操作处理程序可以决定给定的 Nexus 操作是同步还是异步。它们可以使用 Temporal SDK Client 调用底层 Temporal 原语（如查询、信号或更新），或运行其他可靠代码。处理程序应该是可靠的，因为[断路器](/nexus/operations#circuit-breaking) 在 5 次连续可重试错误后跳闸，阻止从调用方到该端点的所有操作。
+
+`@temporalio/nexus` 包提供了帮助创建与 Temporal 命名空间交互的 Nexus 操作的实用工具：
+
+- `WorkflowRunOperationHandler` - 创建一个启动 Workflow 的异步操作处理程序。
+- `getClient()` - 获取使用与当前 Temporal Worker 相同的 `NativeConnection` 连接的 Temporal Client。它可用于实现由 Temporal 原语（如信号和查询）支持的同步处理程序。
+
+### 开发同步 Nexus 操作处理程序
+
+简单的 RPC 处理程序可以实现为同步 Nexus 操作处理程序，在 TypeScript 中定义为简单的 async 函数。使用 `@temporalio/nexus` 的 `getClient()` 获取用于信号、查询和列出 Workflow 的 Temporal Client。实现也可以进行其他调用，但处理程序应该是可靠的，以避免触发[断路器](/nexus/operations#circuit-breaking)。
+
+<!--SNIPSTART typescript-nexus-hello-service-handler {"selectedLines": ["2","4","6-17","37"]}-->
+[nexus-hello/src/service/handler.ts](https://github.com/temporalio/samples-typescript/blob/main/nexus-hello/src/service/handler.ts)
+```ts
+// ...
+import * as nexus from 'nexus-rpc';
+// ...
+import { helloService, EchoInput, EchoOutput, HelloInput, HelloOutput } from '../api';
+// ...
+
+export const helloServiceHandler = nexus.serviceHandler(helloService, {
+  echo: async (ctx, input: EchoInput): Promise<EchoOutput> => {
+    // A simple async function can be used to defined a Synchronous Nexus Operation.
+    // This is often sufficient for Operations that simply make arbitrary short calls to
+    // other services or databases, or that perform simple computations such as this one.
+    //
+    // You may also access a Temporal Client by calling `temporalNexus.getClient()`.
+    // That Client can be used to make arbitrary calls, such as signaling, querying,
+    // or listing workflows.
+    return input;
+  },
+// ...
+});
+```
+<!--SNIPEND-->
+
+### 使用 Temporal Client 进行信号、查询和更新
+
+一种常见模式是从同步处理程序中使用 Temporal Client 来向 Workflow 发送信号、查询或更新。您也可以使用带信号启动或带更新启动来确保 Workflow 已启动并向其发送信号或更新。所有调用必须在 [Nexus 请求超时](/cloud/limits#nexus-operation-request-timeout) 内完成。处理程序通过 `ctx.abortSignal` 接收一个 AbortSignal，当超过截止日期时会触发它——将其传递给 Temporal Client 调用以确保在达到超时时它们被取消。更新应该是短命的以保持在此截止日期内。
+
+处理程序上下文还公开 `ctx.requestDeadline` 作为可选的 `Date`，表示当前请求必须完成的时间。请注意，这是当前**请求**的截止日期，而不是整个操作的截止日期。使用它来决定是否开始可能无法及时完成的工作，或为下游调用设置超时。
+
+[nexus_messaging](https://github.com/temporalio/samples-typescript/tree/main/nexus-messaging) 示例展示了如何创建使用同步操作发送更新和查询的 Nexus 服务。
+
+如下所示，使用 Nexus 库获取 Worker 初始化时使用的 Client。在此示例中，Workflow Id 源自客户端 Id，通过 "workflowIdForUser" 方法。这将给定的客户端 Id（在本例中，客户端传入的是用户 ID）转换为 Workflow Id。这样客户端只需要它关心的标识符。
+
+[nexus-messaging/src/callerpattern/service/handler.ts](https://github.com/temporalio/samples-typescript/blob/main/nexus-messaging/src/callerpattern/service/handler.ts)
+
+```ts
+import * as temporalNexus from '@temporalio/nexus';
+
+function workflowIdForUser(userId: string): string {
+  return `GreetingWorkflow_for_${userId}`;
+}
+
+export const nexusGreetingServiceHandler = nexus.serviceHandler(nexusGreetingService, {
+  getLanguages: async (ctx, input: GetLanguagesInput) => {
+    const client = temporalNexus.getClient();
+    const handle = client.workflow.getHandle(workflowIdForUser(input.userId));
+    return await handle.query(getLanguagesQuery);
+  },
+
+    ...
+```
+
+示例代码中有两个通过 Nexus 进行消息传递的示例，[调用方模式](https://github.com/temporalio/samples-typescript/tree/main/nexus-messaging/src/callerpattern) 和[按需模式](https://github.com/temporalio/samples-typescript/tree/main/nexus-messaging/src/ondemandpattern)。调用方模式展示如何向现有 Workflow 发送消息，而按需模式展示如何通过 Nexus 启动 Workflow 然后向其发送信号。
+
+### 开发异步 Nexus 操作处理程序来启动 Workflow
+
+使用 `@temporalio/nexus` 的 `WorkflowRunOperationHandler` 辅助类轻松将 Temporal Workflow 公开为 Nexus 操作。请注意，即使 Nexus 操作只能接受一个输入参数，如果您需要将多个参数传递到 workflow，可以通过使用输入对象的多个属性，并在调用 `startWorkflow` 时将它们放在提供给 `args` 选项的数组中。
+
+<!--SNIPSTART typescript-nexus-hello-service-handler {"selectedLines": ["1-7","18-37"]}-->
+[nexus-hello/src/service/handler.ts](https://github.com/temporalio/samples-typescript/blob/main/nexus-hello/src/service/handler.ts)
+```ts
+import { randomUUID } from 'crypto';
+import * as nexus from 'nexus-rpc';
+import * as temporalNexus from '@temporalio/nexus';
+import { helloService, EchoInput, EchoOutput, HelloInput, HelloOutput } from '../api';
+import { helloWorkflow } from './workflows';
+
+export const helloServiceHandler = nexus.serviceHandler(helloService, {
+// ...
+  hello: new temporalNexus.WorkflowRunOperationHandler<HelloInput, HelloOutput>(
+    // WorkflowRunOperationHandler takes a function that receives the Operation's context and input.
+    // That function can be used to validate and/or transform the input before passing it to
+    // the Workflow, as well as to customize various Workflow start options as appropriate.
+    // Call temporalNexus.startWorkflow() to actually start the Workflow from inside the
+    // WorkflowRunOperationHandler's delegate function.
+    async (ctx, input: HelloInput) => {
+      return await temporalNexus.startWorkflow(ctx, helloWorkflow, {
+        args: [input],
+
+        // Workflow IDs should typically be business-meaningful IDs and are used to dedupe workflow starts.
+        // For this example, we're using the request ID allocated by Temporal when the caller workflow schedules
+        // the operation, this ID is guaranteed to be stable across retries of this operation.
+        workflowId: ctx.requestId ?? randomUUID(),
+
+        // Task queue defaults to the task queue this Operation is handled on.
+      });
+    },
+  ),
+});
+```
+<!--SNIPEND-->
+
+Workflow ID 通常应该是业务相关的 ID，用于对 Workflow 启动进行去重。通常，ID 应该作为 Nexus 服务契约的一部分在操作输入中传递。
+
+:::tip 资源
+
+使用冲突策略 Use-Existing 将[多个 Nexus 调用方附加到处理程序 Workflow](/nexus/operations#attaching-multiple-nexus-callers)。
+
+:::
+
+### 在 Worker 中注册您的 Nexus 服务处理程序
+
+在开发了异步 Nexus 操作处理程序来启动 Workflow 后，下一步是在 Worker 中注册您的 Nexus 服务处理程序。
+
+<!--SNIPSTART typescript-nexus-hello-service-worker {"selectedLines": ["1-3","9-17"]}-->
+[nexus-hello/src/service/worker.ts](https://github.com/temporalio/samples-typescript/blob/main/nexus-hello/src/service/worker.ts)
+```ts
+import { Worker, NativeConnection } from '@temporalio/worker';
+import { helloServiceHandler } from './handler';
+
+// ...
+    const namespace = 'my-target-namespace';
+    const serviceTaskQueue = 'my-handler-task-queue';
+    const worker = await Worker.create({
+      connection,
+      namespace,
+      taskQueue: serviceTaskQueue,
+      workflowsPath: require.resolve('./workflows'),
+      nexusServices: [helloServiceHandler],
+    });
+```
+<!--SNIPEND-->
+
+## 开发使用 Nexus 服务的调用方 Workflow {#develop-caller-workflow-nexus-service}
+
+要从 Workflow 执行 Nexus 操作，请导入必要的服务定义类型，然后使用 `@temporalio/workflow` 的 `createNexusServiceClient` 为该服务创建 Nexus 客户端。您需要提供之前在[创建 Nexus 端点以将请求从调用方路由到处理方](#create-nexus-endpoint)中注册的 Nexus 端点名称。
+
+<!--SNIPSTART typescript-nexus-hello-service-caller-workflow {"selectedLines": ["1-5","21-34"]}-->
+
+[nexus-hello/src/caller/workflows.ts](https://github.com/temporalio/samples-typescript/blob/main/nexus-hello/src/caller/workflows.ts)
+
+```ts
+import * as wf from "@temporalio/workflow";
+import { helloService, LanguageCode } from "../service/api";
+
+const HELLO_SERVICE_ENDPOINT = "hello-service-endpoint-name";
+
+export async function helloCallerWorkflow(name: string, language: LanguageCode): Promise<string> {
+  const nexusClient = wf.createNexusServiceClient({
+    service: helloService,
+    endpoint: HELLO_SERVICE_ENDPOINT,
+  });
+
+  const helloResult = await nexusClient.executeOperation(
+    "hello",
+    { name, language },
+    { scheduleToCloseTimeout: "10s" }
+  );
+
+  return helloResult.message;
+}
+```
+
+<!--SNIPEND-->
+
+### 在 Worker 中注册调用方 Workflow 并启动调用方 Workflow
+
+此 Workflow 可以像往常一样使用 `client.startWorkflow()` 或 `client.executeWorkflow()` 注册到 Worker 并启动。请参阅[完整的 TypeScript 示例](https://github.com/temporalio/samples-typescript/blob/main/nexus-hello)作为参考。
+
+- [nexus-hello/src/caller/worker.ts](https://github.com/temporalio/samples-typescript/blob/main/nexus-hello/src/caller/worker.ts) 展示了如何在 Worker 中注册调用方 Workflow 并运行 Worker。
+- [nexus-hello/src/starter.ts](https://github.com/temporalio/samples-typescript/blob/main/nexus-hello/src/starter.ts) 展示了如何使用 Temporal Client 执行示例调用方 Workflow。
+
+## Nexus 操作中的异常 {#exceptions-in-nexus-operations}
+
+Temporal 提供了关于 [Nexus 操作中的错误](https://docs.temporal.io/references/failures#errors-in-nexus-operations) 的一般指导。在 TypeScript 中，有三类 Nexus 特定的异常类：
+
+- `nexus-rpc` 的 [`OperationError`](https://nexus-rpc.github.io/sdk-typescript/classes/OperationError.html)：这是您应该在 Nexus 操作中抛出的异常类型，表示该操作已根据其自己的应用逻辑失败，不应重试。
+- `nexus-rpc` 的 [`HandlerError`](https://nexus-rpc.github.io/sdk-typescript/classes/HandlerError.html)：您可以使用特定 [HandlerErrorType](https://nexus-rpc.github.io/sdk-typescript/types/HandlerErrorType.html) 在 Nexus 操作中抛出此异常类型。根据类型，错误将被标记为可重试或不可重试，遵循 [Nexus 规范](https://github.com/nexus-rpc/api/blob/main/SPEC.md#predefined-handler-errors)。不可重试的处理程序错误类型是 `BAD_REQUEST`、`UNAUTHENTICATED`、`UNAUTHORIZED`、`NOT_FOUND`、`NOT_IMPLEMENTED`；可重试的类型是 `RESOURCE_EXHAUSTED`、`INTERNAL`、`UNAVAILABLE`、`UPSTREAM_TIMEOUT`。
+- `@temporalio/nexus` 的 [`NexusOperationFailure`](https://typescript.temporal.io/api/classes/common.NexusOperationFailure)：这是当 Nexus 操作因任何原因失败时在 Workflow 内部抛出的错误。使用异常上的 `cause` 属性访问原因链。
+
+## 取消 Nexus 操作 {#canceling-a-nexus-operation}
+
+Nexus 操作，就像 `@temporalio/workflow` 包提供的其他可取消 API 一样，在取消作用域内执行。请求取消取消作用域会导致请求取消该作用域拥有的所有可取消操作。Workflow 本身定义根取消作用域。因此，请求取消 Workflow 会将取消请求传播到该 workflow 启动的所有可取消操作，包括 Nexus 操作。
+
+要为特定 Nexus 操作的取消提供更细粒度的控制，您可以显式创建一个新的取消作用域，并从该作用域内启动 Nexus 操作。一个演示此操作的示例可在我们的 [nexus cancellation 示例](https://github.com/temporalio/samples-typescript/tree/main/nexus-cancellation) 中找到。
+
+只有异步操作可以在 Nexus 中取消，因为取消是使用操作令牌发送的。支持操作的 Workflow 或其他资源可以选择忽略取消请求。
+
+调用方 Workflow 完成后，调用方的 Nexus 机制不会对仍在运行的操作进行任何进一步的取消尝试。在某些用例中留下操作运行是可以的。为了确保取消被传递，请在退出 Workflow 之前等待所有待处理操作完成。
+
+## 在 Temporal Cloud 中跨命名空间进行 Nexus 调用 {#nexus-calls-across-namespaces-temporal-cloud}
+
+本节假设您已熟悉如何将 Worker 连接到 Temporal Cloud。`tcld` CLI 用于创建命名空间和 Nexus 端点，mTLS 客户端证书将用于安全地将调用方和处理方 Worker 连接到各自的 Temporal Cloud 命名空间。
+
+### 安装最新 `tcld` CLI 并生成证书
+
+要安装最新版本的 `tcld` CLI，请运行以下命令（在 macOS 上）：
+
+```
+brew install temporalio/brew/tcld
+```
+
+如果您还没有证书，可以使用以下命令为 mTLS Worker 身份验证生成证书：
+
+```
+tcld gen ca --org $YOUR_ORG_NAME --validity-period 1y --ca-cert ca.pem --ca-key ca.key
+```
+
+这些证书将有效期为一年。
+
+### 创建调用方和处理方命名空间
+
+在部署到 Temporal Cloud 之前，确保为调用方和处理方创建了适当的命名空间。如果您已经有这些命名空间，则不需要执行此操作。
+
+```
+tcld login
+
+tcld namespace create \
+	--namespace <your-caller-namespace> \
+	--cloud-provider aws \
+	--region us-west-2 \
+	--ca-certificate-file 'path/to/your/ca.pem' \
+	--retention-days 1
+
+tcld namespace create \
+	--namespace <your-target-namespace> \
+	--cloud-provider aws \
+	--region us-west-2 \
+	--ca-certificate-file 'path/to/your/ca.pem' \
+	--retention-days 1
+```
+
+或者，您可以通过 UI 创建命名空间：[https://cloud.temporal.io/namespaces](https://cloud.temporal.io/namespaces)。
+
+### 创建 Nexus 端点以将请求从调用方路由到处理方
+
+要创建 Nexus 端点，您必须具有 Developer 账户角色或更高角色，并在 `--target-namespace` 上具有 NamespaceAdmin 权限。
+
+```
+tcld nexus endpoint create \
+  --name <my-nexus-endpoint-name> \
+  --target-task-queue my-handler-task-queue \
+  --target-namespace <my-target-namespace.account> \
+  --allow-namespace <my-caller-namespace.account> \
+  --description-file description.md
+```
+
+`--allow-namespace` 用于构建允许调用方命名空间使用 Nexus 端点的端点允许列表，如运行时访问控制中所述。
+
+或者，您可以通过 UI 创建 Nexus 端点：[https://cloud.temporal.io/nexus](https://cloud.temporal.io/nexus)。
+
+## 可观测性
+
+### Web UI
+
+同步 Nexus 操作在调用方 Workflow 中显示如下，在调用方的 Workflow 历史中仅有 `NexusOperationScheduled` 和 `NexusOperationCompleted` 事件：
+
+<CaptionedImage src="/img/cloud/nexus/go-sdk-observability-sync.png" title="Observability Sync" />
+
+异步 Nexus 操作在调用方 Workflow 中显示如下，在调用方的 Workflow 历史中有 `NexusOperationScheduled`、`NexusOperationStarted` 和 `NexusOperationCompleted`：
+
+<CaptionedImage src="/img/cloud/nexus/go-sdk-observability-async.png" title="Observability Async" />
+
+### Temporal CLI
+
+使用 `workflow describe` 命令显示调用方 Workflow 中的待处理 Nexus 操作以及处理方 Workflow 上的任何附加回调：
+
+```
+temporal workflow describe -w <ID>
+```
+
+Nexus 事件包含在调用方的 Workflow 历史中：
+
+```
+temporal workflow show -w <ID>
+```
+
+对于**异步 Nexus 操作**，以下内容在调用方历史中报告：
+
+- `NexusOperationScheduled`
+- `NexusOperationStarted`
+- `NexusOperationCompleted`
+
+对于**同步 Nexus 操作**，以下内容在调用方历史中报告：
+
+- `NexusOperationScheduled`
+- `NexusOperationCompleted`
+
+:::note
+`NexusOperationStarted` 不在同步操作的调用方历史中报告。
+
+:::
+
+### OpenTelemetry
+
+`@temporalio/interceptors-opentelemetry` 包支持 Nexus 操作，在从调用方 Workflow 到处理方的 Nexus 边界上提供自动追踪上下文传播。
+
+启用它的最简单方法是使用 `OpenTelemetryPlugin`，它会与 Activity 和 Workflow 拦截器一起自动注册 Nexus 拦截器：
+
+```ts
+import { OpenTelemetryPlugin } from '@temporalio/interceptors-opentelemetry';
+
+const plugin = new OpenTelemetryPlugin({
+  resource: myResource,
+  spanProcessor: mySpanProcessor,
+});
+
+const worker = await Worker.create({
+  // ...
+  plugins: [plugin],
+  nexusServices: [myServiceHandler],
+});
+```
+
+该插件创建以下跨度：
+
+- **调用方侧：** `StartNexusOperation:service/operation` — 在调用方 Workflow 启动 Nexus 操作时创建。
+- **处理方侧：** `RunStartNexusOperation:service/operation` 和 `RunCancelNexusOperation:service/operation` — 在处理方处理操作时创建。这些跨度是调用方跨度的子跨度，通过在 Nexus 请求头中传播的追踪上下文链接。
+
+请参阅 [interceptors-opentelemetry 示例](https://github.com/temporalio/samples-typescript/tree/main/interceptors-opentelemetry) 获取完整示例。
+
+有关追踪之外的自定义拦截器逻辑（例如日志记录、授权），请参阅 [Nexus 拦截器注册](/develop/typescript/workers/interceptors#nexus-interceptor-registration)。
+
+## 了解更多
+
+- 阅读 [Temporal Nexus 功能](/evaluate/nexus) 的高级描述并观看 [Nexus 主题演讲和演示](https://youtu.be/qqc2vsv1mrU?feature=shared&t=2082)。
+- 在 [Nexus 深度探讨演讲](https://www.youtube.com/watch?v=izR9dQ_eIe4) 和[百科全书](/nexus)中了解 Nexus 的工作原理。
+- 使用 [Temporal Cloud](/cloud/nexus) 在生产中部署 Nexus 端点。

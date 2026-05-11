@@ -1,0 +1,94 @@
+---
+id: run-worker-process
+title: 运行 Worker - Go SDK
+description: 使用 Go SDK 创建和运行 Temporal Worker。
+sidebar_label: 运行 Worker
+slug: /develop/go/workers/run-worker-process
+toc_max_heading_level: 3
+tags:
+  - Go SDK
+  - Temporal SDKs
+  - Worker
+---
+
+本页面介绍作为持久进程托管和运行的长生命周期 Worker。对于在 AWS Lambda 等无服务器计算上运行的 Worker，请参阅[无服务器 Worker](/develop/go/workers/serverless-workers)。
+
+## 创建和运行 Worker {#develop-worker}
+
+通过调用 [`worker.New()`](https://pkg.go.dev/go.temporal.io/sdk/worker#New) 创建 [`Worker`](https://pkg.go.dev/go.temporal.io/sdk/worker#Worker)，并传入：
+
+1. Temporal Client。
+2. 要轮询的 Task Queue 名称。
+3. [`worker.Options`](https://pkg.go.dev/go.temporal.io/sdk/internal#WorkerOptions) 结构体（可为空以使用默认值）。
+
+注册您的 Workflow 和 Activity 类型，然后调用 `Run()` 开始轮询。
+
+```go
+package main
+
+import (
+    "log"
+
+    "go.temporal.io/sdk/client"
+    "go.temporal.io/sdk/worker"
+)
+
+func main() {
+    c, err := client.Dial(client.Options{})
+    if err != nil {
+        log.Fatalln("Unable to create client", err)
+    }
+    defer c.Close()
+
+    w := worker.New(c, "my-task-queue", worker.Options{})
+    w.RegisterWorkflow(MyWorkflow)
+    w.RegisterActivity(MyActivity)
+
+    err = w.Run(worker.InterruptCh())
+    if err != nil {
+        log.Fatalln("Unable to start Worker", err)
+    }
+}
+```
+
+`Run()` 接受一个中断通道，以便在收到 `SIGINT` 或 `SIGTERM` 时关闭 Worker。您也可以单独调用 `Start()` 和 `Stop()` 以更好地控制生命周期。
+
+:::tip
+
+如果您安装了 [`gow`](https://github.com/mitranim/gow)，Worker 会在您更新文件时自动重新加载：
+
+```bash
+go install github.com/mitranim/gow@latest
+gow run worker/main.go
+```
+
+:::
+
+## 连接到 Temporal Cloud {#connect-to-temporal-cloud}
+
+要在 Temporal Cloud 上运行 Worker，请使用您的 Namespace 地址和身份验证凭据配置客户端连接。
+有关设置说明，请参阅[连接到 Temporal Cloud](/develop/go/client/temporal-client#connect-to-temporal-cloud)。
+
+## 注册 Workflow 和 Activity {#register-types}
+
+所有监听同一 Task Queue 的 Worker 必须注册以处理相同的 Workflow 类型和 Activity 类型。
+如果 Worker 轮询到它不知道类型的 Task，Task 会失败。Workflow 执行本身不会失败。
+
+使用 `RegisterWorkflow()` 和 `RegisterActivity()` 注册类型。
+要注册具有多个方法的 Activity 结构体，请传入结构体。Worker 可以访问所有导出的方法。
+
+```go
+w.RegisterWorkflow(WorkflowA)
+w.RegisterWorkflow(WorkflowB)
+w.RegisterActivity(&MyActivities{})
+```
+
+要自定义注册名称或其他选项，请使用 `RegisterWorkflowWithOptions()` 或 `RegisterActivityWithOptions()`。
+请参阅 [`workflow.RegisterOptions`](https://pkg.go.dev/go.temporal.io/sdk/workflow#RegisterOptions) 和 [`activity.RegisterOptions`](https://pkg.go.dev/go.temporal.io/sdk/activity#RegisterOptions)。
+
+## Worker 选项 {#worker-options}
+
+将 [`worker.Options`](https://pkg.go.dev/go.temporal.io/sdk/internal#WorkerOptions) 结构体传递给 `worker.New()` 以配置并发限制、轮询器、超时和其他 Worker 行为。
+空结构体使用适用于大多数情况的默认值。
+
+有关选项及其默认值的完整列表，请参阅 [Go SDK 参考](https://pkg.go.dev/go.temporal.io/sdk@v1.42.0/internal#WorkerOptions)。

@@ -1,0 +1,497 @@
+---
+id: observability
+title: 可观测性 - TypeScript SDK
+sidebar_label: 可观测性
+description: 通过指标、追踪、日志和可见性功能增强 Temporal Application 的可观测性。查看工作流状态、设置 OpenTelemetry，以及自定义日志以实现无缝监控和洞察。
+toc_max_heading_level: 3
+keywords:
+  - client
+  - observability
+  - metrics
+tags:
+  - Observability
+  - Workflows
+  - Search Attributes
+  - TypeScript SDK
+  - Temporal SDKs
+---
+
+TypeScript 开发者指南的可观测性部分涵盖了查看 [Temporal Application](/temporal#temporal-application) 当前状态的多种方式——即查看由 [Temporal Platform](/temporal#temporal-platform) 跟踪的 [工作流执行](/workflow-execution) 以及任何指定工作流执行的状态，无论是当前还是执行过程中的某个时间点。
+
+本节涵盖与查看应用程序状态相关的功能，包括：
+
+- [发送指标](#metrics)
+- [设置追踪](#tracing)
+- [从工作流记录日志](#logging)
+- [可见性 API](#visibility)
+
+## 发送指标 {#metrics}
+
+每个 Temporal SDK 都能够从 Client 或 Worker 进程发送一组可选的指标。
+有关可发送的指标的完整列表，请参阅 [SDK 指标参考](/references/sdk-metrics)。
+
+- 有关 Prometheus 和 Grafana 集成的概述，请参阅 [监控](/self-hosted-guide/monitoring) 指南。
+- 指标列表，请参阅 [SDK 指标参考](/references/sdk-metrics)。
+- 有关使用 TypeScript SDK 公开指标的端到端示例，请参阅 [samples-typescript](https://github.com/temporalio/samples-typescript/tree/main/interceptors-opentelemetry) 仓库。
+
+Worker 可以发送指标和追踪。有几种可以提供给 [`Runtime.install`](https://typescript.temporal.io/api/classes/worker.Runtime/#install) 的[遥测选项](https://typescript.temporal.io/api/interfaces/worker.TelemetryOptions)，常用选项有：
+
+- `metrics: { otel: { url } }`: gRPC [OpenTelemetry 收集器](https://opentelemetry.io/docs/collector/)的 URL。
+- `metrics: { prometheus: { bindAddress } }`: Worker 主机上供 [Prometheus](https://prometheus.io/) 抓取指标的地址。
+
+要设置工作流和活动的追踪，请使用我们的 `opentelemetry-interceptors` 包。
+（详情请参阅下一节。）
+
+```typescript
+telemetryOptions: {
+    metrics: {
+      prometheus: { bindAddress: '0.0.0.0:9464' },
+    },
+    logging: { forward: { level: 'DEBUG' } },
+  },
+```
+
+## 设置追踪 {#tracing}
+
+追踪让您可以查看工作流及其活动和任何子工作流的调用图。
+
+Temporal Web 的追踪功能主要追踪 Temporal 上下文中活动执行的追踪。如果您需要针对特定用例的自定义追踪，您应该使用上下文传播来添加相应的追踪逻辑。
+
+[`interceptors-opentelemetry`](https://github.com/temporalio/samples-typescript/tree/main/interceptors-opentelemetry) 示例展示了如何使用 SDK 内置的 OpenTelemetry 追踪来追踪从启动工作流到执行工作流再到从该工作流运行活动的所有内容。
+
+内置追踪使用 protobuf 消息头（如[这个](https://github.com/temporalio/api/blob/b2b8ae6592a8730dd5be6d90569d1aea84e1712f/temporal/api/workflowservice/v1/request_response.proto#L161)在启动工作流时），将追踪信息从客户端传播到工作流，以及从工作流传播到其后续工作流（继续作为新工作流时）、子工作流和活动。
+所有这些执行都通过单个追踪标识符链接，并具有正确的 `parent -> child` 跨距关系。
+
+只要使用兼容的[上下文传播器](https://opentelemetry.io/docs/concepts/context-propagation/)，不同 Temporal SDK 之间的追踪是兼容的。
+
+**上下文传播**
+
+TypeScript SDK 使用全局 OpenTelemetry 传播器。
+
+要将默认的（[追踪上下文](https://github.com/open-telemetry/opentelemetry-js/blob/main/packages/opentelemetry-core/README.md#w3ctracecontextpropagator-propagator)和[Baggage](https://github.com/open-telemetry/opentelemetry-js/blob/main/packages/opentelemetry-core/README.md#baggage-propagator) 传播器）扩展为也包括 [Jaeger 传播器](https://www.npmjs.com/package/@opentelemetry/propagator-jaeger)，请按照以下步骤操作：
+
+- `npm i @opentelemetry/propagator-jaeger`
+
+- 在工作流代码的顶层，添加以下行：
+
+  ```js
+  import { propagation } from '@opentelemetry/api';
+  import {
+    CompositePropagator,
+    W3CBaggagePropagator,
+    W3CTraceContextPropagator,
+  } from '@opentelemetry/core';
+  import { JaegerPropagator } from '@opentelemetry/propagator-jaeger';
+
+  propagation.setGlobalPropagator(
+    new CompositePropagator({
+      propagators: [
+        new W3CTraceContextPropagator(),
+        new W3CBaggagePropagator(),
+        new JaegerPropagator(),
+      ],
+    }),
+  );
+  ```
+
+同样，您可以通过遵循 `README.md` 文件的[初始化 SDK](https://github.com/open-telemetry/opentelemetry-js/tree/main/experimental/packages/opentelemetry-sdk-node#initialize-the-sdk) 部分中的说明来自定义 OpenTelemetry `NodeSDK` 传播器。
+
+## 从工作流记录日志 {#logging}
+
+日志记录使您能够在代码执行期间记录关键信息。
+日志创建审计跟踪并捕获有关工作流操作的信息。
+适当的日志级别取决于您的具体需求。
+在开发或故障排除期间，您可能使用 debug 甚至 trace。
+在生产环境中，您可能使用 info 或 warn 以避免过多的日志量。
+
+日志支持以下日志级别：
+
+| 级别   | 用途                                                                                                       |
+| ------- | --------------------------------------------------------------------------------------------------------- |
+| `TRACE` | 最详细的日志级别，用于非常细粒度的信息。                               |
+| `DEBUG` | 详细信息，通常用于调试目的。                                            |
+| `INFO`  | 关于应用程序操作的一般信息。                                                    |
+| `WARN`  | 表示可能有害的情况或不会阻止应用程序工作的小问题。 |
+| `ERROR` | 表示可能仍允许应用程序继续运行的错误条件。                    |
+
+Temporal SDK 核心通常使用 `WARN` 作为其默认日志级别。
+
+### 从活动记录日志
+
+活动在标准 Node.js 环境中运行，因此可以直接使用任何 Node.js 日志记录器。
+
+但是，Temporal SDK 提供了一个便捷的活动上下文日志记录器，它将日志消息传送到[运行时的日志记录器](/develop/typescript/platform/observability#customizing-the-default-logger)。使用活动上下文日志记录器发出的每个日志条目都会自动包含当前活动上下文的属性作为元数据，并且活动生命周期的一些关键事件会自动记录（大多数消息为 DEBUG 级别；失败为 WARN 级别）。
+
+<details>
+<summary>
+使用活动上下文日志记录器
+</summary>
+
+```ts
+import { log } from '@temporalio/activity';
+
+export async function greet(name: string): Promise<string> {
+  log.info('Log from activity', { name });
+  return `Hello, ${name}!`;
+}
+```
+
+</details>
+
+{/*
+
+#### 使用 `ActivityOutboundCallsInterceptor` 自定义活动日志
+
+FIXME(JWH): 简要介绍 `ActivityOutboundCallsInterceptor.getLogAttributes()`。
+*/}
+
+### 从工作流记录日志
+
+工作流不能使用常规 Node.js 日志记录器，因为：
+
+1. 工作流在沙盒环境中运行，不能进行任何 I/O。
+1. 工作流代码可能会在任何时候被重放，这会导致重复的日志消息。
+
+但是，Temporal SDK 提供了一个工作流上下文日志记录器，它将日志消息传送到[运行时的日志记录器](/develop/typescript/platform/observability#customizing-the-default-logger)。使用工作流上下文日志记录器发出的每个日志条目都会自动包含当前工作流上下文的属性作为元数据，并且工作流生命周期的一些关键事件会自动记录（大多数消息为 DEBUG 级别；失败为 WARN 级别）。
+
+<details>
+<summary>
+使用工作流上下文日志记录器
+</summary>
+
+```ts
+import { log } from '@temporalio/workflow';
+
+export async function myWorkflow(name: string): Promise<string> {
+  log.info('Log from workflow', { name });
+  return `Hello, ${name}!`;
+}
+```
+
+</details>
+
+工作流上下文日志记录器会尝试避免在工作流重放时重新发出日志消息。
+
+{/*
+
+#### 使用 `WorkflowOutboundCallsInterceptor` 自定义工作流日志
+
+FIXME(JWH): 简要介绍 `WorkflowOutboundCallsInterceptor.getLogAttributes()`。
+*/}
+
+#### 工作流日志的限制
+
+在内部，工作流日志记录使用 Sink，因此受 Sink 相同限制的约束。
+特别是，记录的对象必须能够使用 V8 序列化进行序列化。
+
+{/* FIXME(JWH): 添加更多详细信息并链接到实际的 Sink 文档 */}
+
+### 什么是运行时的日志记录器
+
+Temporal Worker 可以通过多种方式发出日志，包括：
+
+- 使用 [工作流上下文日志记录器](#logging) 发出的消息；
+- 使用 [活动上下文日志记录器](#logging-from-activities) 发出的消息；
+- TypeScript SDK Worker 本身发出的消息；
+- 底层 Temporal Core SDK（原生代码）发出的消息。
+
+所有这些消息都在内部路由到一个日志对象，称为运行时的日志记录器。
+默认情况下，运行时的日志记录器只是将消息写入控制台（即进程的 `STDOUT`）。
+
+#### 如何自定义运行时的日志记录器
+
+自定义运行时日志记录器可以在实例化 SDK `Runtime` 时注册。这只在每个进程中执行一次。
+
+要注册自定义运行时日志记录器，您必须使用 [`Runtime.install()`](https://typescript.temporal.io/api/classes/worker.Runtime/#install) 函数显式实例化 Runtime。例如：
+
+```typescript
+import {
+  DefaultLogger,
+  makeTelemetryFilterString,
+  Runtime,
+} from '@temporalio/worker';
+
+// 这是您的自定义日志记录器。
+const logger = new DefaultLogger('WARN', ({ level, message }) => {
+  console.log(`Custom logger: ${level} — ${message}`);
+});
+
+Runtime.install({
+  logger,
+  // 以下块是可选的，但通常是需要的。
+  // 它允许捕获由底层 Temporal Core SDK（原生代码）发出的日志消息。
+  // 遥测过滤器字符串决定由 Temporal Core SDK 本身（"core"）和其他原生库（"other"）发出的消息的详细程度。
+  telemetryOptions: {
+    logging: {
+      filter: makeTelemetryFilterString({ core: 'INFO', other: 'INFO' }),
+      forward: {},
+    },
+  },
+});
+```
+
+一个常见的用例是将日志消息写入文件以供收集服务（如 [Datadog Agent](https://docs.datadoghq.com/logs/log_collection/nodejs/?tab=winston30)）拾取。
+例如：
+
+```typescript
+import {
+  DefaultLogger,
+  makeTelemetryFilterString,
+  Runtime,
+} from '@temporalio/worker';
+import winston from 'winston';
+
+const logger = winston.createLogger({
+  level: 'info',
+  format: winston.format.json(),
+  transports: [new transports.File({ filename: '/path/to/worker.log' })],
+});
+
+Runtime.install({
+  logger,
+  // 以下块是可选的，但通常是需要的。
+  // 它允许捕获由底层 Temporal Core SDK（原生代码）发出的日志消息。
+  // 遥测过滤器字符串决定由 Temporal Core SDK 本身（"core"）和其他原生库（"other"）发出的消息的详细程度。
+  telemetryOptions: {
+    logging: {
+      filter: makeTelemetryFilterString({ core: 'INFO', other: 'INFO' }),
+      forward: {},
+    },
+  },
+});
+```
+
+{/* FIXME(JWH): 此点以下的所有内容必须重新审视并移至单独的章节（Sink）。 */}
+
+### 基于工作流 Sink 实现自定义日志类功能
+
+Sink 支持从工作流隔离区到 Node.js 环境的日志、指标和追踪的单向导出。
+
+{/*
+Temporal 中的工作流在恢复时可能会从头开始重放其历史记录。为了让 Temporal 重新创建工作流代码所处的确切状态，要求代码完全确定性。为防止破坏确定性，在 TypeScript SDK 中，工作流代码在隔离的执行环境中运行，不能使用任何 Node.js API 或直接与外部世界通信。 */}
+
+Sink 作为带有方法的对象编写。
+与活动类似，它们在 Worker 上声明，然后在工作流代码中代理，并且有助于在两者之间共享类型。
+
+#### 比较 Sink 和活动
+
+Sink 与活动类似，因为它们都在 Worker 上注册并代理到工作流中。
+但是，它们在重要方面与活动不同：
+
+- sink 函数不向工作流返回任何值，也不能被 await。
+- sink 调用不会记录在工作流执行的事件历史中（没有超时或重试）。
+- sink 函数始终在与调用它的 Workflow Execution 相同的 Worker 上运行。
+
+#### 声明 sink 接口
+
+显式声明 sink 的接口是可选的，但有助于确保后续步骤的类型安全：
+
+<!--SNIPSTART typescript-logger-sink-interface-->
+[sinks/src/workflows.ts](https://github.com/temporalio/samples-typescript/blob/main/sinks/src/workflows.ts)
+```ts
+import { log, proxySinks, Sinks } from '@temporalio/workflow';
+
+export interface AlertSinks extends Sinks {
+  alerter: {
+    alert(message: string): void;
+  };
+}
+
+export type MySinks = AlertSinks;
+```
+<!--SNIPEND-->
+
+#### 实现 sink
+
+实现 sink 是一个两步过程。
+
+将 Sink 函数实现并注入到 Worker 中
+
+<!--SNIPSTART typescript-logger-sink-worker-->
+[sinks/src/worker.ts](https://github.com/temporalio/samples-typescript/blob/main/sinks/src/worker.ts)
+```ts
+import { InjectedSinks, Worker } from '@temporalio/worker';
+import { MySinks } from './workflows';
+
+async function main() {
+  const sinks: InjectedSinks<MySinks> = {
+    alerter: {
+      alert: {
+        fn(workflowInfo, message) {
+          console.log('sending SMS alert!', {
+            workflowId: workflowInfo.workflowId,
+            workflowRunId: workflowInfo.runId,
+            message,
+          });
+        },
+        callDuringReplay: false, // 默认值
+      },
+    },
+  };
+  const worker = await Worker.create({
+    workflowsPath: require.resolve('./workflows'),
+    taskQueue: 'sinks',
+    sinks,
+  });
+  await worker.run();
+  console.log('Worker gracefully shutdown');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+```
+<!--SNIPEND-->
+
+- Sink 函数实现作为对象传入 [WorkerOptions](https://typescript.temporal.io/api/interfaces/worker.WorkerOptions/#sinks)。
+- 您可以通过设置 `callDuringReplay` 选项来指定是否希望在工作流重放期间调用注入的函数。
+
+#### 从工作流代理和调用 sink 函数
+
+<!--SNIPSTART typescript-logger-sink-workflow-->
+[sinks/src/workflows.ts](https://github.com/temporalio/samples-typescript/blob/main/sinks/src/workflows.ts)
+```ts
+const { alerter } = proxySinks<MySinks>();
+
+export async function sinkWorkflow(): Promise<string> {
+  log.info('Workflow Execution started');
+  alerter.alert('alerter: Workflow Execution started');
+  return 'Hello, Temporal!';
+}
+```
+<!--SNIPEND-->
+
+[InjectedSinkFunction](https://typescript.temporal.io/api/interfaces/worker.InjectedSinkFunction) 接口的一些重要特性：
+
+- **注入的 WorkflowInfo 参数：** Sink 函数实现的第一个参数是一个 [`workflowInfo` 对象](https://typescript.temporal.io/api/interfaces/workflow.WorkflowInfo/)，其中包含有用的元数据。
+- **有限的参数类型：** 其余 Sink 函数参数使用[结构化克隆算法](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Structured_clone_algorithm)在沙盒和 Node.js 环境之间复制。
+- **无返回值：** 为防止破坏确定性，Sink 函数不能向工作流返回值。
+
+**高级：性能考虑和非阻塞 Sink**
+
+注入的 sink 函数会影响整体工作流任务处理持续时间。
+
+- 如果您有一个长时间运行的 sink 函数，比如一个试图与外部服务通信的函数，您可能开始看到工作流任务超时。
+- 当使用 `callDuringReplay: true` 并重放长时间历史记录时，效果会倍增，因为工作流任务计时器在第一页历史记录传送到 Worker 时开始。
+
+### 如何提供自定义日志记录器 {#custom-logger}
+
+使用自定义日志记录器进行日志记录。
+
+#### 在 Worker 和 Client 中记录日志
+
+Worker 带有默认日志记录器，默认情况下使用 `console.error` 将任何级别为 `INFO` 及以上的消息记录到 `STDERR`。
+以下[日志级别](https://typescript.temporal.io/api/namespaces/worker#loglevel)按严重性递增顺序列出。
+
+#### 自定义默认日志记录器
+
+Temporal 使用实现基本接口的 [`DefaultLogger`](https://typescript.temporal.io/api/classes/worker.DefaultLogger/)：
+
+```ts
+import { DefaultLogger, Runtime } from '@temporalio/worker';
+
+const logger = new DefaultLogger('WARN', ({ level, message }) => {
+  console.log(`Custom logger: ${level} — ${message}`);
+});
+Runtime.install({ logger });
+```
+
+前面的代码示例将默认日志记录器设置为仅记录级别为 `WARN` 及更高的消息。
+
+#### 积累日志以进行测试和报告
+
+```ts
+import { DefaultLogger, LogEntry, LogLevel } from '@temporalio/worker';
+
+const logs: LogEntry[] = [];
+const logger = new DefaultLogger(LogLevel.TRACE, (entry) => logs.push(entry));
+
+logger.debug('hey', { a: 1 });
+logger.info('ho');
+logger.warn('lets', { a: 1 });
+logger.error('go');
+```
+
+一个常见的日志用例是记录到文件以供收集器（如 [Datadog Agent](https://docs.datadoghq.com/logs/log_collection/nodejs/?tab=winston30)）拾取。
+
+```ts
+import { Runtime } from '@temporalio/worker';
+import winston from 'winston';
+
+const logger = winston.createLogger({
+  level: 'info',
+  format: winston.format.json(),
+  transports: [new transports.File({ filename: '/path/to/worker.log' })],
+});
+Runtime.install({ logger });
+```
+
+## 可见性 API {#visibility}
+
+在 Temporal Platform 中，可见性一词指的是使操作员能够查看当前存在于 Temporal Service 中的工作流执行的子系统和 API。
+
+### 如何使用搜索属性 {#search-attributes}
+
+检索工作流执行的典型方法是按其工作流 ID。
+
+但是，有时您可能希望基于另一个属性检索一个或多个工作流执行。例如，假设您想获取在某个时间范围内失败的所有特定类型的工作流执行，以便您可以使用相同的参数启动新的工作流执行。
+
+您可以使用[搜索属性](/search-attribute)来做到这一点。
+
+- [默认搜索属性](/search-attribute#default-search-attribute)如 `WorkflowType`、`StartTime` 和 `ExecutionStatus` 会自动添加到工作流执行中。
+- [自定义搜索属性](/search-attribute#custom-search-attribute)可以包含您自己的特定领域数据（如 `customerId` 或 `numItems`）。
+
+使用自定义搜索属性的步骤如下：
+
+- 使用 `temporal operator search-attribute create` 或云 UI 在 Temporal Service 中创建新的搜索属性。
+- 设置工作流执行的搜索属性值：
+  - 在 Client 端，通过在启动执行时将其作为选项包含来设置。
+  - 在工作流中通过调用 `UpsertSearchAttributes` 来设置。
+- 读取搜索属性的值：
+  - 在 Client 端通过调用 `DescribeWorkflow` 来读取。
+  - 在工作流中通过查看 `WorkflowInfo` 来读取。
+- 使用[列表过滤器](/list-filter)按搜索属性查询工作流执行：
+  - [使用 Temporal CLI](/cli/workflow#list)。
+  - 通过调用 `ListWorkflowExecutions` 在代码中查询。
+
+以下是查询工作流执行的方法：
+
+使用 [`WorkflowService.listWorkflowExecutions`](https://typescript.temporal.io/api/classes/proto.temporal.api.workflowservice.v1.WorkflowService-1#listworkflowexecutions)：
+
+```typescript
+import { Connection } from '@temporalio/client';
+
+const connection = await Connection.connect();
+const response = await connection.workflowService.listWorkflowExecutions({
+  query: `ExecutionStatus = "Running"`,
+});
+```
+
+其中 `query` 是一个[列表过滤器](/list-filter)。
+
+### 如何设置自定义搜索属性 {#custom-search-attributes}
+
+在 Temporal Service 中创建自定义搜索属性后（使用 `temporal operator search-attribute create` 或云 UI），您可以在启动工作流时设置自定义搜索属性的值。
+
+使用 [`WorkflowOptions.searchAttributes`](https://typescript.temporal.io/api/interfaces/client.WorkflowOptions#searchattributes)。
+
+<!--SNIPSTART typescript-search-attributes-client-->
+[search-attributes/src/client.ts](https://github.com/temporalio/samples-typescript/blob/main/search-attributes/src/client.ts)
+```ts
+const handle = await client.workflow.start(example, {
+  taskQueue: 'search-attributes',
+  workflowId: 'search-attributes-example-0',
+  searchAttributes: {
+    CustomIntField: [2],
+    CustomKeywordListField: ['keywordA', 'keywordB'],
+    CustomBoolField: [true],
+    CustomDatetimeField: [new Date()],
+    CustomTextField: [
+      'String field is for text. When queried, it will be tokenized for partial match. StringTypeField cannot be used in Order By',
+    ],
+  },
+});
+
+const { searchAttributes } = await handle.describe();
+```

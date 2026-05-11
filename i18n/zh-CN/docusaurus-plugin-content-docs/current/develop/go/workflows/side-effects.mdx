@@ -1,0 +1,93 @@
+---
+id: side-effects
+title: 副作用 - Go SDK
+sidebar_label: 副作用
+toc_max_heading_level: 4
+keywords:
+  - side-effects
+tags:
+  - Side-effects
+  - Go SDK
+  - Temporal SDKs
+description: Workflow 中的副作用执行非确定性代码，将结果存储在 Workflow 事件历史中以保持确定性。使用 Go 的 SideEffect 函数进行集成。
+---
+
+副作用用于执行非确定性代码，例如生成 UUID 或随机数，而不会影响 Workflow 的确定性。
+这是通过将副作用的非确定性结果存储到 Workflow [事件历史](/workflow-execution/event#event-history)中实现的。
+
+副作用在重放期间不会重新执行。相反，它从 Workflow 执行事件历史返回记录的结果。
+
+副作用不应该失败。从副作用抛出的异常会导致当前 Workflow Task 失败并重试。
+
+也可以使用 Activity 或本地 Activity 来代替副作用，因为它的结果也持久保存在 Workflow 执行历史中。
+
+:::note
+
+您不应该在副作用函数内部修改 Workflow 状态，因为它在重放时不会重新执行。副作用函数应该用于返回值。
+
+:::
+
+使用 `go.temporal.io/sdk/workflow` 包中的 [`SideEffect`](https://pkg.go.dev/go.temporal.io/sdk/workflow#SideEffect) 函数直接在您的 Workflow 中执行[副作用](/workflow-execution/event#side-effect)。
+
+传递一个 `context.Context` 实例和要执行的函数。
+
+`SideEffect` API 返回一个 Future，即 [`converter.EncodedValue`](https://pkg.go.dev/go.temporal.io/sdk/workflow#SideEffect) 的实例。
+
+使用 Future 上的 `Get` 方法检索副作用的结果。
+
+**正确的实现**
+
+以下示例演示了正确使用 `SideEffect` 的方法：
+
+```go
+encodedRandom := workflow.SideEffect(ctx, func(ctx workflow.Context) interface{} {
+ return rand.Intn(100)
+})
+
+var random int
+encodedRandom.Get(&random)
+// ...
+}
+```
+
+**错误的实现**
+
+以下示例演示了如何不_使用 `SideEffect`：
+
+```go
+// 警告：这是一个错误的示例。
+// 此代码是非确定性的。
+var random int
+workflow.SideEffect(func(ctx workflow.Context) interface{} {
+      random = rand.Intn(100)
+      return nil
+})
+// 在重放中 random 将始终为 0，因此此代码是非确定性的。
+```
+
+在重放中提供的函数不执行，随机数将始终为 0，并且 Workflow 执行可能会走不同的路径，破坏确定性。
+
+## 可变副作用 {#mutable-side-effects}
+
+可变副作用执行提供的函数一次，然后使用给定的 Workflow ID 在历史中查找该值。
+
+- 如果没有现有值，则将函数结果记录为历史中具有给定 Workflow Id 的值。
+- 如果有现有值，则通过调用 equals 函数比较历史中的现有值是否与新函数结果不同。
+	- 如果值相等，则返回该值而不记录新的 Marker 事件
+	- 如果值不相等，则使用相同的 ID 在历史中记录新值。
+
+:::note
+
+在 Workflow 执行期间，每个新的副作用调用都会在 Workflow 历史上记录一个新的 Marker；然而，可变副作用仅在副作用 ID 的值更改或首次设置时在 Workflow 历史上记录新的 Marker。
+
+在重放期间，可变副作用不会重新执行函数。相反，它返回与 Workflow 执行期间返回的完全相同的值。
+
+:::
+
+要在 Go 中使用 [`MutableSideEffect()`](https://pkg.go.dev/go.temporal.io/sdk/workflow#MutableSideEffect)，请在 workflow 范围内提供一个唯一名称。
+
+```go
+if err := workflow.MutableSideEffect(ctx, "configureNumber", get, eq).Get(&number); err != nil {
+    panic("can't decode number:" + err.Error())
+  }
+```

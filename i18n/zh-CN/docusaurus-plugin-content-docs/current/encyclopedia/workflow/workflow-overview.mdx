@@ -1,0 +1,80 @@
+---
+id: workflow-overview
+title: Temporal Workflow
+sidebar_label: Workflow
+description: 本综合指南提供了对 Temporal Workflow 的深入了解，涵盖用各种编程语言编写的 Workflow 定义、确定性约束、处理代码变更以及在 Temporal Application 中确保可靠性和持久性，并提供 Workflow Versioning 和开发的示例和最佳实践。
+slug: /workflows
+toc_max_heading_level: 4
+keywords:
+  - workflow
+tags:
+  - Concepts
+  - Workflows
+---
+
+本指南提供了 Temporal Workflow 的全面概述，涵盖以下内容：
+
+- [Workflow 定义](/workflow-definition)
+- [Workflow 执行](/workflow-execution)
+- [Schedules](/schedule)
+- [动态处理程序](/dynamic-handler)
+- [Cron Job](/cron-job)
+
+## Workflow 简介
+
+从概念上讲，workflow 定义了一系列步骤。使用 Temporal，这些步骤通过编写代码来定义，称为 Workflow 定义，运行该代码的结果是 Workflow 执行。
+
+在日常对话中，Workflow 一词可能指 Workflow 类型、Workflow 定义或 Workflow 执行。
+
+1. **Workflow 定义**是定义 Workflow 的代码。
+2. **Workflow 类型**是映射到 Workflow 定义的名称。它是一个标识符，使区分一种类型的 Workflow（例如订单处理）和另一种类型的 Workflow（例如客户入职）成为可能。
+3. **Workflow 执行**是一个正在运行的 Workflow，它通过将 Workflow 定义与执行请求相结合来创建。您可以任意次数地执行 Workflow 定义，每次可能提供不同的输入（即，一个订单处理的 Workflow 定义可能在一个执行中处理订单 #123，在另一个执行中处理订单 #567）。它是 Temporal Platform 中运行的 Workflow 定义的真实实例。
+
+您将通过编写 Go、Java、TypeScript 或 Python 等通用编程语言的代码来开发这些 Workflow。您编写的代码与将在运行时执行的代码相同，因此您可以使用您喜欢的工具和库来开发 Temporal Workflow。
+
+Temporal Workflow 具有弹性。即使底层基础设施发生故障，它们也可以运行——并继续运行——多年。如果应用程序本身崩溃，Temporal 会自动重建其故障前的状态，以便它可以从中断的地方继续。
+
+每个 Workflow 执行发出一系列 **Commands** 并处理一系列 **Events**，这些被记录在 **Event History** 中。
+
+### Workflow 重放如何工作
+
+当 Workflow [yield](https://en.wikipedia.org/wiki/Yield_(multithreading)) 或遇到错误时，目标是使 Workflow 回到暂停之前的完全相同的状态。为了实现这一点，Temporal 保留 Event History。这是 Workflow 中已经发生的所有事情的完整有序日志。
+
+Event History 可能如下所示：
+
+- 为 5 分钟启动了一个 Timer
+- 调度了 Activity X
+- Activity X 完成，结果为 Y
+- 收到了 Signal Z
+
+这个历史记录是 Workflow 中发生的一切的真相来源。
+
+#### 恢复 Workflow
+
+当需要继续 Workflow 时，Temporal 不会从快照恢复内存。它从头开始运行 Workflow 代码，逐步重放 Event History，并使用该历史记录将代码引导回之前的状态。所以 Workflow 代码被重新运行，但使用记录的事件而不是重做工作。尽管 Temporal 如果状态被缓存并不总是需要从头开始。
+
+因为 Workflow 被重新执行以重建其状态：
+
+- 给定相同的历史记录，它必须做出相同的决策，这使得 Workflow 是确定性的。
+- 它不应该依赖历史记录中_未_记录的任何值，这些值在不同的运行之间会有所不同。
+
+例如：
+
+- 对 `Date.now()` 的直接调用可能在重放时返回不同的值。
+- 随机数可能会改变。
+- 网络调用（不是在 Activity 内部执行的）可能返回新的内容。
+
+如果这些值发生变化，Workflow 可能会采取不同的路径并无法匹配记录的历史记录。为了解决这个问题，Temporal 提供了常见操作的 replay-safe 版本：
+
+- 时间从 Workflow 上下文读取，因此与记录的历史记录匹配。
+- Timer 被记录为事件，在重放期间不会"等待"再次。
+- 随机性和类似的值可以被捕获一次并重用。
+
+这些 API 确保 Workflow 在重放期间收到与最初相同的值。Activity 处理与外部世界交互的所有内容，例如：
+
+- API 调用
+- 数据库查询
+- LLM 调用
+- 文件 I/O
+
+当 Workflow 调用 Activity 时，Activity 运行一次，其结果记录在 Event History 中。在重放期间，该结果被重用，而不是重新计算。因此，Activity 在重放期间不会再次执行。

@@ -1,0 +1,41 @@
+---
+id: local-activity
+title: 本地活动
+sidebar_label: 本地活动
+description: 了解 Temporal 中的本地活动、它们的好处、执行模型以及何时使用它们。
+slug: /local-activity
+toc_max_heading_level: 4
+keywords:
+  - explanation
+  - term
+  - timeouts
+tags:
+  - Concepts
+  - Activities
+  - Durable Execution
+---
+
+本页面讨论[本地活动](#local-activity)。
+
+## 什么是本地活动？ {#local-activity}
+
+本地活动是在与生成它的[工作流执行](/workflow-execution)相同的进程中执行的[活动执行](/activity-execution)。
+
+某些活动执行非常短命，不需要队列语义、流量控制、速率限制和路由功能。对于这种情况，Temporal 支持本地活动功能。
+
+本地活动的主要好处是它们使用更少的 Temporal Service 资源（例如，更少的历史事件），并且具有更低的延迟开销（因为不需要往返 Temporal Service），与正常的活动执行相比。但是，本地活动受到较短持续时间和缺乏速率限制的约束。
+
+对于以下类型的函数，请考虑使用本地活动：
+
+- 可以在与调用它们的工作流相同的二进制文件中实现。
+- 不需要全局速率限制。
+- 不需要路由到特定的 Worker 或 Worker 池。
+- 持续时间不超过几秒，包括重试。
+
+如果持续时间超过工作流任务超时的 80%（默认为 10 秒），Worker 会请求 Temporal Service 创建新的工作流任务以延长处理本地活动的"租约"。Worker 将继续这样做，直到本地活动完成。这称为工作流任务心跳。长期运行的本地活动的缺点是：
+
+- 每个新的工作流任务都会在历史中产生 3 个更多事件。
+- 工作流在下一个工作流任务心跳之前不会收到新事件（如信号和完成）的通知。
+- 与本地活动同时创建的新命令不会发送到 Temporal Service，直到本地活动完成或下一个工作流任务心跳。
+
+不理解其限制而使用本地活动可能会导致各种生产问题。**我们建议除非您的用例需要非常高的吞吐量和大型活动扇出（非常短命的活动），否则使用常规活动。** 在我们的论坛中有关于[本地活动 vs 活动](https://community.temporal.io/t/local-activity-vs-activity/290/3)的更多指导。

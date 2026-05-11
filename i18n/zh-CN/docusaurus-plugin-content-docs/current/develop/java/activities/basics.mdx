@@ -1,0 +1,205 @@
+---
+id: basics
+title: Activity 基础 - Java SDK
+sidebar_label: Activity 基础
+description: 本节介绍如何使用 Java SDK 实现 Activity
+toc_max_heading_level: 4
+keywords:
+  - Java SDK
+tags:
+  - Java SDK
+  - Temporal SDKs
+---
+
+## 开发 Activity
+
+Workflow 的主要功能之一是编排 Activity 的执行。
+Activity 是一个普通函数或方法执行，旨在执行单个、定义明确的操作（短期或长期），例如查询数据库、调用第三方 API 或转码媒体文件。
+Activity 可以与 Temporal Platform 外部的世界交互，也可以使用 Temporal Client 与 Temporal Service 交互。
+为了让 Workflow 能够执行 Activity，我们必须定义 [Activity 定义](/activity-definition)。
+
+[Activity 定义](/activities) 是 Temporal Java SDK [Activity](https://www.javadoc.io/static/io.temporal/temporal-sdk/0.19.0/io/temporal/activity/Activity.html) 类与实现了特殊注解接口的组合。
+
+Activity 接口使用 `@ActivityInterface` 注解，Activity 实现类实现此 Activity 接口。
+要处理没有显式注册处理程序的 Activity 类型，您可以直接实现一个动态 Activity。
+
+```java
+@ActivityInterface
+public interface GreetingActivities {
+    String composeGreeting(String greeting, String language);
+}
+```
+
+Activity 接口中定义的每个方法都定义了一个单独的 Activity 方法。
+您可以用 `@ActivityMethod` 注解来标注 Activity 接口中的每个方法，但这完全是可选的。
+以下示例使用 `@ActivityMethod` 注解来标注上一示例中定义的方法。
+
+```java
+@ActivityInterface
+public interface GreetingActivities {
+    @ActivityMethod
+    String composeGreeting(String greeting, String language);
+}
+```
+
+Activity 实现是一个 Java 类，它实现了带注解的 Activity 接口。
+
+```java
+// Implementation for the GreetingActivities interface example from in the previous section
+ static class GreetingActivitiesImpl implements GreetingActivities {
+    @Override
+    public String composeGreeting(String greeting, String name) {
+      return greeting + " " + name + "!";
+    }
+  }
+```
+
+## 定义 Activity 参数 {#activity-parameters}
+
+[Activity 定义](/activity-definition) 支持的参数总数没有明确限制。
+但是，编码到 gRPC 消息 Payload 中的数据大小有限制。
+
+单个参数的最大大小限制为 2 MB。
+gRPC 消息的总大小（包括所有参数）最大限制为 4 MB。
+
+另外，请记住，所有 Payload 数据都记录在 [Workflow 执行事件历史](/workflow-execution/event#event-history) 中，大的事件历史可能会影响 Worker 性能。
+这是因为整个事件历史可能会通过 [Workflow Task](/tasks#workflow-task) 传输到 Worker 进程。
+
+{/* TODO link to gRPC limit section when available */}
+
+某些 SDK 需要您传递上下文对象，而其他 SDK 不需要。
+当涉及您的应用程序数据时——即序列化和编码到 Payload 中的数据——我们建议您使用一个对象作为包装应用程序数据的参数传递给 Activity。
+这样您就可以更改传递给 Activity 的数据，而不会破坏函数或方法签名。
+
+Activity 接口可以有任意数量的参数。
+所有输入都必须是默认 Jackson JSON Payload Converter 可序列化的。
+
+在实现 Activity 时，请注意使用 Activity 调用参数或返回值传输的数据量，因为这些数据会记录在 Workflow 执行事件历史中。
+大的事件历史可能会对性能产生负面影响。
+
+您可以创建一个自定义对象，并将其传递给 Activity 接口，如下例所示。
+
+```java
+@ActivityInterface
+public interface YourActivities {
+    String getCustomObject(CustomObj customobj);
+    void sendCustomObject(CustomObj customobj, String abc);
+}
+```
+
+动态 Activity 接口实现中的 `execute` 方法接收 `EncodedValues` 作为 Activity 执行的输入，如下例所示。
+
+```java
+// Dynamic Activity implementation
+ public static class DynamicActivityImpl implements DynamicActivity {
+   @Override
+   public Object execute(EncodedValues args) {
+     String activityType = Activity.getExecutionContext().getInfo().getActivityType();
+     return activityType
+         + ": "
+         + args.get(0, String.class)
+         + " "
+         + args.get(1, String.class)
+         + " from: "
+         + args.get(2, String.class);
+   }
+ }
+```
+
+更多详情，请参阅 [动态 Activity 参考](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/activity/DynamicActivity.html)。
+
+## 定义 Activity 返回值 {#activity-return-values}
+
+Activity 返回的所有数据必须是可序列化的。
+
+Activity 返回值受 Temporal 中的 Payload 大小限制。默认 Payload 大小限制为 2MB，任何 gRPC 消息大小的硬限制为 4MB（参见 [Cloud 限制](https://docs.temporal.io/cloud/limits#per-message-grpc-limit)）。请记住，所有返回值都记录在 [Workflow 执行事件历史](/workflow-execution/event#event-history) 中。
+
+Activity 返回值必须能够由提供的 [`DataConverter`](https://www.javadoc.io/static/io.temporal/temporal-sdk/1.17.0/io/temporal/common/converter/DataConverter.html) 序列化和反序列化。
+
+`DynamicActivity` 的 `execute` 方法可以返回 Object 类型。
+确保您的 Workflow 或 Client 可以处理 Object 类型返回，或能够转换 Object 类型响应。
+
+- [数据转换器](/dataconversion)
+- Java DataConverter 参考：[https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/common/converter/DataConverter.html](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/common/converter/DataConverter.html)
+
+## 自定义 Activity 类型 {#activity-type}
+
+每个 Activity 都有一个类型，也可称为 Activity "名称"。
+此名称显示在每个 Activity Task 的摘要标签中的 Workflow 执行事件历史中。
+该名称让您可以识别在执行期间调用的 Activity 类型。
+
+自定义 Activity 类型名称可防止跨接口和 Workflow 的名称冲突。
+它们提供描述性的 Activity 方法名称，无需担心在项目其他地方重复使用这些名称。
+它们还支持代码管理，特别是在有许多 Activity 的大型项目中。
+例如，您可以使用前缀将相关活动分组在一起。
+自定义名称还可以区分用于收集指标的键，避免名称冲突。
+
+以下示例展示如何为您的 Activity 类型设置自定义名称。
+
+### 默认行为
+
+默认情况下，Activity 类型是方法名，首字母大写：
+
+```java
+@ActivityInterface
+public interface GreetingActivities {
+    String sendMessage(String input);
+
+    @ActivityMethod
+    String composeGreeting(String greeting, String language);
+}
+```
+
+- 方法名：`sendMessage`
+- Activity 类型：`SendMessage`
+- 方法名：`composeGreeting`
+- Activity 类型：`ComposeGreeting`
+
+### 自定义前缀
+
+使用 `@ActivityInterface` 注解中的 `namePrefix` 参数会为接口中提到的每个 Activity 类型名称添加前缀，除非该前缀被专门覆盖：
+
+```java
+@ActivityInterface(namePrefix = "Messaging_")
+public interface GreetingActivities {
+    String sendMessage(String input);
+
+    @ActivityMethod
+    String composeGreeting(String greeting, String language);
+}
+```
+
+- 方法名：`sendMessage`
+- Activity 类型：`Messaging_SendMessage`
+- 方法名：`composeGreeting`
+- Activity 类型：`Messaging_ComposeGreeting`
+
+Activity 类型是大写的，即使使用了前缀。
+
+### 自定义名称
+
+要覆盖默认名称和任何继承的前缀，请使用 `@ActivityMethod` 注解中的 `name` 参数：
+
+```java
+@ActivityInterface(namePrefix = "Messaging_")
+public interface GreetingActivities {
+    String sendMessage(String input);
+
+    @ActivityMethod
+    String composeGreeting(String greeting, String language);
+    @ActivityMethod(name = "farewell")
+    String composeFarewell(String farewell, String language);
+}
+```
+
+使用 `name` 参数不会自动大写结果：
+
+- 方法名：`sendMessage`
+- Activity 类型：`Messaging_SendMessage`
+- 方法名：`composeGreeting`
+- Activity 类型：`Messaging_ComposeGreeting`
+- 方法名：`composeFarewell`
+- Activity 类型：`farewell`
+
+请谨慎使用包含特殊字符的名称，因为这些字符可用作指标标签。
+像 Prometheus 这样的系统可能会忽略使用不支持的字符作为标签的指标。

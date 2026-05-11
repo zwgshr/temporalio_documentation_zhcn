@@ -1,0 +1,312 @@
+---
+id: schedules
+title: Schedules - TypeScript SDK
+sidebar_label: Schedules
+slug: /develop/typescript/workflows/schedules
+toc_max_heading_level: 3
+keywords:
+  - schedules
+tags:
+  - Workflows
+  - Schedules
+  - TypeScript SDK
+  - Temporal SDKs
+description: 使用 Temporal 轻松安排自动化任务。创建、回填、删除、描述、列出、暂停、触发和更新 Schedules。使用 Temporal Cron Jobs 控制你的 Workflow 执行，并确保及时、自动化地执行业务流程。现在就自动化重复性任务，减少手动干预！
+---
+
+本页面展示如何执行以下操作：
+
+- [安排 Workflow](#schedule-a-workflow)
+  - [创建 Schedule](#create-schedule)
+  - [回填 Schedule](#backfill-schedule)
+  - [删除 Schedule](#delete-schedule)
+  - [描述 Schedule](#describe-schedule)
+  - [列出 Schedule](#list-schedule)
+  - [暂停 Schedule](#pause-schedule)
+  - [触发 Schedule](#trigger-schedule)
+  - [更新 Schedule](#update-schedule)
+- [Temporal Cron Jobs](#temporal-cron-jobs)
+- [启动延迟](#start-delay)
+
+## 如何安排 Workflow {#schedule-a-workflow}
+
+安排 Workflow 是任何自动化流程的关键方面，尤其是在处理时间敏感的任务时。通过安排 Workflow，你可以自动化重复性任务，减少手动干预的需要，并确保业务流程及时执行。
+
+使用以下任何操作来帮助安排 Workflow 执行并控制你的自动化流程。
+
+### 创建 Schedule {#create-schedule}
+
+创建操作使你能够创建新的 Schedule。创建新 Schedule 时，会生成一个唯一的 Schedule ID，你可以用它来引用其他 Schedule 命令中的 Schedule。
+
+:::tip Schedule 自动删除
+
+一旦 Schedule 完成了所有 Workflow 执行的创建，Temporal Service 会删除它，因为它不会再触发。
+Temporal Service 不保证此删除何时发生。
+
+:::
+
+<!--SNIPSTART typescript-create-a-scheduled-workflow-->
+[schedules/src/start-schedule.ts](https://github.com/temporalio/samples-typescript/blob/main/schedules/src/start-schedule.ts)
+```ts
+async function run() {
+  const config = loadClientConnectConfig();
+  const connection = await Connection.connect(config.connectionOptions);
+  const client = new Client({ connection });
+
+  // https://typescript.temporal.io/api/classes/client.ScheduleClient#create
+  const schedule = await client.schedule.create({
+    action: {
+      type: 'startWorkflow',
+      workflowType: reminder,
+      args: ['♻️ Dear future self, please take out the recycling tonight. Sincerely, past you ❤️'],
+      taskQueue: 'schedules',
+    },
+    scheduleId: 'sample-schedule',
+    policies: {
+      catchupWindow: '1 day',
+      overlap: ScheduleOverlapPolicy.ALLOW_ALL,
+    },
+    spec: {
+      intervals: [{ every: '10s' }],
+      // or periodic calendar times:
+      // calendars: [
+      //   {
+      //     comment: 'every wednesday at 8:30pm',
+      //     dayOfWeek: 'WEDNESDAY',
+      //     hour: 20,
+      //     minute: 30,
+      //   },
+      // ],
+      // or a single datetime:
+      // calendars: [
+      //   {
+      //     comment: '1/1/23 at 9am',
+      //     year: 2023,
+      //     month: 1,
+      //     dayOfMonth: 1,
+      //     hour: 9,
+      //   },
+      // ],
+    },
+  });
+```
+<!--SNIPEND-->
+
+### 回填 Schedule {#backfill-schedule}
+
+回填操作在其指定时间范围之前执行操作。当你需要执行错过或延迟的操作，或者想在预定时间之前测试 Workflow 时，此命令很有用。
+
+<!--SNIPSTART typescript-backfill-a-scheduled-workflow-->
+[schedules/src/backfill-schedule.ts](https://github.com/temporalio/samples-typescript/blob/main/schedules/src/backfill-schedule.ts)
+```ts
+function subtractMinutes(minutes: number): Date {
+  const now = new Date();
+  return new Date(now.getTime() - minutes * 60 * 1000);
+}
+
+async function run() {
+  const client = new Client({
+    connection: await Connection.connect(),
+  });
+
+  const backfillOptions: Backfill = {
+    start: subtractMinutes(10),
+    end: subtractMinutes(9),
+    overlap: ScheduleOverlapPolicy.ALLOW_ALL,
+  };
+
+  const handle = client.schedule.getHandle('sample-schedule');
+  await handle.backfill(backfillOptions);
+
+  console.log(`Schedule is now backfilled.`);
+}
+```
+<!--SNIPEND-->
+
+### 删除 Schedule {#delete-schedule}
+
+删除操作使你能够删除 Schedule。删除 Schedule 不会影响该 Schedule 启动的任何 Workflow。
+
+<!--SNIPSTART typescript-delete-a-scheduled-workflow-->
+[schedules/src/delete-schedule.ts](https://github.com/temporalio/samples-typescript/blob/main/schedules/src/delete-schedule.ts)
+```ts
+async function run() {
+  const client = new Client({
+    connection: await Connection.connect(),
+  });
+
+  const handle = client.schedule.getHandle('sample-schedule');
+  await handle.delete();
+
+  console.log(`Schedule is now deleted.`);
+}
+```
+<!--SNIPEND-->
+
+### 描述 Schedule {#describe-schedule}
+
+描述操作显示当前 Schedule 配置，包括有关过去、当前和未来 Workflow Runs 的信息。当你想获取 Schedule 及其相关 Workflow Runs 的详细视图时，此命令很有帮助。
+
+<!--SNIPSTART typescript-describe-a-scheduled-workflow-->
+[schedules/src/describe-schedule.ts](https://github.com/temporalio/samples-typescript/blob/main/schedules/src/describe-schedule.ts)
+```ts
+async function run() {
+  const client = new Client({
+    connection: await Connection.connect(),
+  });
+
+  const handle = client.schedule.getHandle('sample-schedule');
+
+  const result = await handle.describe();
+
+  console.log(`Schedule description: ${JSON.stringify(result)}`);
+}
+```
+<!--SNIPEND-->
+
+### 列出 Schedule {#list-schedule}
+
+列出操作列出所有可用的 Schedule。当你想查看所有 Schedule 及其各自 Schedule ID 的列表时，此命令很有用。
+
+<!--SNIPSTART typescript-list-a-scheduled-workflow-->
+[schedules/src/list-schedule.ts](https://github.com/temporalio/samples-typescript/blob/main/schedules/src/list-schedule.ts)
+```ts
+async function run() {
+  const client = new Client({
+    connection: await Connection.connect(),
+  });
+
+  const schedules = [];
+
+  const scheduleList = client.schedule.list();
+
+  for await (const schedule of scheduleList) {
+    schedules.push(schedule);
+  }
+
+  console.log(`Schedules are now listed: ${JSON.stringify(schedules)}`);
+}
+```
+<!--SNIPEND-->
+
+### 暂停 Schedule {#pause-schedule}
+
+暂停操作使你能够暂停和取消暂停 Schedule。当你暂停 Schedule 时，与该 Schedule 关联的所有未来 Workflow Runs 会暂时停止。当你想要由于维护或任何其他原因暂时停止 Workflow 时，此命令很有用。
+
+<!--SNIPSTART typescript-pause-a-scheduled-workflow-->
+[schedules/src/pause-schedule.ts](https://github.com/temporalio/samples-typescript/blob/main/schedules/src/pause-schedule.ts)
+```ts
+async function run() {
+  const client = new Client({
+    connection: await Connection.connect(),
+  });
+
+  const handle = client.schedule.getHandle('sample-schedule');
+  await handle.pause();
+
+  console.log(`Schedule is now paused.`);
+}
+```
+<!--SNIPEND-->
+
+### 触发 Schedule {#trigger-schedule}
+
+触发操作使用给定 Schedule 触发立即操作。默认情况下，此操作受 Schedule 的 Overlap Policy 约束。当你想要在计划时间之外执行 Workflow 时，此命令很有帮助。
+
+<!--SNIPSTART typescript-trigger-a-scheduled-workflow-->
+[schedules/src/trigger-schedule.ts](https://github.com/temporalio/samples-typescript/blob/main/schedules/src/trigger-schedule.ts)
+```ts
+async function run() {
+  const client = new Client({
+    connection: await Connection.connect(),
+  });
+
+  const handle = client.schedule.getHandle('sample-schedule');
+
+  await handle.trigger();
+
+  console.log(`Schedule is now triggered.`);
+}
+```
+<!--SNIPEND-->
+
+### 更新 Schedule {#update-schedule}
+
+更新操作使你能够更新现有 Schedule。当你需要修改 Schedule 的配置（如更改开始时间、结束时间或间隔）时，此命令很有用。
+
+<!--SNIPSTART typescript-update-a-scheduled-workflow-->
+[schedules/src/update-schedule.ts](https://github.com/temporalio/samples-typescript/blob/main/schedules/src/update-schedule.ts)
+```ts
+const updateSchedule = (
+  input: ScheduleDescription,
+): ScheduleUpdateOptions<ScheduleOptionsStartWorkflowAction<Workflow>> => {
+  const scheduleAction = input.action;
+
+  scheduleAction.args = ['my updated schedule arg'];
+
+  return { ...input, ...scheduleAction };
+};
+
+async function run() {
+  const client = new Client({
+    connection: await Connection.connect(),
+  });
+
+  const handle = client.schedule.getHandle('sample-schedule');
+
+  await handle.update(updateSchedule);
+
+  console.log(`Schedule is now updated.`);
+}
+```
+<!--SNIPEND-->
+
+## Temporal Cron Jobs {#temporal-cron-jobs}
+
+:::caution 不推荐使用 Cron 支持
+
+我们建议使用 [Schedules](https://docs.temporal.io/schedule) 而不是 Cron Jobs。
+Schedules 的构建目的是提供更好的开发者体验，包括更多配置选项以及更新或暂停运行中的 Schedules 的能力。
+
+:::
+
+[Temporal Cron Job](/cron-job) 是当在生成 Workflow 执行的调用中提供 Cron Schedule 时发生的一系列 Workflow 执行。
+
+Cron Schedule 在生成 Workflow 执行的调用时作为选项提供。
+
+你可以使用 `cronSchedule` 选项将每个 Workflow 设置为按计划重复：
+
+```typescript
+const handle = await client.workflow.start(scheduledWorkflow, {
+  // ...
+  cronSchedule: '* * * * *', // start every minute
+});
+```
+
+Temporal Workflow Schedule Cron 字符串遵循此格式：
+
+```
+┌───────────── minute (0 - 59)
+│ ┌───────────── hour (0 - 23)
+│ │ ┌───────────── day of the month (1 - 31)
+│ │ │ ┌───────────── month (1 - 12)
+│ │ │ │ ┌───────────── day of the week (0 - 6) (Sunday to Saturday)
+│ │ │ │ │
+* * * * *
+```
+
+## 启动延迟 {#start-delay}
+
+**如何使用启动延迟**
+
+使用 `startDelay` 将 Workflow 执行安排在特定的未来时间点，而不是按重复计划。
+
+你可以在 Workflow Client 的 [`client.workflow.start()`](https://typescript.temporal.io/api/classes/client.WorkflowClient#start) 或 [`client.workflow.execute()`](https://typescript.temporal.io/api/classes/client.WorkflowClient#execute) 方法上指定 `startDelay` 选项。
+例如：
+
+```typescript
+const handle = await client.workflow.start(someWorkflow, {
+  // ...
+  startDelay: '2 hours',
+});
+```

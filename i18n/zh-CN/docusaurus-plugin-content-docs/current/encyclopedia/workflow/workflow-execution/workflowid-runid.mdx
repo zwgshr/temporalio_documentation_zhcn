@@ -1,0 +1,146 @@
+---
+id: workflowid-runid
+title: 工作流 ID 和 Run ID
+sidebar_label: 工作流 ID 和 Run ID
+description: 工作流 ID 是一个可自定义的应用程序级标识符，用于标识命名空间内的开放工作流执行中唯一的工作流执行。
+slug: /workflow-execution/workflowid-runid
+keywords:
+  - workflow id
+  - run id
+  - identifiers
+tags:
+  - Concepts
+  - Workflows
+---
+
+本页面讨论以下内容：
+
+- [Run Id](#run-id)
+- [导致非确定性的操作](#run-id-non-determinism)
+- [工作流 Id](#workflow-id)
+- [工作流 ID 重用策略](#workflow-id-reuse-policy)
+- [工作流 ID 冲突策略](#workflow-id-conflict-policy)
+
+每个工作流执行都与一个用户定义的 [工作流 ID](#workflow-id) 相关联，这个值通常带有一些业务含义（如订单号或客户号）。
+Temporal 保证在任意时间点最多只有一个具有给定 ID 的工作流执行，这有助于防止意外的重复。
+在某些情况下，例如使用计划功能定期运行相同的工作流，一个工作流执行在一段时间内可以有多个"run"。
+在这种情况下，所有 run 将具有相同的工作流 ID。
+但是，每个 run 都有一个唯一的系统生成的 [Run ID](#run-id)。
+
+## 什么是 Run Id？ {#run-id}
+
+Run Id 是 [工作流执行](/workflow-execution) 的全局唯一、平台级标识符。
+
+当前 Run Id 是可变的，会在 [工作流重试](/encyclopedia/retry-policies) 期间更改。
+您不应该依赖存储当前 Run Id 或将其用于任何逻辑选择，因为工作流重试会更改 Run Id 并可能导致非确定性问题。
+
+Temporal 保证只有一个具有给定 [工作流 Id](#workflow-id) 的工作流执行在任何给定时间处于 Open 状态。
+但是，当工作流执行达到 Closed 状态时，可能有另一个具有相同工作流 ID 的工作流执行处于 Open 状态。
+例如，Temporal Cron Job 是一系列工作流执行，它们都具有相同的工作流 ID。
+链中的每个工作流执行被视为一个 _Run_。
+
+Run Id 唯一标识一个工作流执行，即使它与其他工作流执行共享工作流 ID。
+
+### 哪些操作会导致非确定性问题的 {#run-id-non-determinism}
+
+像 `ContinueAsNew`、`Retry`、`Cron` 和 `Reset` 这样的操作会创建一个 [工作流执行链](/workflow-execution#workflow-execution-chain)，由 [`first_execution_run_id`](https://github.com/temporalio/api/blob/master/temporal/api/history/v1/message.proto) 标识。
+
+每个操作在链 run 中创建一个新的工作流执行，并将其信息保存为 `first_execution_run_id`。
+因此，在工作流执行上执行每个操作时，Run Id 都会更新。
+
+- `first_execution_run_id` 是链 run 中第一个工作流执行的 Run Id。
+- `original_execution_run_id` 是 `WorkflowExecutionStarted` 事件发生时的 Run Id。
+
+工作流 `Reset` 更改第一个执行 Run Id，但保留原始执行 Run Id。
+例如，当链中的新工作流执行启动时，它将其 Run Id 存储在 `original_execution_run_id` 中。
+重置不会更改该字段，但当前 Run Id 会更新。
+
+:::caution
+
+由于此行为，您不应在代码中依赖当前 Run Id 来做出逻辑选择。
+
+:::
+
+**了解更多**
+
+更多信息，请参阅以下链接。
+
+- [`message.proto`](https://github.com/temporalio/api/blob/master/temporal/api/history/v1/message.proto#L75-L82)
+
+## 什么是工作流 Id？ {#workflow-id}
+
+工作流 Id 是一个可自定义的应用程序级标识符，用于标识 [工作流执行](/workflow-execution)，在 [命名空间](/namespaces) 内的开放工作流执行中唯一。
+
+- [如何设置工作流 Id](/develop/go/client/temporal-client#workflow-id)
+
+工作流 Id 旨在成为业务流程标识符，例如客户标识符或订单标识符。
+
+:::caution 不要在 workflow Id 中使用敏感数据或 PII
+
+不要将敏感数据、机密或个人身份信息 (PII) 作为工作流 Id 包含。
+工作流 Id 以纯文本存储，**不会**通过自定义 [Payload Codec](/payload-codec#payload-codec) 处理，在 Temporal Web UI、CLI 输出、事件历史和系统日志中可见。
+这同样适用于其他用户定义的标识符，如工作流类型名称、任务队列名称、活动名称以及信号/查询/更新名称。
+
+在这些标识符中使用敏感数据会使任何具有命名空间访问权限的人都能看到它，并可能违反 GDPR、HIPAA 或 SOC 2 等数据保护法规。
+
+:::
+
+Temporal 平台根据工作流 Id 重用策略保证工作流 Id 在 [命名空间](/namespaces) 内的唯一性。
+
+[工作流 Id 重用策略](#workflow-id-reuse-policy) 可用于管理是否允许来自已关闭工作流的工作流 Id 被重用。
+
+[工作流 Id 冲突策略](#workflow-id-conflict-policy) 可用于决定如何解决与运行中工作流的 Workflow Id 冲突。
+
+工作流执行可以通过其 [命名空间](/namespaces)、工作流 Id 和 [Run Id](#run-id) 在所有命名空间中被唯一标识。
+
+### 什么是工作流 Id 重用策略？ {#workflow-id-reuse-policy}
+
+工作流 Id 重用策略决定是否允许工作流执行使用特定的工作流 Id 派生（如果该工作流 Id 已与之前的、现在是关闭状态的工作流执行一起使用）。
+
+新的工作流执行不能与另一个开放工作流执行使用相同的工作流 Id 派生，无论工作流 Id 重用策略如何。
+
+有关解决工作流 Id 冲突，请参阅 [工作流 Id 冲突策略](#workflow-id-conflict-policy)。
+
+工作流 Id 重用策略可以具有以下值之一：
+
+- **Allow Duplicate：** 无论具有相同工作流 Id 的先前工作流执行的关闭状态如何，都允许存在工作流执行。
+  **这是未指定时的默认策略。**
+  当可以接受与之前的、现在是关闭的工作流执行使用相同的工作流 Id 时使用此选项。
+- **Allow Duplicate Failed Only：** 只有当前一个具有相同工作流 Id 的工作流执行不处于已完成状态时，才允许存在工作流执行。
+  当需要重新执行失败的、超时的、终止的或已取消的工作流执行并保证不会重新执行已完成的工作流执行时使用此策略。
+- **Reject Duplicate：** 如果先前的工作流执行具有相同的工作流 Id，则不能存在工作流执行，无论其关闭状态如何。
+  当在一个命名空间的给定保留期内，每个工作流 Id 只能有一个工作流执行时使用此选项。
+
+工作流 Id 重用策略的前三个值（Allow Duplicate、Allow Duplicate Failed Only 和 Reject Duplicate）适用于保留在命名空间内的已关闭工作流执行。
+例如，给定默认保留期，Temporal Service 只能根据工作流 Id 重用策略针对过去 _30 天_ 的已关闭工作流执行检查派生工作流执行的工作流 Id。
+
+如果您需要仅为特定实现启动一个工作流（仅当它尚未启动时），请确保您的保留期足够长以进行检查。
+如果这变得麻烦，请考虑使用 [工作流消息传递](/encyclopedia/workflow-message-passing) 而不是尝试原子地启动工作流。
+
+工作流 Id 重用策略的第四个值 Terminate if Running 仅适用于当前在命名空间内开放的工作流执行。
+对于 Terminate if Running，保留期不是此策略的考虑因素。
+
+如果尝试使用不允许的工作流 Id 重用策略派生工作流执行，服务器将阻止工作流执行派生。
+
+### 什么是工作流 Id 冲突策略？ {#workflow-id-conflict-policy}
+
+工作流 Id 冲突策略决定在使用与现有开放工作流执行相同的工作流 Id 派生新工作流执行时如何解决冲突。
+有关管理已关闭工作流的工作流 Id 重用，请参阅 [工作流 Id 重用策略](#workflow-id-reuse-policy)。
+
+默认情况下，这会导致 `Workflow execution already started` 错误。
+
+:::note
+
+Go SDK 中的默认 [StartWorkflowOptions](https://pkg.go.dev/go.temporal.io/sdk/internal#StartWorkflowOptions) 行为是在尝试使用与开放工作流执行相同的工作流 Id 创建新工作流执行时不返回错误。
+相反，它返回一个表示开放工作流执行当前或最后 run 的 WorkflowRun 实例。
+
+要返回 `Workflow execution already started` 错误，请将 `WorkflowExecutionErrorWhenAlreadyStarted` 设置为 `true`。
+
+:::
+
+工作流 Id 冲突策略可以具有以下值之一：
+
+- **Fail：** 阻止工作流执行派生并返回 `Workflow execution already started` 错误。
+  **这是未指定时的默认策略。**
+- **Use Existing：** 阻止工作流执行派生并返回带有开放工作流执行 Run Id 的成功响应。
+- **Terminate Existing：** 终止开放工作流执行，然后使用相同的工作流 Id 派生新的工作流执行。

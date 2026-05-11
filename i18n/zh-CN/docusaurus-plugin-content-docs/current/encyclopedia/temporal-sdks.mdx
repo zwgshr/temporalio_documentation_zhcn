@@ -1,0 +1,541 @@
+---
+id: temporal-sdks
+title: 关于 Temporal SDK
+sidebar_label: 关于 SDK
+description: Temporal SDK 是开源工具，支持可扩展和可靠的应用开发。它们提供用于工作流和活动执行的 API、自动重试和弹性机制，使构建容错应用变得更加容易。
+toc_max_heading_level: 4
+keywords:
+  - components
+  - developers guide
+  - event-loop
+  - explanation
+  - replay
+  - temporal application
+  - temporal sdk
+  - temporal-service
+  - temporal-sdk
+tags:
+  - Concepts
+  - Temporal SDKs
+  - Durable Execution
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+Temporal SDK（软件开发工具包）是一组开源工具、库和 API 的集合，支持 Temporal 应用开发。
+
+它们提供 [Temporal 客户端](#temporal-client) 来与 [Temporal Service](/temporal-service) 交互、用于开发 [Temporal 应用](#temporal-application) 的 API，以及用于运行水平可扩展的 [Worker](/workers#worker) 的 API。
+
+然而，SDK 不仅仅是一个开发工具。
+SDK API 使开发者能够以特定模式编写代码，反映真实世界的流程。
+SDK 的内部实现与 Temporal Service 协作，逐步执行该代码，保证应用程序运行时的执行推进。
+
+## Temporal 应用 {#temporal-application}
+
+Temporal 应用是您编写的代码，由[工作流定义](/workflow-definition)、[活动定义](/workflow-definition)、用于配置 [Temporal 客户端](#temporal-client) 的代码以及用于配置和启动 [Worker](/workers#worker) 的代码组成。
+开发者使用[官方 Temporal SDK](#official-sdks) 创建 Temporal 应用。
+
+考虑工作流定义代码可以被重复执行。
+Temporal 平台可以同时支持数百万到数十亿个工作流执行，每个执行代表一个被调用的工作流定义。
+
+此外，工作流执行既是可恢复的也是可恢复的，并且可以对外部事件做出反应。
+
+- 可恢复：在_等待项_上暂停执行后继续执行的能力。
+- 可恢复：在_故障_上暂停执行后继续执行的能力。
+- 反应性：响应外部事件的能力。
+
+因此，Temporal 应用可以在任意负载和故障存在的情况下运行秒或年。
+
+## 官方 SDK {#official-sdks}
+
+**有哪些官方支持的 SDK？**
+
+每个 Temporal SDK 都针对特定的编程语言。
+
+- [Go SDK 功能指南](/develop/go)
+- [Java SDK 功能指南](/develop/java)
+- [Python SDK 功能指南](/develop/python/)
+- [TypeScript SDK 功能指南](/develop/typescript/)
+- [.NET SDK 功能指南](/develop/dotnet)
+- [Ruby SDK 功能指南](/develop/ruby/)
+- [PHP SDK 功能指南](/develop/php)
+
+尽管支持多种语言并支持许多功能，Temporal SDK 旨在让开发者在各自的语言中有宾至如归的感觉。
+
+### 第三方 SDK
+
+以下是存在的第三方 SDK，但不受 Temporal 官方支持：
+
+- [Swift](https://github.com/apple/swift-temporal-sdk) 来自 [@Swift Community](https://github.com/apple)
+- [Haskell](https://github.com/MercuryTechnologies/hs-temporal-sdk) 来自 [@MercuryTechnologies](https://github.com/MercuryTechnologies) 
+- [Clojure](https://github.com/manetu/temporal-clojure-sdk) 来自 [@Manetu](https://github.com/manetu)
+- [Scala](https://github.com/vitaliihonta/zio-temporal) 来自 [@vitaliihonta](https://github.com/vitaliihonta)
+
+## 为什么要使用 Temporal SDK？ {#why-use-an-sdk}
+
+Temporal SDK 使开发者能够专注于创建可靠和可扩展的业务逻辑，无需构建自制的监督系统来确保可靠性和容错性。这是因为 Temporal SDK 提供了一个统一的库，抽象了 Temporal 处理分布式系统的方式。
+
+### 开发模式
+
+通过抽象复杂性并简化样板代码，开发者可以编写直接符合其业务逻辑的简单代码，增强代码可读性并提高开发者生产力。
+
+考虑银行贷款申请。
+开发者可以使用 Temporal SDK 设计银行贷款的业务逻辑。
+工作流定义了 overarching 业务逻辑，包括验证申请人信息、信用检查、贷款批准和申请人通知等活动作为活动。
+
+:::caution 不要复制和使用代码
+
+以下为伪代码。有关经过测试的示例，请参阅您的语言 SDK 的开发者指南。
+
+:::
+
+```
+func LoanApplicationWorkflow {
+
+    sdk.ExecuteActivity(CreditCheck)
+
+    sdk.ExecuteActivity(AutomatedApproval)
+
+    sdk.ExecuteActivity(NotifyApplicant)
+
+    // ...
+}
+```
+
+例如，Temporal SDK 内置了对处理故障、超时和重试的支持。
+如果活动失败，SDK 会根据开发者在 SDK 中配置的可配置策略自动启动重试。这种简化流程将容错机制集成到应用程序中。
+
+:::caution 不要复制和使用代码
+
+以下为伪代码。有关经过测试的示例，请参阅您的语言 SDK 的开发者指南。
+
+:::
+
+```
+func LoanApplicationWorkflow {
+
+    options = {
+        MaxAttempts: 3,
+        StartToCloseTimeout: 30min,
+        HeartbeatTimeout: 10min,
+    }
+
+    sdk.ExecuteActivity(CreditCheck, options)
+
+    sdk.ExecuteActivity(AutomatedApproval)
+
+    sdk.ExecuteActivity(NotifyApplicant)
+
+    // ...
+}
+```
+
+### 重放
+
+SDK 的另一个特性是它们能够重放工作流执行，这是一个复杂的操作，对平台的可靠性承诺有重大贡献。
+
+<CaptionedImage
+    src="/diagrams/replay-basic.svg"
+    title="SDK 重放代码执行以从最后一步继续" />
+
+我们稍后会深入探讨这个想法，但现在，这意味着 SDK 可以自动在中断点继续一个进程（如果发生故障）。
+这种能力源于 SDK 持久化程序采取的每个步骤的能力。
+
+{/* - [使用 Go SDK 开发持久执行](/develop/go/durable-execution) */}
+
+## Temporal SDK 主要组件 {#major-components}
+
+**Temporal SDK 的主要组件是什么？**
+
+Temporal SDK 为开发者提供以下内容：
+
+- 与 Temporal Service 通信的 Temporal 客户端
+- 开发应用代码的 API（工作流和活动）
+- 配置和运行 Worker 的 API
+
+<CaptionedImage
+    src="/diagrams/temporal-sdk-components.svg"
+    title="Temporal SDK 组件在您的环境和 Temporal Service 之间创建运行时" />
+
+让我们分解每一个。
+
+### Temporal 客户端
+
+Temporal 客户端充当您的应用程序与 Temporal Service 之间通信的桥梁。
+客户端执行促进工作流执行、管理和与工作流通信的关键功能。
+
+Temporal 客户端支持的最常见操作如下：
+
+- 获取工作流执行的结果。
+- 列出工作流执行。
+- 查询工作流执行。
+- 向工作流执行发送信号。
+- 启动工作流执行。
+
+以下代码是使用 Go SDK 的示例。
+它展示了如何初始化 Temporal 客户端、创建到本地 Temporal Service 的连接以及启动工作流执行：
+
+:::caution 不要复制和使用代码
+
+以下代码仅用于示例目的。
+有关经过测试的代码示例和最佳实践，请使用您首选的语言 SDK 的开发者指南。
+
+- [Go SDK Temporal 客户端功能指南](/develop/go/client/temporal-client)
+- [Java SDK Temporal 客户端功能指南](/develop/java/client/temporal-client)
+- [PHP SDK Temporal 客户端功能指南](/develop/php/client/temporal-client)
+- [Python SDK Temporal 客户端功能指南](/develop/python/client)
+- [TypeScript SDK Temporal 客户端功能指南](/develop/typescript/client)
+
+:::
+
+```go
+package main
+
+import (
+	"context"
+
+	"go.temporal.io/sdk/client"
+)
+
+func main() {
+	// Temporal 客户端设置代码
+	c, err := client.NewClient(client.Options{})
+	if err != nil {
+		log.Fatalln("无法创建客户端", err)
+	}
+	defer c.Close()
+	// 准备工作流选项和参数
+	workflowOptions := client.StartWorkflowOptions{
+		ID:        "loan-application-1",
+		TaskQueue: "loan-application-task-queue",
+	}
+	applicantDetails := ApplicantDetails{
+		// ...
+	}
+	// 启动工作流
+	workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, "loan-application-workflow", applicantDetails)
+	if err != nil {
+		// ...
+	}
+	// ...
+}
+```
+
+开发者可以然后使用客户端作为与 Temporal 交互的主要入口点。
+使用该客户端，开发者可以例如启动或向工作流发送信号、查询工作流状态等。
+我们可以在上面的示例中看到开发者如何使用 `ExecuteWorkflow` API 启动工作流。
+
+### 开发工作流的 API
+
+工作流被定义为代码：取决于语言，可以是函数或对象方法。
+
+例如，以下是 Go 中的有效 Temporal 工作流：
+
+:::caution 不要复制和使用代码
+
+以下代码仅用于示例目的。
+有关经过测试的代码示例和最佳实践，请使用您首选的语言 SDK 的开发者指南。
+
+:::
+
+```go
+func LoanApplication(ctx context.Context) (error) {
+    // ...
+	return nil
+}
+```
+
+工作流代码使用 Temporal SDK API 来编排应用程序的步骤。
+
+:::caution 不要复制和使用代码
+
+以下代码仅用于示例目的。
+有关经过测试的代码示例和最佳实践，请使用您首选的语言 SDK 的开发者指南。
+
+:::
+
+```go
+func LoanApplication(ctx workflow.Context, input *LoanApplicationWorkflowInput) (*LoanApplicationWorkflowResult, error) {
+	// ...
+	var result activities.CreditCheckResult
+	f := workflow.ExecuteActivity(ctx, a.CreditCheck, CreditCheckInput(*input))
+	err := f.Get(ctx, &result)
+	// ...
+	// 返回结果
+	return &loanApplicationResults, nil
+}
+```
+
+工作流执行活动（与其他系统交互的其他函数）、处理和发送消息（查询、信号、更新），并与其他工作流交互。
+
+此工作流代码在执行时可以暂停、恢复和迁移到其他机器上而不会丢失状态。
+
+当工作流调用执行活动的 API 时，Worker 向 Temporal Service 发送一个[命令](https://docs.temporal.io/references/commands)。Temporal Service 相应地创建活动任务，然后相同或不同的工作流可以获取并开始执行。这是一个可靠地逐步执行工作流代码的方式。我们将在 [SDK 和 Temporal Service 关系](/encyclopedia/temporal-sdks#sdk-and-cluster-relationship) 部分详细讨论。
+
+SDK API 还使开发者能够编写更真实地映射其流程的代码。这是因为如果没有专门的 SDK，开发者可能需要编写大量样板代码。这可能导致代码难以维护、难以理解，或者与底层业务流程不对应。
+
+例如银行贷款申请工作流实际上可能如下所示：
+
+:::caution 不要复制和使用代码
+
+以下代码仅用于示例目的。
+有关经过测试的代码示例和最佳实践，请使用您首选的语言 SDK 的开发者指南。
+
+:::
+
+```go
+// LoanApplicationWorkflow 是工作流定义。
+func LoanApplicationWorkflow(ctx workflow.Context, applicantName string, loanAmount int) (string, error) {
+	// 步骤 1：通知申请人申请流程已开始
+	err := workflow.ExecuteActivity(ctx, NotifyApplicantActivity, applicantName, "Application process started").Get(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+
+	// 步骤 2：进行信用检查
+	var creditCheckResult string
+	err = workflow.ExecuteActivity(ctx, LoanCreditCheckActivity, loanAmount).Get(ctx, &creditCheckResult)
+	if err != nil {
+		return "", err
+	}
+
+	// 步骤 3：进行自动批准检查
+	var approvalCheckResult string
+	err = workflow.ExecuteActivity(ctx, AutomaticApprovalCheckActivity, creditCheckResult).Get(ctx, &approvalCheckResult)
+	if err != nil {
+		return "", err
+	}
+
+	// 步骤 4：通知申请人决定
+	var notificationResult string
+	err = workflow.ExecuteActivity(ctx, NotifyApplicantActivity, applicantName, approvalCheckResult).Get(ctx, &notificationResult)
+	if err != nil {
+		return "", err
+	}
+
+	return notificationResult, nil
+}
+```
+
+API 提供的抽象级别使开发者能够专注于业务逻辑，而不必担心分布式计算的复杂性（如重试），或显式维护状态机和每个步骤的中间状态。
+
+此外，工作流的状态会自动持久化，因此如果发生故障，它会从中断的地方恢复。
+
+### 创建和管理 Worker 进程的 API
+
+Worker 负责执行工作流和活动代码（应用代码）。SDK 提供用于配置和启动 Worker 的 API，使开发者能够控制代码的执行方式。
+Worker 是水平可扩展的，通常使用 Kubernetes 等系统运行，并根据应用程序的需求进行配置。
+
+以下是如何使用 Go SDK 初始化 Worker 的示例。
+
+:::caution 不要复制和使用代码
+
+以下代码仅用于示例目的。
+有关经过测试的代码示例和最佳实践，请使用您首选的语言 SDK 的开发者指南。
+
+:::
+
+```go
+func main() {
+    // 每个进程只创建一次客户端对象
+    c, err := client.NewClient(client.Options{})
+    if err != nil {
+        log.Fatalln("无法创建 Temporal 客户端", err)
+    }
+    defer c.Close()
+
+    // 创建 Worker 实例
+    w := worker.New(c, "loan-application-task-queue", worker.Options{})
+
+    // 向 Worker 注册工作流和活动
+    w.RegisterWorkflow(LoanApplicationWorkflow)
+    w.RegisterActivity(LoanCreditCheck)
+
+    // 开始监听任务队列
+    err = w.Run(worker.InterruptCh())
+    if err != nil {
+        log.Fatalln("无法启动 Worker", err)
+    }
+}
+```
+
+Worker 在指定的任务队列上轮询，处理这些任务，并将结果报告回 Temporal Service。它们执行工作流和活动，SDK 确保它们高效可靠地执行这些任务。
+
+### 自定义活动执行行为的 API
+
+活动在 Temporal 中是单独的工作单元，通常代表代码逻辑的非确定性部分，例如查询数据库或调用外部服务。SDK 提供 API 来自定义活动执行的行为。
+
+默认情况下，如果活动尝试与另一个系统通信并遇到网络问题等瞬时故障，Temporal 会确保自动重试该活动。
+
+但是，Temporal 使开发者能够控制各种超时、重试策略、心跳监控和异步完成。
+
+以下是自定义活动执行选项的代码示例，这些选项会影响执行在遇到故障时的超时和重试行为。
+
+:::caution 不要复制和使用代码
+
+以下代码仅用于示例目的。
+有关经过测试的代码示例和最佳实践，请使用您首选的语言 SDK 的开发者指南。
+
+:::
+
+```go
+// LoanApplicationWorkflow 是工作流定义。
+func LoanApplicationWorkflow(ctx workflow.Context, applicantName string, loanAmount int) (string, error) {
+    // ...
+    var creditCheckResult string
+    // 设置重试策略
+    ao := workflow.ActivityOptions{
+		ScheduleToCloseTimeout: time.Hour,
+		HeartbeatTimeout:       time.Minute,
+		RetryPolicy:            &temporal.RetryPolicy{
+			InitialInterval:    time.Second,
+			BackoffCoefficient: 2,
+			MaximumInterval:    time.Minute,
+			MaximumAttempts:    5,
+		},
+	}
+    ctx = workflow.WithActivityOptions(ctx, ao)
+    err = workflow.ExecuteActivity(ctx, LoanCreditCheckActivity, loanAmount).Get(ctx, &creditCheckResult)
+    if err != nil {
+        return "", err
+    }
+    // ...
+    return notificationResult, nil
+}
+
+// LoanCreditCheckActivity 是一个执行信用检查的活动函数。
+func LoanCreditCheckActivity(ctx context.Context, loanAmount int) (string, error) {
+	// ... 您的逻辑在此 ...
+	return "Credit check passed", nil
+}
+```
+
+## SDK 和 Temporal Service 关系 {#sdk-and-cluster-relationship}
+
+**Temporal SDK 如何与 Temporal Service 配合工作？**
+
+Temporal Service 更像是编舞者而不是指挥者。它不是直接将任务分配给 Worker，而是将任务排列到任务队列中，而 Worker 轮询任务队列。开发者可以创建一组 Worker 并对其进行调优，以便任务一可用就被拾取。如果 Worker 宕机，任务可以等待直到下一个 Worker 可用。
+
+工作流可能请求执行活动、启动计时器或启动子工作流，每个都转换为一个命令，分派到 Temporal Service。
+除了执行这些命令外，Temporal Service 还通过将相应的事件追加到工作流执行的事件历史来记录该交互。
+
+例如，执行活动的调用。当工作流调用它时，Worker 不会立即执行该活动代码。相反，它生成一个 ScheduleActivityTask 命令，将其分派到 Cluster。作为响应，Cluster 将新的活动任务加入队列。只有当 Worker 空闲时，它才会收集任务并开始执行活动代码。
+
+Temporal Service 持久化工作流执行事件历史，因此如果发生故障，SDK Worker 能够重放执行并从中断的地方恢复。
+
+这就是工作流代码的确定性约束发挥作用的地方，需要使用活动来创建副作用并与外部世界交互。
+
+让我们看一个带有单个活动的工作流示例。
+
+```go
+func LoanApplication(ctx workflow.Context, input *LoanApplicationWorkflowInput) (*LoanApplicationWorkflowResult, error) {
+
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: time.Minute,
+	})
+
+	var result activities.NotifyApplicantActivityResult
+	f := workflow.ExecuteActivity(ctx, a.NotifyApplicantActivity, NotifyApplicantActivityInput(*input))
+
+	err := f.Get(ctx, &result)
+
+	// 返回结果
+	return &l.LoanApplicationState, nil
+}
+
+type Activities struct {}
+
+func (a *Activities) NotifyApplicantActivity(ctx context.Context, input *NotifyApplicantActivityInput) (*NotifyApplicantActivityResult, error) {
+	var result NotifyApplicantActivityResult
+
+	// 调用第三方 API 并处理结果
+
+	return &result, err
+}
+```
+
+上述活动正在对外部 API 进行单次调用。由于调用可能因瞬时问题而失败，我们在工作流之外定义它并为其提供重试选项。
+
+当您创建新的 Worker 进程时，Worker 与 Temporal Service 建立长期连接，轮询与它能够执行的代码相关的任务的任务队列。
+
+<CaptionedImage
+    src="/diagrams/how-sdk-works-1.svg"
+    title="Worker 长轮询任务" />
+
+虽然 Worker 现在在运行，但除非明确启动工作流，否则任务队列没有任何任务，因此没有代码执行。
+我们可以使用 Temporal 客户端（可在 Temporal SDK 和 Temporal CLI 中使用）启动新的工作流。
+
+<CaptionedImage
+    src="/diagrams/how-sdk-works-2.svg"
+    title="使用 Temporal 客户端启动工作流" />
+
+启动工作流执行会创建一个新事件 WorkflowExecutionStarted，并将其添加到工作流执行的事件历史中。
+
+然后 Temporal Service 通过将其添加到任务队列来调度工作流任务。
+当 Worker 有容量时，它会获取此任务并开始执行代码。
+
+任务的每个步骤（例如已调度、已启动和已完成）都被记录到事件历史中。
+
+- 已调度意味着 Temporal Service 已将任务添加到任务队列。
+- 已启动意味着 Worker 已将任务出队。
+- 已完成意味着 Worker 通过响应 Temporal Service 完成了任务执行。
+
+当调用执行活动的代码被评估时，Worker 暂停执行代码并向 Temporal Service 发送命令以调度活动任务。
+
+<CaptionedImage
+    src="/diagrams/how-sdk-works-3.svg"
+    title="Worker 暂停代码执行并向 Temporal Service 发送命令" />
+
+当 Worker 进程可以执行更多工作时，它会拾取活动任务并开始执行活动代码，其中包括对外部 API 的调用。
+
+如果活动失败，例如 API 宕机，Temporal 将自动重试活动，间隔为一秒，正如配置所定义的那样，无限次直到活动成功或被取消。
+
+如果调用成功并且代码完成，Worker 告诉 Temporal Service 活动任务已完成。
+
+<CaptionedImage
+    src="/diagrams/how-sdk-works-activity.svg"
+    title="Worker 报告活动执行已完成" />
+
+包括从活动返回的任何数据（API 调用的结果），然后持久化在工作流执行事件历史中，现在工作流代码可以访问它。
+
+Temporal Service 创建一个新的工作流任务，Worker 将拾取它。
+
+<CaptionedImage
+    src="/diagrams/how-sdk-works-1.svg"
+    title="Worker 拾取新任务" />
+
+这是 SDK Worker 使用事件历史作为指导重放工作流代码的地方。如果重放遇到与代码预期不匹配的事件，则会抛出[非确定性](/references/errors#non-deterministic-error)错误。
+
+如果有对齐，Worker 继续评估代码。
+
+假设活动执行成功，工作流现在有了活动的结果，Worker 能够完成评估和执行工作流代码，并在完成时响应 Temporal Service。
+
+现在可以使用 Temporal 客户端检索工作流的结果。
+
+<CaptionedImage
+    src="/diagrams/how-sdk-works-4.svg"
+    title="Temporal 客户端现在可以访问工作流的结果" />
+
+这就是 Temporal Worker 和 Temporal Service 如何协同工作的。
+
+活动返回的任何数据（包括 API 调用的结果）然后被持久化在工作流执行事件历史中，现在工作流代码可以访问它。
+
+Temporal Service 创建一个新的工作流任务，Worker 将拾取它。
+
+<CaptionedImage
+    src="/diagrams/how-sdk-works-1.svg"
+    title="Worker 拾取新任务" />
+
+这是 SDK Worker 使用事件历史作为指导重放工作流代码的地方。如果重放遇到与代码预期不符的事件，则会抛出[非确定性](/references/errors#non-deterministic-error)错误。
+
+如果有对齐，Worker 继续评估代码。
+
+假设活动执行成功，工作流现在有了活动的结果，Worker 能够完成评估和执行工作流代码，并在完成时响应 Temporal Service。
+
+现在可以使用 Temporal 客户端检索工作流的结果。
+
+<CaptionedImage
+    src="/diagrams/how-sdk-works-4.svg"
+    title="Temporal 客户端现在可以访问工作流的结果" />
+
+这就是 Temporal Worker 和 Temporal Service 如何协同工作的。

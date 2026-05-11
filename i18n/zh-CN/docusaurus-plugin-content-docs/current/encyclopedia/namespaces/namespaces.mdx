@@ -1,0 +1,41 @@
+---
+id: namespaces
+title: Temporal 命名空间
+sidebar_label: 命名空间
+description: 命名空间是 Temporal 平台中的隔离单元，提供资源分离、工作流 ID 唯一性和配置边界。
+slug: /namespaces
+toc_max_heading_level: 4
+keywords:
+  - namespaces
+tags:
+  - Concepts
+  - Namespaces
+---
+
+:::info 开源和 Temporal Cloud
+本页面涵盖了适用于开源 Temporal 和 Temporal Cloud 的核心命名空间概念。
+
+Temporal Cloud 命名空间包括附加功能，例如 [API 密钥](/cloud/api-keys) 和 [mTLS 身份验证](/cloud/certificates)、[内置基于角色的访问控制](/cloud/manage-access/roles-and-permissions#namespace-level-permissions)、[高可用性复制](/cloud/high-availability) 和[命名空间标签](/cloud/namespaces#tag-a-namespace)。
+
+从自托管到 Cloud，或反之，无需代码更改且不会造成停机。
+:::
+
+命名空间是 [Temporal 平台](/temporal#temporal-platform) 中的隔离单元。
+
+[任务队列](/task-queue) 和[工作流执行](/workflow-execution) 属于某个命名空间。
+当生成工作流执行时，它是在特定命名空间内进行的。
+
+## 使用场景
+
+- **工作流 ID 唯一性**：Temporal 保证命名空间内的工作流 Id 唯一。不同命名空间中的工作流执行可能具有相同的工作流 Id。
+- **资源隔离**：一个命名空间的繁重流量不会影响在同一 Temporal Service 上运行的其他命名空间。
+- **配置边界**： Retention Period 和 Archival 目的地等选项按命名空间配置。
+- **默认命名空间**：如果未指定命名空间， Temporal Service 使用"default"命名空间供所有 Temporal SDK 和 Temporal CLI 使用。您必须先创建命名空间，然后才能在客户端中使用它。
+- **多租户**：单个命名空间仍然是多租户的。多个应用程序或团队可以共享一个命名空间，但必须在工作流 ID 和任务队列命名上进行协调以避免冲突。
+
+## 命名空间操作
+
+有关如何创建和管理命名空间：
+
+- **开源 Temporal**：[管理命名空间](/self-hosted-guide/namespaces)
+- **Temporal Cloud**：[Temporal Cloud 命名空间](/cloud/namespaces)

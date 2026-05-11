@@ -1,0 +1,293 @@
+---
+id: debugging
+title: 调试 - Go SDK
+sidebar_label: 调试
+slug: /develop/go/best-practices/debugging
+description: 使用调试工具并将 TEMPORAL_DEBUG 设置为 true 来使用 Temporal Go SDK 调试 Workflow 定义，并通过 Web UI、CLI 或跟踪调试生产 Workflow。
+toc_max_heading_level: 4
+keywords:
+  - debugging
+  - go sdk
+  - logging and metrics
+  - production
+  - temporal cli
+  - testing
+  - web ui
+  - workflow
+  - workflow definition
+  - workflows
+tags:
+  - Debugging
+  - Errors
+  - Go SDK
+  - Temporal SDKs
+---
+
+您可以使用 IDE 提供的调试工具在测试或执行之前调试 Workflow 定义。
+
+Temporal Go SDK 包含死锁检测，如果代码阻塞超过一秒且未释放执行控制权，检测会失败 Workflow Task。
+正因如此，在调试过程中逐步执行 Workflow 定义时，您经常会遇到 `PanicError: Potential deadlock detected`。
+
+要缓解此问题，您可以在调试 Workflow 定义之前将 `TEMPORAL_DEBUG` 环境变量设置为 `true`。
+
+:::note
+
+确保仅在调试时将 `TEMPORAL_DEBUG` 设置为 true。
+
+:::
+
+## 如何在开发环境中调试 {#debug-in-a-development-environment}
+
+除了正常的开发工具（日志和调试器）外，您还可以使用 [Web UI](/web-ui) 或 [Temporal CLI](/cli) 查看 Workflow 中发生的情况。
+
+## 如何在生产环境中调试 {#debug-in-a-production-environment}
+
+您可以使用以下方式调试生产 Workflow：
+
+- [Web UI](/web-ui)
+- [Temporal CLI](/cli)
+- [重放](/develop/go/best-practices/testing-suite#replay)
+- [跟踪](/develop/go/platform/observability#tracing)
+- [日志记录](/develop/go/platform/observability#logging)
+
+您可以使用指标和[ Worker 性能指南](/develop/worker-performance)来调试和调整 Worker 性能。
+有关更多信息，请参阅[指标](/develop/go/platform/observability#metrics)以了解如何设置 SDK 指标。
+
+使用[云指标](/cloud/metrics/)或[自托管 Server 指标](/self-hosted-guide/production-checklist#scaling-and-metrics)调试 Server 性能。
+
+## 如何在 Go 中测试 Workflow 定义 {#testing-and-debugging}
+
+Temporal Go SDK 提供了一个测试框架来促进 Workflow 实现的测试。
+
+此框架适用于实现单元测试以及 Workflow 逻辑的功能测试。
+
+以下代码为 `SimpleWorkflow` 示例实现单元测试：
+
+```go
+package sample
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/suite"
+
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/testsuite"
+)
+
+type UnitTestSuite struct {
+	suite.Suite
+	testsuite.WorkflowTestSuite
+
+	env *testsuite.TestWorkflowEnvironment
+}
+
+func (s *UnitTestSuite) SetupTest() {
+	s.env = s.NewTestWorkflowEnvironment()
+}
+
+func (s *UnitTestSuite) AfterTest(suiteName, testName string) {
+	s.env.AssertExpectations(s.T())
+}
+
+func (s *UnitTestSuite) Test_SimpleWorkflow_Success() {
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_success")
+
+	s.True(s.env.IsWorkflowCompleted())
+	s.NoError(s.env.GetWorkflowError())
+}
+
+func (s *UnitTestSuite) Test_SimpleWorkflow_ActivityParamCorrect() {
+	s.env.OnActivity(SimpleActivity, mock.Anything, mock.Anything).Return(
+		func(ctx context.Context, value string) (string, error) {
+			s.Equal("test_success", value)
+			return value, nil
+		})
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_success")
+
+	s.True(s.env.IsWorkflowCompleted())
+	s.NoError(s.env.GetWorkflowError())
+}
+
+func (s *UnitTestSuite) Test_SimpleWorkflow_ActivityFails() {
+	s.env.OnActivity(SimpleActivity, mock.Anything, mock.Anything).Return(
+		"", errors.New("SimpleActivityFailure"))
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_failure")
+
+	s.True(s.env.IsWorkflowCompleted())
+
+	err := s.env.GetWorkflowError()
+	s.Error(err)
+	var applicationErr *temporal.ApplicationError
+	s.True(errors.As(err, &applicationErr))
+	s.Equal("SimpleActivityFailure", applicationErr.Error())
+}
+
+func TestUnitTestSuite(t *testing.T) {
+	suite.Run(t, new(UnitTestSuite))
+}
+```
+
+#### 设置
+
+要运行单元测试，我们首先定义一个测试套件结构，通过 `suite.Suite` 吸收来自 [testify](https://pkg.go.dev/github.com/stretchr/testify/suite) 的基本套件功能，通过 `testsuite.WorkflowTestSuite` 吸收来自 Temporal 测试框架的套件功能。因为此测试套件中的每个测试都会测试我们的 Workflow，所以我们添加一个属性来保存测试环境实例。这允许我们在设置方法中初始化测试环境。对于测试 Workflow，我们使用 `testsuite.TestWorkflowEnvironment`。
+
+接下来，我们实现一个 `SetupTest` 方法来在每个测试之前设置一个新的测试环境。这样可以确保每个测试都在自己的隔离沙箱中运行。我们还实现一个 `AfterTest` 函数，通过调用 `s.env.AssertExpectations(s.T())` 来断言我们设置的所有 mock 都确实被调用了。
+
+可以使用 Workflow 或 Activity 环境中的 `SetTestTimeout` 设置整个测试的 timeout。
+
+最后，我们创建一个由 `go test` 命令识别的常规测试函数，并将结构传递给 `suite.Run`。
+
+#### 一个简单的测试
+
+我们可以编写的最简单的测试案例是让测试环境执行 Workflow，然后评估结果。
+
+```go
+func (s *UnitTestSuite) Test_SimpleWorkflow_Success() {
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_success")
+
+	s.True(s.env.IsWorkflowCompleted())
+	s.NoError(s.env.GetWorkflowError())
+}
+```
+
+调用 `s.env.ExecuteWorkflow(...)` 在测试进程内执行 Workflow 逻辑和任何调用的 Activity。`s.env.ExecuteWorkflow(...)` 的第一个参数包含 Workflow 函数，任何后续参数包含 Workflow 函数声明的自定义输入参数的值。
+
+> 请注意，除非 Activity 调用被 mock 或 Activity 实现被替换（请参阅 [Activity mock 和覆盖](#activity-mocking-and-overriding)），否则测试环境将执行实际的 Activity 代码，包括对外部服务的任何调用。
+
+在上面的示例中执行 Workflow 后，我们通过调用 `s.env.IsWorkflowComplete()` 断言 Workflow 已完成运行。我们还通过断言 `s.env.GetWorkflowError()` 的返回值来断言没有返回错误。如果我们的 Workflow 返回了一个值，我们可以通过调用 `s.env.GetWorkflowResult(&value)` 获取该值，并对其进行额外的断言。
+
+#### Activity mock 和覆盖
+
+在 Workflow 上运行单元测试时，我们希望隔离测试 Workflow 逻辑。此外，我们希望在测试运行期间注入 Activity 错误。测试框架提供了两种支持这些场景的机制：Activity mock 和 Activity 覆盖。这两种机制都允许您更改 Workflow 调用的 Activity 的行为，而无需修改实际的 Workflow 代码。
+
+让我们看一个通过 "Activity mock" 机制模拟失败测试的测试。
+
+```go
+func (s *UnitTestSuite) Test_SimpleWorkflow_ActivityFails() {
+	s.env.OnActivity(SimpleActivity, mock.Anything, mock.Anything).Return(
+		"", errors.New("SimpleActivityFailure"))
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_failure")
+
+	s.True(s.env.IsWorkflowCompleted())
+
+	err := s.env.GetWorkflowError()
+	s.Error(err)
+	var applicationErr *temporal.ApplicationError
+	s.True(errors.As(err, &applicationErr))
+	s.Equal("SimpleActivityFailure", applicationErr.Error())
+}
+```
+
+此测试模拟执行由我们的 Workflow `SimpleWorkflow` 调用的 Activity `SimpleActivity` 返回错误。我们通过在测试环境上设置一个返回错误的 mock 来实现这一点。
+
+```go
+s.env.OnActivity(SimpleActivity, mock.Anything, mock.Anything).Return(
+	"", errors.New("SimpleActivityFailure"))
+```
+
+通过设置 mock，我们现在可以通过 `s.env.ExecuteWorkflow(...)` 方法执行 Workflow，并断言 Workflow 成功完成并返回预期的错误。
+
+仅仅 mock 执行以返回期望的值或错误是隔离 Workflow 逻辑的一种非常强大的机制。然而，有时我们想用替代实现替换 Activity 以支持更复杂的测试场景。假设我们想验证 Activity 使用正确的参数调用。
+
+```go
+func (s *UnitTestSuite) Test_SimpleWorkflow_ActivityParamCorrect() {
+	s.env.OnActivity(SimpleActivity, mock.Anything, mock.Anything).Return(
+		func(ctx context.Context, value string) (string, error) {
+			s.Equal("test_success", value)
+			return value, nil
+		})
+	s.env.ExecuteWorkflow(SimpleWorkflow, "test_success")
+
+	s.True(s.env.IsWorkflowCompleted())
+	s.NoError(s.env.GetWorkflowError())
+}
+```
+
+在这个例子中，我们提供一个函数实现作为 `Return` 的参数。这允许我们为 Activity `SimpleActivity` 提供一个替代实现。框架将在 Activity 被调用时执行此函数，并将函数的返回值作为 Activity 调用的结果传递。此外，框架将验证 "mock" 函数的签名与原始 Activity 函数的签名匹配。
+
+由于这可以是一个完整的函数，这里我们可以做的事情没有限制。在这个例子中，我们断言 `value` 参数与我们传递给 Workflow 的 value 参数具有相同的内容。
+
+#### 查询
+
+`TestWorkflowEnvironment` 实例有一个 [`QueryWorkflow()` 方法](https://pkg.go.dev/go.temporal.io/temporal/internal#TestWorkflowEnvironment.QueryWorkflow)，让您可以查询当前运行的 Workflow 的状态。
+例如，假设您有一个 Workflow，可以让您在下面所示的长时间运行任务时查询进度。
+
+```go
+func ProgressWorkflow(ctx workflow.Context, percent int) error {
+	logger := workflow.GetLogger(ctx)
+
+	err := workflow.SetQueryHandler(ctx, "getProgress", func(input []byte) (int, error) {
+		return percent, nil
+	})
+	if err != nil {
+		logger.Info("SetQueryHandler failed.", "Error", err)
+		return err
+	}
+
+	for percent = 0; percent<100; percent++ {
+		// 重要！使用 `workflow.Sleep()`，而不是 `time.Sleep()`，因为 Temporal 的
+		// 测试环境不会替换 `time.Sleep()`。
+		workflow.Sleep(ctx, time.Second*1)
+	}
+
+	return nil
+}
+```
+
+此 Workflow 按百分比跟踪任务的当前进度，每秒增加百分比。
+以下是编写查询此 Workflow 的测试用例的方法。
+请注意，您应该始终在 `ExecuteWorkflow()` 完成后或在 `RegisterDelayedCallback()` 回调中查询 Workflow，否则您会收到 `runtime error` panic。
+
+```go
+func (s *UnitTestSuite) Test_ProgressWorkflow() {
+	value := 0
+
+	// 10 秒加 padding 后，进度应为 10。
+	// 请注意，`RegisterDelayedCallback()` 实际上不会让您的测试等待 10 秒！
+	// Temporal 的测试框架在内部提前时间，因此此测试应该花费 < 1 秒。
+	s.env.RegisterDelayedCallback(func() {
+		res, err := s.env.QueryWorkflow("getProgress")
+		s.NoError(err)
+		err = res.Get(&value)
+		s.NoError(err)
+		s.Equal(10, value)
+	}, time.Second*10+time.Millisecond*1)
+
+	s.env.ExecuteWorkflow(ProgressWorkflow, 0)
+
+	s.True(s.env.IsWorkflowCompleted())
+
+	// 一旦 Workflow 完成，进度应始终为 100
+	res, err := s.env.QueryWorkflow("getProgress")
+	s.NoError(err)
+	err = res.Get(&value)
+	s.NoError(err)
+	s.Equal(value, 100)
+}
+```
+
+:::note
+
+`RegisterDelayedCallback` 也可用于发送[信号](/sending-messages#sending-signals)。
+使用 "Signal-With-Start" 时，将延迟设置为 `0`。
+
+:::
+
+#### 调试
+
+您可以使用 IDE 提供的调试工具在测试或执行之前调试 Workflow 定义。
+
+Temporal Go SDK 包含死锁检测，如果代码阻塞超过一秒且未释放执行控制权，检测会失败 Workflow Task。
+正因如此，在调试过程中逐步执行 Workflow 定义时，您经常会遇到 `PanicError: Potential deadlock detected`。
+
+要缓解此问题，您可以在调试 Workflow 定义之前将 `TEMPORAL_DEBUG` 环境变量设置为 `true`。
+
+:::note
+
+确保仅在调试时将 `TEMPORAL_DEBUG` 设置为 true。
+
+:::

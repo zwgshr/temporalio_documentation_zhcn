@@ -1,0 +1,110 @@
+---
+id: batch
+title: Temporal CLI batch 命令参考
+sidebar_label: batch
+description: 使用 Temporal CLI 通过可取消、信号或终止 Workflow 的批处理作业管理多个 Workflow 执行。有效地过滤和监控批处理作业。
+toc_max_heading_level: 4
+keywords:
+  - batch
+  - batch describe
+  - batch list
+  - batch terminate
+  - cli reference
+  - cli-feature
+  - command-line-interface-cli
+  - temporal cli
+tags:
+  - Temporal CLI
+---
+
+{/* NOTE: This is an auto-generated file. Any edit to this file will be overwritten.
+This file is generated from https://github.com/temporalio/cli/blob/main/internal/commandsgen/commands.yml via internal/cmd/gen-docs */}
+
+本页面提供 `temporal` CLI `batch` 命令的参考。每个子命令标题中的表格展示了适用于该子命令的标志。有关可与每个子命令一起使用的全局标志，请参阅[全局标志](#global-flags)。
+
+## describe
+
+显示正在进行的批处理作业的进度。传递有效的作业 ID 以显示其信息：
+
+```
+temporal batch describe \
+    --job-id YourJobId
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--job-id` | 是 | **string** 批处理作业 ID。 |
+
+## list
+
+返回 Service 或单个 Namespace 中的批处理作业列表。例如，列出 "YourNamespace" 的批处理作业：
+
+```
+temporal batch list \
+    --namespace YourNamespace
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--limit` | 否 | **int** 显示的批处理作业的最大数量。 |
+
+## terminate
+
+使用提供的作业 ID 终止批处理作业。你必须提供终止的原因。Service 将此解释存储为终止事件的元数据，以供将来参考：
+
+```
+temporal batch terminate \
+    --job-id YourJobId \
+    --reason YourTerminationReason
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--job-id` | 是 | **string** 要终止的作业 ID。 |
+| `--reason` | 是 | **string** 终止批处理作业的原因。 |
+
+## 全局标志
+
+以下选项可用于任何命令。
+
+| 标志 | 必填 | 描述 | 默认值 |
+|------|----------|-------------|--------|
+| `--address` | 否 | **string** Temporal Service gRPC 端点。 | `localhost:7233` |
+| `--api-key` | 否 | **string** 请求的 API 密钥。 |  |
+| `--client-authority` | 否 | **string** Temporal gRPC 客户端 :authority 伪头。 |  |
+| `--client-connect-timeout` | 否 | **duration** 客户端连接超时。0s 表示无超时。 |  |
+| `--codec-auth` | 否 | **string** Codec Server 请求的授权头。 |  |
+| `--codec-endpoint` | 否 | **string** 远程 Codec Server 端点。 |  |
+| `--codec-header` | 否 | **string[]** 发送到编解码器服务器的 HTTP 头。格式为 `KEY=VALUE` 对。可以多次传递以设置多个头。 |  |
+| `--color` | 否 | **string-enum** 输出着色。可接受的值：always、never、auto。 | `auto` |
+| `--command-timeout` | 否 | **duration** 命令执行超时。0s 表示无超时。 |  |
+| `--config-file` | 否 | **string** 读取 TOML 配置的文件路径，默认为 `$CONFIG_PATH/temporalio/temporal.toml`，其中 `$CONFIG_PATH` 在 Unix 上定义为 `$HOME/.config`，在 macOS 上定义为 `$HOME/Library/Application Support`，在 Windows 上定义为 `%AppData%。 |  |
+| `--disable-config-env` | 否 | **bool** 如果设置，则禁用从环境变量加载环境配置。 |  |
+| `--disable-config-file` | 否 | **bool** 如果设置，则禁用从配置文件加载环境配置。 |  |
+| `--env` | 否 | **string** 活动环境名称（`ENV`）。 | `default` |
+| `--env-file` | 否 | **string** 环境设置文件的路径。默认为 `$HOME/.config/temporalio/temporal.yaml`。 |  |
+| `--grpc-meta` | 否 | **string[]** 请求的 HTTP 头。格式为 `KEY=VALUE` 对。可以多次传递以设置多个头。也可以通过环境变量 `TEMPORAL_GRPC_META_[name]` 提供。 |  |
+| `--identity` | 否 | **string** 提交此请求的用户或客户端的身份。默认为 "temporal-cli:$USER@$HOST"。 |  |
+| `--log-format` | 否 | **string-enum** 日志格式。可接受的值：text、json。 | `text` |
+| `--log-level` | 否 | **string-enum** 日志级别。对于大多数命令默认为 "never"，对于 "server start-dev" 默认为 "warn"。可接受的值：debug、info、warn、error、never。 | `never` |
+| `--namespace`，`-n` | 否 | **string** Temporal Service Namespace。 | `default` |
+| `--no-json-shorthand-payloads` | 否 | **bool** 原始 payload 输出，即使使用了 JSON 选项。 |  |
+| `--output`，`-o` | 否 | **string-enum** 非日志数据输出格式。可接受的值：text、json、jsonl、none。 | `text` |
+| `--profile` | 否 | **string** 用于配置文件的配置文件。 |  |
+| `--time-format` | 否 | **string-enum** 时间格式。可接受的值：relative、iso、raw。 | `relative` |
+| `--tls` | 否 | **bool** 启用基础 TLS 加密。没有像 mTLS 或客户端证书这样的额外选项。如果存在 api-key 或任何其他 TLS 选项，则默认为 true。使用 --tls=false 明确禁用。 |  |
+| `--tls-ca-data` | 否 | **string** 服务器 CA 证书数据。不能与 --tls-ca-path 一起使用。 |  |
+| `--tls-ca-path` | 否 | **string** 服务器 CA 证书路径。不能与 --tls-ca-data 一起使用。 |  |
+| `--tls-cert-data` | 否 | **string** x509 证书数据。不能与 --tls-cert-path 一起使用。 |  |
+| `--tls-cert-path` | 否 | **string** x509 证书路径。不能与 --tls-cert-data 一起使用。 |  |
+| `--tls-disable-host-verification` | 否 | **bool** 禁用 TLS 主机名验证。 |  |
+| `--tls-key-data` | 否 | **string** 私有证书密钥数据。不能与 --tls-key-path 一起使用。 |  |
+| `--tls-key-path` | 否 | **string** x509 私钥路径。不能与 --tls-key-data 一起使用。 |  |
+| `--tls-server-name` | 否 | **string** 覆盖目标 TLS 服务器名称。 |  |
+

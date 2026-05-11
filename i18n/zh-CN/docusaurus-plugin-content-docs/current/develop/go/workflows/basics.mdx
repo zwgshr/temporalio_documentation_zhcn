@@ -1,0 +1,207 @@
+---
+id: basics
+title: Workflow 基础 - Go SDK
+sidebar_label: Workflow 基础
+description: 本节介绍 Go SDK 的 Workflow 基础
+toc_max_heading_level: 4
+keywords:
+  - Go SDK
+tags:
+  - Go SDK
+  - Temporal SDKs
+---
+
+## 如何开发基本 Workflow {#develop-workflows}
+
+Workflow 是 Temporal 应用程序的基本单元，一切从开发 [Workflow 定义](/workflow-definition) 开始。
+
+在 Temporal Go SDK 编程模型中，[Workflow 定义](/workflow-definition) 是一个可导出的函数。
+以下是基本 Workflow 定义的示例。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/yourapp/your_workflow_definition_dacx.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+package yourapp
+
+import (
+    "time"
+
+    "go.temporal.io/sdk/workflow"
+)
+// ...
+
+// YourSimpleWorkflowDefinition is the most basic Workflow Definition.
+func YourSimpleWorkflowDefinition(ctx workflow.Context) error {
+    // ...
+    return nil
+}
+```
+
+### 如何定义 Workflow 参数 {#workflow-parameters}
+
+Temporal Workflow 可以有任意数量的自定义参数。
+但是，我们强烈建议使用对象作为参数，以便可以单独更改对象的字段而不会破坏 Workflow 的签名。
+所有 Workflow 定义参数必须可序列化。
+
+Go 语言的 Workflow 定义的第一个参数必须是 [`workflow.Context`](https://pkg.go.dev/go.temporal.io/sdk/workflow#Context) 类型。
+它用于 Temporal Go SDK 传递 Workflow 执行上下文，并且几乎所有可从 Workflow 调用 Go SDK API 都需要它。
+它从 [`go.temporal.io/sdk/workflow`](https://pkg.go.dev/go.temporal.io/sdk/workflow) 包获取。
+
+`workflow.Context` 实体与 Go 提供的标准 `context.Context` 实体类似。
+`workflow.Context` 和 `context.Context` 之间的唯一区别是 `workflow.Context` 提供的 `Done()` 函数返回 `workflow.Channel` 而不是标准 Go `chan`。
+
+可以在调用 Workflow 时传递其他参数。
+Workflow 定义可以支持多个自定义参数，也可以没有。
+这些参数可以是常规类型变量或安全指针。
+但是，最佳实践是传递一个 `struct` 类型的参数，这样在添加新参数时，可以保持一定的向后兼容性。
+
+所有 Workflow 定义参数必须可序列化，不能是通道、函数、可变参数或不安全指针。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/yourapp/your_workflow_definition_dacx.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+package yourapp
+
+import (
+    "time"
+
+    "go.temporal.io/sdk/workflow"
+)
+
+// YourWorkflowParam is the object passed to the Workflow.
+type YourWorkflowParam struct {
+    WorkflowParamX string
+    WorkflowParamY int
+}
+// ...
+// YourWorkflowDefinition is your custom Workflow Definition.
+func YourWorkflowDefinition(ctx workflow.Context, param YourWorkflowParam) (*YourWorkflowResultObject, error) {
+// ...
+}
+```
+
+### 如何定义 Workflow 返回参数 {#workflow-return-values}
+
+Workflow 返回值也必须可序列化。
+返回结果、返回错误或抛出异常在每种支持的语言中都是相当惯用的。
+但是，必须用于获取 Workflow 执行结果的 Temporal API 只会收到结果或错误中的一个。
+
+Go 语言的 Workflow 定义可以仅返回 `error` 或 `customValue, error` 组合。
+同样，最佳实践是使用 `struct` 类型来保存所有自定义值。
+用 Go 编写的 Workflow 定义可以同时返回自定义值和错误。
+但是，在调用进程中不可能同时接收自定义值和错误，这是 Go 中的正常情况。
+调用者将收到其中一个。
+从 Workflow 返回非 nil `error` 表示在执行过程中遇到错误，应终止 Workflow 执行，系统将忽略任何自定义返回值。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/yourapp/your_workflow_definition_dacx.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+package yourapp
+
+import (
+    "time"
+
+    "go.temporal.io/sdk/workflow"
+)
+// ...
+
+// YourWorkflowResultObject is the object returned by the Workflow.
+type YourWorkflowResultObject struct {
+    WFResultFieldX string
+    WFResultFieldY int
+}
+// ...
+// YourWorkflowDefinition is your custom Workflow Definition.
+func YourWorkflowDefinition(ctx workflow.Context, param YourWorkflowParam) (*YourWorkflowResultObject, error) {
+// ...
+    if err != nil {
+        return nil, err
+    }
+    // Make the results of the Workflow Execution available.
+    workflowResult := &YourWorkflowResultObject{
+        WFResultFieldX: activityResult.ResultFieldX,
+        WFResultFieldY: activityResult.ResultFieldY,
+    }
+    return workflowResult, nil
+}
+```
+
+### 如何在 Go 中自定义 Workflow 类型 {#customize-workflow-type}
+
+在 Go 中，默认情况下，Workflow 类型名称与函数名称相同。
+
+要自定义 Workflow 类型，请在向 Worker 注册 Workflow 时使用 `RegisterOptions` 设置 `Name` 参数。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/yourapp/worker/main_dacx.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+package main
+
+import (
+    "log"
+
+    "go.temporal.io/sdk/activity"
+    "go.temporal.io/sdk/client"
+    "go.temporal.io/sdk/worker"
+    "go.temporal.io/sdk/workflow"
+
+    "documentation-samples-go/yourapp"
+)
+// ...
+func main() {
+// ...
+    yourWorker := worker.New(temporalClient, "your-custom-task-queue-name", worker.Options{})
+// ...
+    // Use RegisterOptions to set the name of the Workflow Type for example.
+    registerWFOptions := workflow.RegisterOptions{
+        Name: "JustAnotherWorkflow",
+    }
+    yourWorker.RegisterWorkflowWithOptions(yourapp.YourSimpleWorkflowDefinition, registerWFOptions)
+// ...
+}
+```
+
+### 如何开发 Workflow 逻辑 {#workflow-logic-requirements}
+
+Workflow 逻辑受[确定性执行要求](/workflow-definition#deterministic-constraints)的约束。每个 Temporal SDK 提供了一组 API，可用于在 Workflow 内部与 Workflow 外部的应用程序代码进行交互。
+
+在 Go 中，Workflow 定义代码不能直接执行以下操作：
+
+- 使用 `range` 迭代映射，因为使用 `range` 时映射的迭代顺序是随机的。
+  相反，你可以收集映射的键，对它们进行排序，然后迭代排序后的键来访问映射。
+  这种技术提供确定性结果。
+  你也可以使用副作用或 Activity 来处理映射。
+- 调用外部 API、执行文件 I/O 操作、与其他服务通信等。（为此使用 Activity。）
+
+Temporal Go SDK 有 API 来处理等效的 Go 结构：
+
+- `workflow.Now()` 这是 `time.Now()` 的替代品。
+- `workflow.Sleep()` 这是 `time.Sleep()` 的替代品。
+- `workflow.GetLogger()` 这确保提供的日志器在重放期间不会重复日志。
+- `workflow.Go()` 这是 `go` 语句的替代品。
+- `workflow.Channel` 这是原生 `chan` 类型的替代品。
+  Temporal 同时支持缓冲和非缓冲通道。
+- `workflow.Selector` 这是 `select` 语句的替代品。
+  在 [Go SDK 选择器](https://legacy-documentation-sdks.temporal.io/go/selectors) 页面了解更多。
+- `workflow.Context` 这是 `context.Context` 的替代品。
+  有关上下文传播的更多信息，请参阅[追踪](/develop/go/platform/observability#tracing)。

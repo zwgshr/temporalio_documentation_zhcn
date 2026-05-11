@@ -1,0 +1,345 @@
+---
+id: schedules
+title: 调度 - TypeScript SDK
+sidebar_label: 调度
+description: 了解如何使用 Temporal 的调度功能来安排工作流执行。
+toc_max_heading_level: 3
+keywords:
+  - scheduling
+  - temporal schedules
+  - temporal sdk
+  - scheduled workflows
+  - scheduled tasks
+  - temporal python
+  - schedule
+tags:
+  - Workflows
+  - Schedules
+  - TypeScript SDK
+---
+
+## Schedule
+
+调度是在指定时间或重复间隔触发工作流启动的一种方式。
+有关调度如何工作的更多信息，请参阅[调度](/schedules)概念文档。
+
+## 创建调度
+
+首先，创建一个 [`Schedule`](https://typescript.temporal.io/api/interfaces/client.Schedule) 对象来定义调度及其策略：
+
+```typescript
+import { Client, Schedule, ScheduleSpec, ScheduleAction, ScheduleOverlap } from '@temporalio/client';
+
+const schedule: Schedule = {
+  action: {
+    type: 'startWorkflow',
+    workflowType: 'yourWorkflow',
+    args: [arg1, arg2],
+    taskQueue: 'your-task-queue',
+  },
+  spec: {
+    // 每 30 秒运行一次
+    intervals: [{ every: 30 * 1000 }],
+  },
+  // 防止重叠运行
+  policy: {
+    overlap: ScheduleOverlap.BUFFER,
+  },
+};
+```
+
+### ScheduleSpec
+
+`ScheduleSpec` 定义何时触发调度。
+
+```typescript
+import { Client, Schedule, ScheduleSpec } from '@temporalio/client';
+
+const schedule: Schedule = {
+  // ...
+  spec: {
+    // 简单的 cron 格式：每分钟一次
+    cronExpressions: ['* * * * *'],
+  },
+  // ...
+};
+```
+
+:::note 时区和 .spec
+
+Temporal 使用 [IANA 时区数据库](https://www.iana.org/time-zones)。
+有关时区如何与调度配合使用的更多信息，请参阅[调度时区](/schedules#schedule-timezones)概念文档。
+
+:::
+
+#### Calendar spec
+
+使用 `calendars` 字段根据日历规则安排运行：
+
+```typescript
+import { Client, Schedule, ScheduleSpec } from '@temporalio/client';
+
+const schedule: Schedule = {
+  // ...
+  spec: {
+    calendars: [
+      {
+        // 每个工作日的 09:00-17:00，每 15 分钟一次
+        minute: ['0', '15', '30', '45'],
+        hour: [9, 10, 11, 12, 13, 14, 15, 16, 17],
+        dayOfWeek: ['MON', 'TUE', 'WED', 'THU', 'FRI'],
+      },
+    ],
+  },
+  // ...
+};
+```
+
+#### 多个 spec
+
+您可以在 `ScheduleSpec` 中组合多个字段；它们是 OR 关系。
+
+```typescript
+const schedule: Schedule = {
+  // ...
+  spec: {
+    // 每天 09:00 运行
+    calendars: [
+      {
+        hour: [9],
+        minute: [0],
+      },
+    ],
+    // 或者每 30 分钟运行一次
+    intervals: [{ every: 30 * 1000 }],
+  },
+  // ...
+};
+```
+
+#### 排除日历
+
+使用 `skip` 字段排除日历规则匹配的运行：
+
+```typescript
+const schedule: Schedule = {
+  // ...
+  spec: {
+    calendars: [
+      {
+        hour: [9],
+        minute: [0],
+      },
+    ],
+    skip: {
+      // 排除周末
+      dayOfWeek: [{ value: 0 }, { value: 6 }],
+    },
+  },
+  // ...
+};
+```
+
+### ScheduleAction
+
+`ScheduleAction` 定义调度触发时会发生什么：
+
+```typescript
+import { Client, Schedule, ScheduleAction } from '@temporalio/client';
+
+const schedule: Schedule = {
+  action: {
+    type: 'startWorkflow',
+    workflowType: 'yourWorkflow',
+    args: [arg1, arg2],
+    taskQueue: 'your-task-queue',
+  },
+  // ...
+};
+```
+
+### SchedulePolicy
+
+`SchedulePolicy` 控制重叠和失败行为：
+
+```typescript
+import { Client, Schedule, ScheduleOverlap, ScheduleAction } from '@temporalio/client';
+
+const schedule: Schedule = {
+  action: {
+    type: 'startWorkflow',
+    workflowType: 'yourWorkflow',
+    args: [arg1, arg2],
+    taskQueue: 'your-task-queue',
+  },
+  policy: {
+    // 如果上次运行仍在进行中，则缓冲新运行
+    overlap: ScheduleOverlap.BUFFER,
+    // 如果操作失败，立即重试
+    retry: {
+      maxAttempts: 3,
+    },
+  },
+};
+```
+
+- `overlap`: `UNSPECIFIED` | `SKIP` | `BUFFER` | `ALLOW` | `TERM_BEFORE_RESTART`
+- `catchupWindow`: 如果 Temporal 在调度时间关闭窗口内启动错过的运行（以毫秒为单位）；默认情况下，错过超过 1 分钟的运行不会执行
+- `pauseOnFailure`: 如果为 true，并且在操作失败后，调度将在后续运行周期之前进入暂停状态
+
+## 创建调度句柄
+
+创建 `Schedule` 后，通过客户端创建调度并获取 `ScheduleHandle`：
+
+```typescript
+const handle = await client.schedule.create(schedule);
+```
+
+## 启动调度工作流
+
+### 基本启动
+
+```typescript
+const handle = await client.schedule.create({
+  id: 'my-schedule',
+  action: {
+    type: 'startWorkflow',
+    workflowType: 'exampleWorkflow',
+    args: ['Hello'],
+    taskQueue: 'default',
+  },
+  spec: {
+    intervals: [{ every: 60 * 1000 }],
+  },
+});
+```
+
+### 带有策略的调度
+
+```typescript
+const handle = await client.schedule.create({
+  id: 'my-schedule-with-policy',
+  action: {
+    type: 'startWorkflow',
+    workflowType: 'exampleWorkflow',
+    args: ['Hello'],
+    taskQueue: 'default',
+  },
+  spec: {
+    intervals: [{ every: 60 * 1000 }],
+  },
+  policy: {
+    overlap: ScheduleOverlap.BUFFER,
+    catchupWindow: 60 * 1000,
+  },
+});
+```
+
+## 管理调度
+
+### 获取调度信息
+
+```typescript
+const description = await handle.describe();
+console.log('Schedule description:', description);
+```
+
+### 列出调度
+
+```typescript
+const schedules = await client.schedule.list({
+  query: 'WorkflowType = "exampleWorkflow"',
+});
+for await (const schedule of schedules) {
+  console.log('Found schedule:', schedule.scheduleId);
+}
+```
+
+### 触发调度
+
+```typescript
+// 立即触发调度
+await handle.trigger({
+ Overlap: ScheduleOverlap.ALLOW,
+});
+```
+
+### 暂停和恢复调度
+
+```typescript
+// 暂停调度
+await handle.pause();
+
+// 恢复调度
+await handle.unpause();
+```
+
+### 删除调度
+
+```typescript
+await handle.delete();
+```
+
+## 更新调度
+
+### 动态更新
+
+```typescript
+await handle.update((schedule: Schedule) => {
+  schedule.spec = {
+    intervals: [{ every: 30 * 1000 }],
+  };
+});
+```
+
+### 完整替换
+
+```typescript
+await handle.update({
+  spec: {
+    intervals: [{ every: 30 * 1000 }],
+  },
+});
+```
+
+## 调度和触发操作
+
+`ScheduleAction` 定义当调度触发时要执行的单个操作。
+使用 `ScheduleOverlap` 策略控制重叠行为。
+
+### 处理重叠
+
+```typescript
+const schedule: Schedule = {
+  action: {
+    type: 'startWorkflow',
+    workflowType: 'exampleWorkflow',
+    args: ['Hello'],
+    taskQueue: 'default',
+  },
+  policy: {
+    overlap: ScheduleOverlap.BUFFER, // 新运行等待当前运行完成
+  },
+};
+```
+
+## 调度后台工作流
+
+调度还可以启动后台工作流，这些工作流在系统中运行但不属于常规工作流执行：
+
+```typescript
+const schedule: Schedule = {
+  action: {
+    type: 'startWorkflow',
+    workflowType: 'backgroundJob',
+    args: [arg1],
+    taskQueue: 'background-tasks',
+  },
+  spec: {
+    cronExpressions: ['0 9 * * MON-FRI'], // 工作日早上 9 点
+  },
+  policy: {
+    overlap: ScheduleOverlap.SKIP,
+  },
+};
+```

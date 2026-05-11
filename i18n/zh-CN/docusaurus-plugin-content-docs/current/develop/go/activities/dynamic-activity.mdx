@@ -1,0 +1,37 @@
+---
+id: dynamic-activity
+title: 动态活动 - Go SDK
+sidebar_label: 动态活动
+description: 本节介绍 Go SDK 的动态活动
+toc_max_heading_level: 4
+keywords:
+  - Go SDK
+tags:
+  - Go SDK
+  - Temporal SDKs
+---
+
+## 设置动态活动 {#set-a-dynamic-activity}
+
+Temporal 中的动态活动是一种在运行时动态调用的活动（如果没有其他同名活动注册）。
+可以使用 `worker.RegisterDynamicActivity()` 将活动注册为动态活动。
+必须先向 Worker 注册活动，然后才能调用活动。
+一个 Worker 上只能存在一个动态活动。
+
+活动定义必须接受类型为 `converter.EncodedValues` 的单个参数。
+此代码片段取自 [samples-go 中的动态工作流示例](https://github.com/temporalio/samples-go/tree/main/dynamic-workflows)。
+
+```go
+func DynamicActivity(ctx context.Context, args converter.EncodedValues) (string, error) {
+	var arg1, arg2 string
+	err := args.Get(&arg1, &arg2)
+	if err != nil {
+		return "", fmt.Errorf("failed to decode arguments: %w", err)
+	}
+
+	info := activity.GetInfo(ctx)
+	result := fmt.Sprintf("%s - %s - %s", info.WorkflowType.Name, arg1, arg2)
+
+	return result, nil
+}
+```

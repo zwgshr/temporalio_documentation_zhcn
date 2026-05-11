@@ -1,0 +1,222 @@
+---
+id: upgrade-server
+title: 升级 Temporal Server
+sidebar_label: 升级 Server
+description:
+  有效地升级您的 Temporal Server。遵循我们的分步指南进行无缝升级，确保数据
+  兼容性和模式对齐。
+slug: /self-hosted-guide/upgrade-server
+toc_max_heading_level: 4
+keywords:
+  - how-to
+tags:
+  - Temporal Service
+  - Self-hosting
+---
+
+## 如何升级 Temporal Server 版本 {#upgrade-server}
+
+如果有更新版本的 [Temporal Server](/temporal-service/temporal-server) 可用，
+Temporal Web UI 中会显示通知。
+
+:::info
+
+如果您使用的版本早于 1.0.0，请通过
+[community.temporal.io](http://community.temporal.io) 联系我们，询问如何升级。
+
+:::
+
+首先检查要升级到的版本是否需要升级数据库模式。如果
+需要数据库模式升级，它会在
+[发布说明](https://github.com/temporalio/temporal/releases) 中直接说明。有些版本需要更改模式，有些则不需要。我们确保任何连续版本在数据库模式升级、功能和
+系统行为方面都是兼容的；但是，不能保证**任意**两个非连续版本之间存在兼容性。
+
+### 关键考虑因素
+
+升级 Temporal Server 时，需要牢记两个关键考虑因素：
+
+1. **顺序升级：** Temporal Server 应一次一个次版本地顺序升级。在
+   跳到下一个次版本之前，先升级到当前次版本的最高可用补丁版本。例如，如果您正在使用 \(v1.n.0\)，请先升级到 \(v1.n.latest\)，然后继续到
+   \(v1.(n+1).latest\)。重复此顺序直到达到所需版本。
+
+2. **数据兼容性：** 升级期间，Temporal Server 要么更新要么重构现有版本
+   数据以匹配新版本的数据格式。Temporal Server 仅保证两个连续次版本之间的向后兼容性。因此，升级期间跳过版本可能导致较旧的数据格式变得
+   不可读。如果无法解释旧数据格式并将其转换为新格式，
+   升级过程将不成功。
+
+### 分步升级步骤：
+
+升级 Temporal Server 需要一种有条不紊的方法来确保数据完整性、兼容性和版本之间的无缝
+过渡。以下文档概述了成功升级您的
+Temporal Server 的分步过程。
+
+升级 Temporal Server 版本时，请确保按顺序升级。
+
+1. **升级数据库模式：** 在启动 Temporal Server 升级之前，使用推荐的升级工具
+   之一更新您的数据库模式。这确保它与您要升级到的 Temporal Server 版本对齐。
+2. **升级 Temporal Server：** 数据库模式更新后，继续将 Temporal Server 部署
+   升级到下一个顺序版本。
+3. **迭代升级**（可选）：继续此过程（步骤 1 和 2），直到达到所需的
+   Temporal Server 版本。
+
+通过遵守上述准则并遵循分步过程，您可以确保 Temporal Server 的顺利成功
+升级。
+
+Temporal Server 升级会用更新版本中引入的格式更新或重写旧版本数据。
+因为 Temporal Server 保证两个连续次版本之间的向后兼容性，而且因为旧版本
+代码最终会从代码库中删除，所以升级时跳过版本可能导致旧
+格式变得无法识别。如果无法读取旧格式数据并将其重写为新格式，
+升级将失败。
+
+查看 [Temporal Server 发布版本](https://github.com/temporalio/temporal/releases) 并按顺序遵循这些发布。在升级到下一个次版本之前，先升级到当前次版本的最高可用补丁版本。
+
+另外，请注意每次升级都需要 History Service 加载所有分片并更新分片元数据，因此请在每个版本上允许大约 10 分钟的时间让这些过程完成，然后再升级到下一个版本。
+
+使用其中一个升级工具将数据库模式升级为与要升级到的 Temporal Server 版本兼容。
+
+### 升级 Cassandra 模式
+
+如果您使用 Cassandra 作为 Temporal Service 的持久化，请使用 `temporal-cassandra-tool` 升级默认持久化和可见性模式。
+
+**默认模式升级示例：**
+
+```bash
+temporal_v1.2.1 $ temporal-cassandra-tool \
+   --tls \
+   --tls-ca-file <...> \
+   --user <cassandra-user> \
+   --password <cassandra-password> \
+   --endpoint <cassandra.example.com> \
+   --keyspace temporal \
+   --timeout 120 \
+   update \
+   --schema-dir ./schema/cassandra/temporal/versioned
+```
+
+**可见性模式升级示例：**
+
+```bash
+temporal_v1.2.1 $ temporal-cassandra-tool \
+   --tls \
+   --tls-ca-file <...> \
+   --user <cassandra-user> \
+   --password <cassandra-password> \
+   --endpoint <cassandra.example.com> \
+   --keyspace temporal_visibility \
+   --timeout 120 \
+   update \
+   --schema-dir ./schema/cassandra/visibility/versioned
+```
+
+### 升级 Elasticsearch 模式
+
+如果您使用 Elasticsearch 作为 Temporal Service 的可见性，请使用 `temporal-elasticsearch-tool` 升级
+模式。
+
+**模式升级示例：**
+
+```bash
+echo "Updating index mappings: $ES_VISIBILITY_INDEX"
+temporal-elasticsearch-tool \
+	--endpoint "$ES_SCHEME://$ES_HOST:$ES_PORT" \
+	--user "$ES_USER" \
+	--password "$ES_PWD" \
+	update-schema \
+	--index "$ES_VISIBILITY_INDEX"
+```
+
+### 升级 PostgreSQL 或 MySQL 模式
+
+如果您使用 MySQL 或 PostgreSQL，请使用 `temporal-sql-tool`，其工作方式与
+`temporal-cassandra-tool` 类似。
+
+请参阅此 [Makefile](https://github.com/temporalio/temporal/blob/v1.4.1/Makefile#L367-L383) 作为参考。
+
+#### PostgreSQL
+
+**默认模式升级示例：**
+
+```bash
+./temporal-sql-tool \
+	--tls \
+	--tls-enable-host-verification \
+	--tls-cert-file <path to your client cert> \
+	--tls-key-file <path to your client key> \
+	--tls-ca-file <path to your CA> \
+	--ep localhost -p 5432 -u temporal -pw temporal --pl postgres --db temporal update-schema -d ./schema/postgresql/v96/temporal/versioned
+```
+
+**可见性模式升级示例：**
+
+```bash
+./temporal-sql-tool \
+	--tls \
+	--tls-enable-host-verification \
+	--tls-cert-file <path to your client cert> \
+	--tls-key-file <path to your client key> \
+	--tls-ca-file <path to your CA> \
+	--ep localhost -p 5432 -u temporal -pw temporal --pl postgres --db temporal_visibility update-schema -d ./schema/postgresql/v96/visibility/versioned
+```
+
+如果您将 PostgreSQL 升级到 v12 或更高版本以使用 Temporal Server v1.20 的高级可见性功能，
+请先升级您的 PostgreSQL 版本，然后使用 `postgres12` 插件运行 `temporal-sql-tool`，如
+以下示例所示：
+
+```bash
+./temporal-sql-tool \
+	--tls \
+	--tls-enable-host-verification \
+	--tls-cert-file <path to your client cert> \
+	--tls-key-file <path to your client key> \
+	--tls-ca-file <path to your CA> \
+	--ep localhost -p 5432 -u temporal -pw temporal --pl postgres12 --db temporal_visibility update-schema -d ./schema/postgresql/v12/visibility/versioned
+```
+
+#### MySQL
+
+**默认模式升级示例：**
+
+```bash
+./temporal-sql-tool \
+	--tls \
+	--tls-enable-host-verification \
+	--tls-cert-file <path to your client cert> \
+	--tls-key-file <path to your client key> \
+	--tls-ca-file <path to your CA> \
+	--ep localhost -p 3036 -u root -pw root --pl mysql --db temporal update-schema -d ./schema/mysql/v57/temporal/versioned/
+```
+
+**可见性模式升级示例：**
+
+```bash
+./temporal-sql-tool \
+	--tls \
+	--tls-enable-host-verification \
+	--tls-cert-file <path to your client cert> \
+	--tls-key-file <path to your client key> \
+	--tls-ca-file <path to your CA> \
+	--ep localhost -p 3036 -u root -pw root --pl mysql --db temporal_visibility update-schema -d ./schema/mysql/v57/visibility/versioned/
+```
+
+如果您将 MySQL 升级到 v8.0.17 或更高版本以使用 Temporal Server v1.20 的高级可见性功能，
+请先升级您的 MySQL 版本，然后使用 `mysql8` 插件运行 `temporal-sql-tool`，如以下示例所示：
+
+```bash
+./temporal-sql-tool \
+	--tls \
+	--tls-enable-host-verification \
+	--tls-cert-file <path to your client cert> \
+	--tls-key-file <path to your client key> \
+	--tls-ca-file <path to your CA> \
+	--ep localhost -p 5432 -u temporal -pw temporal --pl mysql8 --db temporal_visibility update-schema -d ./schema/mysql/v8/visibility/versioned.
+```
+
+### 发布技术
+
+我们建议准备一个临时 Temporal Service，然后执行以下操作来验证升级是否成功：
+
+1. 在临时 Temporal Service 上创建一些模拟负载。
+2. 升级临时 Temporal Service 中的数据库模式。
+3. 等待并观察几分钟，以验证服务器和模拟负载逻辑没有不稳定行为。
+4. 升级服务器。
+5. 现在对生产环境 Temporal Service 执行相同的操作。

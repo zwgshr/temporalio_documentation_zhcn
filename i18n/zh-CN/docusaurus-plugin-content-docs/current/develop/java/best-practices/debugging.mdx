@@ -1,0 +1,50 @@
+---
+id: debugging
+title: Debugging - Java SDK
+sidebar_label: Debugging
+description: 使用您最喜欢的 Java IDE 调试器调试 Temporal Java Workflow。在调试期间将 TEMPORAL_DEBUG 环境变量设置为 true 以避免死锁。使用 Web UI、Temporal CLI 和日志进行开发和生产。使用指标和 Worker 性能指南优化 Worker 性能。
+toc_max_heading_level: 4
+keywords:
+  - debugging
+  - Java sdk
+  - logging and metrics
+  - production
+  - temporal cli
+  - testing
+  - web ui
+  - workflow
+  - workflow definition
+  - workflows
+tags:
+  - Debugging
+  - Errors
+  - Java SDK
+  - Temporal SDKs
+---
+
+除了编写单元测试和集成测试外，调试 Workflow 也是一项非常宝贵的测试工具。
+您可以使用您最喜欢的 Java IDE 提供的调试器来调试 Workflow 代码。
+
+请注意，在调试 Workflow 代码时，Temporal Java SDK 包含死锁检测，如果代码阻塞超过一秒而未放弃执行控制，则会导致 Workflow Task 失败。
+正因为如此，在单步执行 Workflow 代码进行调试时，您经常会遇到 `PotentialDeadlockException` 异常。
+
+要缓解此问题，您可以在调试 Workflow 代码之前将 `TEMPORAL_DEBUG` 环境变量设置为 true。确保仅在调试期间将 `TEMPORAL_DEBUG` 设置为 true。
+
+## 如何在开发环境中调试 {#debug-in-a-development-environment}
+
+除了正常的开发工具（日志和调试器）外，您还可以使用 [Web UI](/web-ui) 或 [Temporal CLI](/cli) 查看 Workflow 中发生的情况。
+
+## 如何在生产环境中调试 {#debug-in-a-production-environment}
+
+您可以使用以下方式调试生产 Workflow：
+
+- [Web UI](/web-ui)
+- [Temporal CLI](/cli)
+- [重放](/develop/java/best-practices/testing-suite#replay)
+- [追踪](/develop/java/platform/observability#tracing)
+- [日志记录](/develop/java/platform/observability#logging)
+
+您可以使用指标和 [Worker 性能指南](/develop/worker-performance)来调试和调整 Worker 性能。
+更多信息，请参阅[可观测性 ▶️ 指标](/develop/java/platform/observability#metrics)以了解如何设置 SDK 指标。
+
+使用[云指标](/cloud/metrics/)或[自托管 Server 指标](/self-hosted-guide/production-checklist#scaling-and-metrics)调试 Server 性能。

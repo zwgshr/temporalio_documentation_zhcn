@@ -1,0 +1,210 @@
+---
+id: context-propagation
+title: Context Propagation - Go SDK
+sidebar_label: 上下文传播
+toc_max_heading_level: 4
+keywords:
+  - context propagation
+  - context propagators
+  - go sdk
+  - headers
+  - tracing
+tags:
+  - Context Propagation
+  - Go SDK
+  - Temporal SDKs
+description: 了解如何使用 Temporal Go SDK 在工作流、活动和子工作流边界之间传播自定义键值数据。
+---
+
+上下文传播允许您将自定义键值数据从客户端传递到工作流，以及从工作流传递到活动和子工作流，而无需通过每个函数签名进行线程化。常见用例包括传播追踪 ID、租户 ID、auth 令牌或其他请求范围的元数据。
+
+{/* TODO: Link to /encyclopedia/context-propagation once that page lands */}
+
+:::tip
+
+如果您想传播追踪上下文，请在构建自定义上下文传播器之前检查是否有适用于您库的[内置追踪拦截器](/develop/go/platform/observability#tracing)。
+
+:::
+
+## 工作原理
+
+1. **注册** - 通过 [ClientOptions](https://pkg.go.dev/go.temporal.io/sdk/internal#ClientOptions) 中的 `ContextPropagators` 在客户端上注册上下文传播器
+2. **注入** - 在出站调用时，SDK 调用 `Inject`（从 `context.Context`）或 `InjectFromWorkflow`（从 `workflow.Context`）将值序列化到 Temporal headers
+3. **提取** - 在入站调用时，SDK 调用 `Extract`（到 `context.Context`）或 `ExtractToWorkflow`（到 `workflow.Context`）将 headers 反序列化为上下文
+4. **访问** - 您的工作流和活动代码照常从上下文读取值
+
+## 实现上下文传播器
+
+上下文传播器实现 [`ContextPropagator`](https://pkg.go.dev/go.temporal.io/sdk/workflow#ContextPropagator) 接口：
+
+```go
+type ContextPropagator interface {
+    // Inject 将值从 Go context.Context 写入 headers（客户端/活动端）
+    Inject(context.Context, HeaderWriter) error
+    // Extract 将 headers 读入 Go context.Context（客户端/活动端）
+    Extract(context.Context, HeaderReader) (context.Context, error)
+    // InjectFromWorkflow 将值从 workflow.Context 写入 headers
+    InjectFromWorkflow(Context, HeaderWriter) error
+    // ExtractToWorkflow 将 headers 读入 workflow.Context
+    ExtractToWorkflow(Context, HeaderReader) (Context, error)
+}
+```
+
+有两对方法是因为 Go 在非工作流代码（客户端、活动）中使用 `context.Context`，在工作流内部使用 `workflow.Context`。您必须实现所有四种方法，以便值能够跨越每个边界传播（客户端 → 工作流 → 活动/子工作流）。
+
+这是一个从客户端到工作流和活动携带自定义键值对的传播器示例（来自[上下文传播示例](https://github.com/temporalio/samples-go/tree/main/ctxpropagation)）：
+
+
+<!--SNIPSTART samples-go-ctx-propagation-propagator-->
+[ctxpropagation/propagator.go](https://github.com/temporalio/samples-go/blob/main/ctxpropagation/propagator.go)
+```go
+type (
+	// contextKey 是一个未导出的类型，用作存储在 Context 对象中的项目的键
+	contextKey struct{}
+
+	// propagator 实现自定义上下文传播器
+	propagator struct{}
+
+	// Values 是一个保存值的结构体
+	Values struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+)
+
+// PropagateKey 是用于在 Context 对象中存储值的键
+var PropagateKey = contextKey{}
+
+// HeaderKey 是传播器用于通过 Temporal server headers 传递值的键
+const HeaderKey = "custom-header"
+
+// NewContextPropagator 返回一个在个工作流上传播一组字符串键值对的上下文传播器
+func NewContextPropagator() workflow.ContextPropagator {
+	return &propagator{}
+}
+
+// Inject 将值从上下文注入到用于传播的 headers 中
+func (s *propagator) Inject(ctx context.Context, writer workflow.HeaderWriter) error {
+	value := ctx.Value(PropagateKey)
+	payload, err := converter.GetDefaultDataConverter().ToPayload(value)
+	if err != nil {
+		return err
+	}
+	writer.Set(HeaderKey, payload)
+	return nil
+}
+
+// InjectFromWorkflow 将值从上下文注入到用于传播的 headers 中
+func (s *propagator) InjectFromWorkflow(ctx workflow.Context, writer workflow.HeaderWriter) error {
+	value := ctx.Value(PropagateKey)
+	payload, err := converter.GetDefaultDataConverter().ToPayload(value)
+	if err != nil {
+		return err
+	}
+	writer.Set(HeaderKey, payload)
+	return nil
+}
+
+// Extract 从 headers 中提取值并将其放入上下文
+func (s *propagator) Extract(ctx context.Context, reader workflow.HeaderReader) (context.Context, error) {
+	if value, ok := reader.Get(HeaderKey); ok {
+		var values Values
+		if err := converter.GetDefaultDataConverter().FromPayload(value, &values); err != nil {
+			return ctx, nil
+		}
+		ctx = context.WithValue(ctx, PropagateKey, values)
+	}
+
+	return ctx, nil
+}
+```
+<!--SNIPEND-->
+
+## 注册传播器并设置上下文值
+
+在客户端上注册传播器。然后在启动工作流之前设置上下文值：
+
+<!--SNIPSTART samples-go-ctx-propagation-starter-->
+[ctxpropagation/starter/main.go](https://github.com/temporalio/samples-go/blob/main/ctxpropagation/starter/main.go)
+```go
+// 客户端是一个重量级对象，每个进程应该只创建一次。
+c, err := client.Dial(client.Options{
+	HostPort:           client.DefaultHostPort,
+	Interceptors:       []interceptor.ClientInterceptor{tracingInterceptor},
+	ContextPropagators: []workflow.ContextPropagator{ctxpropagation.NewContextPropagator()},
+})
+if err != nil {
+	log.Fatalln("Unable to create client", err)
+}
+defer c.Close()
+
+workflowID := "ctx-propagation_" + uuid.New()
+workflowOptions := client.StartWorkflowOptions{
+	ID:        workflowID,
+	TaskQueue: "ctx-propagation",
+}
+
+ctx := context.Background()
+ctx = context.WithValue(ctx, ctxpropagation.PropagateKey, &ctxpropagation.Values{Key: "test", Value: "tested"})
+
+we, err := c.ExecuteWorkflow(ctx, workflowOptions, ctxpropagation.CtxPropWorkflow)
+```
+<!--SNIPEND-->
+
+如果您正在构建可重用库，也可以通过[插件](/develop/plugins-guide)注册上下文传播器。
+
+## 访问传播的值
+
+在工作流中，传播的值在 `workflow.Context` 上可用。当工作流启动活动时，SDK 会自动传播相同的值：
+
+<!--SNIPSTART samples-go-ctx-propagation-workflow-->
+[ctxpropagation/workflow.go](https://github.com/temporalio/samples-go/blob/main/ctxpropagation/workflow.go)
+```go
+// CtxPropWorkflow 工作流定义
+func CtxPropWorkflow(ctx workflow.Context) (err error) {
+	ao := workflow.ActivityOptions{
+		StartToCloseTimeout: 2 * time.Second, // 如此短的超时以使示例非常快速地失败
+	}
+	ctx = workflow.WithActivityOptions(ctx, ao)
+
+	if val := ctx.Value(PropagateKey); val != nil {
+		vals := val.(Values)
+		workflow.GetLogger(ctx).Info("custom context propagated to workflow", vals.Key, vals.Value)
+	}
+
+	var values Values
+	if err = workflow.ExecuteActivity(ctx, SampleActivity).Get(ctx, &values); err != nil {
+		workflow.GetLogger(ctx).Error("Workflow failed.", "Error", err)
+		return err
+	}
+	workflow.GetLogger(ctx).Info("context propagated to activity", values.Key, values.Value)
+	workflow.GetLogger(ctx).Info("Workflow completed.")
+	return nil
+}
+```
+<!--SNIPEND-->
+
+<!--SNIPSTART samples-go-ctx-propagation-activity-->
+[ctxpropagation/activities.go](https://github.com/temporalio/samples-go/blob/main/ctxpropagation/activities.go)
+```go
+func SampleActivity(ctx context.Context) (*Values, error) {
+	if val := ctx.Value(PropagateKey); val != nil {
+		vals := val.(Values)
+		return &vals, nil
+	}
+	return nil, nil
+}
+```
+<!--SNIPEND-->
+
+您可以在单个客户端上配置多个上下文传播器，每个传播器负责自己的一组键。
+
+## 通过 Nexus 进行上下文传播
+
+Nexus 不使用 `ContextPropagator` 接口。它依赖于具有自己 header 格式（`nexus.Header`，即 `map[string]string` 的包装器）的 Temporal 不可知协议。
+
+要通过 Nexus Operation 调用传播上下文，请使用拦截器将上下文显式序列化和反序列化为 Nexus header。请参阅 [Nexus Context Propagation 示例](https://github.com/temporalio/samples-go/tree/main/nexus-context-propagation)。
+
+## 进一步阅读
+
+- [使用 Temporal 传递上下文](https://spiralscout.com/blog/passing-context-with-temporal) - 关于中间件的概念指南和用 Go 构建上下文传播器的演练

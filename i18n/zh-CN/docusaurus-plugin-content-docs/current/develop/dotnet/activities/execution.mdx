@@ -1,0 +1,54 @@
+---
+id: execution
+title: Activity 执行 -.NET SDK
+description: 展示如何使用 .NET SDK 执行 Activity
+sidebar_label: Activity 执行
+slug: /develop/dotnet/activities/execution
+toc_max_heading_level: 3
+tags:
+  - .NET SDK
+  - Temporal SDKs
+  - Activity
+---
+
+## 开始 Activity 执行 {#activity-execution}
+
+生成 [Activity 执行](/activity-execution) 的调用写在 [Workflow 定义](/workflow-definition) 内。
+生成 Activity 执行的调用会产生 [ScheduleActivityTask](/references/commands#scheduleactivitytask) Command。
+这会导致在工作流执行事件历史中出现三个与 [Activity Task](/tasks#activity-task) 相关的事件（[ActivityTaskScheduled](/references/events#activitytaskscheduled)、[ActivityTaskStarted](/references/events#activitytaskstarted) 和 ActivityTask[Closed]）。
+
+ Activities 实现的单个实例在多个并发 Activity 调用之间共享。
+Activity 实现代码应该是_幂等的_。
+
+通过调用参数传入或通过返回值传出的 Activity 值被记录在执行历史中。
+整个执行历史在 Workflow 状态需要恢复时从 Temporal 服务传输到 Workflow Worker。
+因此，大的执行历史可能会对 Workflow 的性能产生负面影响。
+
+因此，请注意通过 Activity 调用参数或返回值传输的数据量。
+否则，Activity 实现没有其他限制。
+
+要从 Workflow 定义中生成 Activity 执行，请使用 `ExecuteActivityAsync` 操作。
+
+```csharp
+using Temporalio.Workflows;
+
+[Workflow]
+public class MyWorkflow
+{
+    public async Task<string> RunAsync(string name)
+    {
+        var param = MyActivityParams("Hello", name);
+        return await Workflow.ExecuteActivityAsync(
+            (MyActivities a) => a.MyActivity(param),
+            new() { StartToCloseTimeout = TimeSpan.FromMinutes(5) });
+    }
+}
+```
+
+Activity 执行语义依赖于多个参数。
+唯一需要设置的是 [Schedule-To-Close Timeout](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout) 或 [Start-To-Close Timeout](/encyclopedia/detecting-activity-failures#start-to-close-timeout) 之一。
+这些值在 Activity Options 中设置。
+
+### 获取 Activity 执行结果 {#get-activity-results}
+
+Activity 结果从 `ExecuteActivityAsync` 调用返回的 Task 中返回。

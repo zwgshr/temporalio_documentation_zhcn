@@ -1,0 +1,174 @@
+---
+id: timeouts
+title: Activity 超时 - Python SDK
+sidebar_label: 超时
+description: 使用 Temporal Python SDK 优化 Workflow 执行 - 高效设置 Activity 超时和重试策略。
+toc_max_heading_level: 4
+keywords:
+  - Python
+  - failure detection
+  - timeouts
+tags:
+  - Activities
+  - Workflows
+  - Errors
+  - Failures
+  - Python SDK
+  - Temporal SDKs
+---
+
+## 设置 Activity 超时 {#activity-timeouts}
+
+每个 Activity 超时控制着 Activity 执行不同方面的最大持续时间。
+
+Activity Options 中提供以下超时设置：
+
+- **[调度至关闭超时 (Schedule-To-Close Timeout)](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout)：** 允许整个 [Activity 执行](/activity-execution) 的最大时间。
+- **[开始至关闭超时 (Start-To-Close Timeout)](/encyclopedia/detecting-activity-failures#start-to-close-timeout)：** 允许单个 [Activity Task 执行](/tasks#activity-task-execution) 的最大时间。
+- **[调度至开始超时 (Schedule-To-Start Timeout)](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout)：** 从 [Activity Task](/tasks#activity-task) 被调度到 [Worker](/workers#worker) 开始执行该 Activity Task 所允许的最大时间。
+
+Activity 执行必须设置 Start-To-Close 或 Schedule-To-Close 超时之一。
+
+Activity 选项在 Activity 参数之后作为关键字参数设置。
+
+可用的超时设置：
+
+- schedule_to_close_timeout
+- schedule_to_start_timeout
+- start_to_close_timeout
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/activity_timeouts_retires/your_workflows_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+        activity_timeout_result = await workflow.execute_activity(
+            your_activity,
+            YourParams(greeting, "Activity Timeout option"),
+            # Activity Execution Timeout
+            start_to_close_timeout=timedelta(seconds=10),
+            # schedule_to_start_timeout=timedelta(seconds=10),
+            # schedule_to_close_timeout=timedelta(seconds=10),
+        )
+```
+
+### 设置 Activity 重试策略 {#activity-retries}
+
+**如何使用 Temporal Python SDK 设置 Activity 重试策略**
+
+重试策略与超时协同工作，提供精细控制以优化执行体验。
+
+如果未提供自定义重试策略，Activity 执行会自动关联默认的 [重试策略](/encyclopedia/retry-policies)。
+
+要在 Python 中创建 Activity 重试策略，请在 [`start_activity()`](https://python.temporal.io/temporalio.workflow.html#start_activity) 或 [`execute_activity()`](https://python.temporal.io/temporalio.workflow.html#execute_activity) 函数中设置 [RetryPolicy](https://python.temporal.io/temporalio.common.RetryPolicy.html) 类。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/activity_timeouts_retires/your_workflows_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from temporalio.common import RetryPolicy
+# ...
+        activity_result = await workflow.execute_activity(
+            your_activity,
+            YourParams(greeting, "Retry Policy options"),
+            start_to_close_timeout=timedelta(seconds=10),
+            # Retry Policy
+            retry_policy=RetryPolicy(
+                backoff_coefficient=2.0,
+                maximum_attempts=5,
+                initial_interval=timedelta(seconds=1),
+                maximum_interval=timedelta(seconds=2),
+                # non_retryable_error_types=["ValueError"],
+            ),
+        )
+```
+
+### 使用 `next_retry_delay` 覆盖重试间隔 {#next-retry-delay}
+
+要在 Activity 中引发 [ApplicationError](/references/failures#application-failure) 时覆盖当前策略设置的下一个重试间隔，请传递 `next_retry_delay`。
+此值替换并覆盖重试策略上通常的下一个重试间隔。
+
+例如，您可以根据 Activity 的尝试次数设置延迟间隔。
+在以下示例中，第一次尝试后重试延迟为 3 秒。
+第二次尝试增加到 6 秒，第三次尝试增加到 9 秒，依此类推。
+这会创建一个稳定递增的退避，而不是重试策略中使用的指数方法：
+
+```python
+from temporalio.exceptions import ApplicationError
+from datetime import timedelta
+
+@activity.defn
+async def my_activity(input: MyActivityInput):
+    try:
+        # Your activity logic goes here
+    except Exception as e:
+        attempt = activity.info().attempt
+        raise ApplicationError(
+            f"Error encountered on attempt {attempt}",
+            next_retry_delay=timedelta(seconds=3 * attempt),
+        ) from e
+```
+
+## Activity 心跳 {#activity-heartbeats}
+
+**如何使用 Temporal Python SDK 对 Activity 进行心跳**
+
+[Activity 心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat) 是正在执行 Activity 的 [Worker 进程](/workers#worker-process) 向 [Temporal Service](/temporal-service) 发送的一个 ping。
+每次心跳都会通知 Temporal Service [Activity 执行](/activity-execution) 正在取得进展，并且 Worker 没有崩溃。
+如果 Temporal Service 在 [心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout) 时间段内未收到心跳，则该 Activity 将被视为失败，并且可以根据重试策略调度另一个 [Activity Task 执行](/tasks#activity-task-execution)。
+
+心跳不一定总是发送到 Temporal Service——它们可能被 Worker [节流](/encyclopedia/detecting-activity-failures#throttling)。
+
+当 Activity 心跳时，Activity 取消会从 Temporal Service 传送到 Activity。不发送心跳的 Activity 无法接收取消。
+心跳节流可能导致取消比预期更晚送达。
+
+心跳可以包含一个 `details` 字段，描述 Activity 的当前进度。
+如果 Activity 被重试，则 Activity 可以从上次发送到 Temporal Service 的心跳中访问 `details`。
+
+要在 Python 中对 Activity 执行进行心跳，请使用 [`heartbeat()`](https://python.temporal.io/temporalio.activity.html#heartbeat) API。
+
+```python
+@activity.defn
+async def your_activity_definition() -> str:
+    activity.heartbeat("heartbeat details!")
+```
+
+除了获取取消信息外，心跳还支持在服务器上持久化的详细数据，以便在 Activity 重试期间检索。
+如果 Activity 调用 `heartbeat(123, 456)` 然后失败并重试，则 `heartbeat_details` 在下一次运行中返回一个包含 `123` 和 `456` 的可迭代对象。
+
+#### 设置心跳超时 {#heartbeat-timeout}
+
+**如何使用 Temporal Python SDK 设置心跳超时**
+
+[心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout) 与 [Activity 心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat) 配合使用。
+
+[`heartbeat_timeout`](https://python.temporal.io/temporalio.worker.StartActivityInput.html#heartbeat_timeout) 是用于设置 Activity 心跳最大间隔时间的 [`start_activity()`](https://python.temporal.io/temporalio.workflow.html#start_activity) 函数的类变量。
+
+```python
+workflow.start_activity(
+    activity="your-activity",
+    schedule_to_close_timeout=timedelta(seconds=5),
+    heartbeat_timeout=timedelta(seconds=1),
+)
+```
+
+`execute_activity()` 是 [`start_activity()`](https://python.temporal.io/temporalio.workflow.html#start_activity) 的快捷方式，会等待其结果。
+
+要仅获取句柄以单独等待和取消，请使用 `start_activity()`。在大多数情况下应使用 `execute_activity()`，除非需要高级任务功能。
+
+```python
+workflow.execute_activity(
+    activity="your-activity",
+    name,
+    schedule_to_close_timeout=timedelta(seconds=5),
+    heartbeat_timeout=timedelta(seconds=1),
+)
+```

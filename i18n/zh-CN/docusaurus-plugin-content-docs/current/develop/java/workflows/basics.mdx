@@ -1,0 +1,232 @@
+---
+id: basics
+title: Workflow 基础 - Java SDK
+sidebar_label: Workflow 基础
+description: 本节介绍如何使用 Java SDK 实现 Workflow
+toc_max_heading_level: 4
+keywords:
+  - Java SDK
+tags:
+  - Java SDK
+  - Temporal SDKs
+---
+
+## 如何开发 Workflow {#develop-workflows}
+
+Workflow 是 Temporal 应用程序的基本单元，一切从开发 [Workflow 定义](/workflow-definition) 开始。
+
+在 Temporal Java SDK 编程模型中，Workflow 定义由带有 `@WorkflowInterface` 注解的 Workflow 接口和实现该 Workflow 接口的 Workflow 实现组成。
+
+Workflow 接口是一个 Java 接口，并带有 `@WorkflowInterface` 注解。
+每个 Workflow 接口必须只有一个带有 `@WorkflowMethod` 注解的方法。
+
+```java
+// Workflow 接口
+@WorkflowInterface
+public interface YourWorkflow {
+
+    @WorkflowMethod
+    String yourWFMethod(Arguments args);
+}
+```
+
+但是，当使用动态 Workflow 时，不要指定 `@WorkflowMethod`，而是直接在 Workflow 实现代码中实现 `DynamicWorkflow`。
+
+`@WorkflowMethod` 标识作为 Workflow 执行起点的 method。
+当此方法完成时，Workflow 执行完成。
+
+您可以创建 [接口继承层次结构](#interface-inheritance) 以在其他 Workflow 接口中重用组件。
+接口继承方法不适用于 `@WorkflowMethod` 注解。
+
+Workflow 实现实现一个 Workflow 接口。
+
+```java
+// 定义实现我们 getGreeting Workflow 方法的 Workflow 实现
+  public static class GreetingWorkflowImpl implements GreetingWorkflow {
+      ...
+    }
+  }
+```
+
+要在您的 Workflow 中调用 Activity，请调用 Activity 实现。
+
+使用 `ExternalWorkflowStub` 从 Workflow 内部启动或向其他正在运行的 Workflow 执行发送 Signal。
+
+您还可以在 Workflow 定义内使用 `Workflow.newChildWorkflowStub()` 或 `Workflow.newUntypedChildWorkflowStub()` 将其他 Workflow 作为子 Workflow 调用。
+
+## Workflow 接口继承 {#interface-inheritance}
+
+Workflow 接口可以形成继承层次结构。
+对于在多个 Workflow 接口中创建可重用组件可能很有用。
+例如，想象一个 UI 或 CLI 按钮，允许对任何 Workflow 发出 `retryNow` Signal。要实现此功能，您可以重新设计如下接口：
+
+```java
+public interface Retryable {
+    @SignalMethod
+    void retryNow();
+}
+
+@WorkflowInterface
+public interface FileProcessingWorkflow extends Retryable {
+
+    @WorkflowMethod
+    String processFile(Arguments args);
+
+    @QueryMethod(name="history")
+    List<String> getHistory();
+
+    @QueryMethod
+    String getStatus();
+
+    @SignalMethod
+    void abandon();
+}
+```
+
+然后其他 Workflow 接口可以仅扩展 `Retryable`，例如：
+
+```java
+@WorkflowInterface
+public interface MediaProcessingWorkflow extends Retryable {
+
+    @WorkflowMethod
+    String processBlob(Arguments args);
+}
+```
+
+现在如果我们有两个正在运行的 Workflow，一个实现 `FileProcessingWorkflow` 接口，另一个实现 `MediaProcessingWorkflow` 接口，我们可以使用它们的公共接口和已知的 WorkflowId 向两者发送 Signal，例如：
+
+```java
+Retryable r1 = client.newWorkflowStub(Retryable.class, firstWorkflowId);
+Retryable r2 = client.newWorkflowStub(Retryable.class, secondWorkflowId);
+r1.retryNow();
+r2.retryNow();
+```
+
+相同的技术可用于使用基础 Workflow 接口查询 Workflow。
+
+请注意，此方法不适用于 `@WorkflowMethod` 注解，这意味着当使用基础接口时，它不应包含任何 `@WorkflowMethod` 方法。
+为了说明这一点，让我们假设我们定义以下**无效**代码：
+
+```java
+// 无效代码！
+public interface BaseWorkflow {
+    @WorkflowMethod
+    void retryNow();
+}
+
+@WorkflowInterface
+public interface Workflow1 extends BaseWorkflow {}
+
+@WorkflowInterface
+public interface Workflow2 extends BaseWorkflow {}
+```
+
+任何尝试同时向 Worker 注册两个实现都会失败。
+假设我们有：
+
+```java
+worker.registerWorkflowImplementationTypes(
+    Workflow1Impl.class, Workflow2Impl.class);
+```
+
+此注册将失败并显示：
+
+```text
+java.lang.IllegalStateException: BaseWorkflow workflow type is already registered with the worker
+```
+
+## 定义 Workflow 参数 {#workflow-parameters}
+
+Temporal Workflow 可以有任意数量的自定义参数。
+但是，我们强烈建议使用对象作为参数，以便可以更改对象的各个字段而不会破坏 Workflow 的签名。
+所有 Workflow 定义参数必须是可序列化的。
+
+带有 `@WorkflowMethod` 注解的方法可以有任意数量的参数。
+
+我们建议传递包含所有输入字段的单个参数，以允许以向后兼容的方式添加字段。
+
+请注意，所有输入都应该可以通过默认的 Jackson JSON Payload Converter 进行序列化。
+
+您可以创建一个自定义对象并将其传递给 Workflow 方法，如以下示例所示。
+
+```java
+//...
+@WorkflowInterface
+public interface YourWorkflow {
+    @WorkflowMethod
+    String yourWFMethod(CustomObj customobj);
+// ...
+}
+```
+
+## 定义 Workflow 返回参数 {#workflow-return-values}
+
+Workflow 返回值也必须是可序列化的。
+返回结果、返回错误或抛出异常在每种支持的语言中都是相当惯用的。
+但是，必须用于获取 Workflow 执行结果的 Temporal API 只会接收结果或错误之一。
+
+Workflow 方法参数和返回值必须使用提供的 [`DataConverter`](https://www.javadoc.io/static/io.temporal/temporal-sdk/1.17.0/io/temporal/common/converter/DataConverter.html) 进行序列化和反序列化。
+
+`DynamicWorkflow` 的 `execute` 方法可以返回 Object 类型。
+确保您的客户端可以处理 Object 类型返回或能够转换 Object 类型响应。
+
+相关参考：
+
+- [数据转换器](/dataconversion)
+- [Java DataConverter 参考](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/common/converter/DataConverter.html)
+
+## 自定义您的 Workflow 类型 {#workflow-type}
+
+Workflow 有一个类型，称为 Workflow 名称。
+
+以下示例演示如何为您的 Workflow 类型设置自定义名称。
+
+Workflow 类型默认为 Workflow 接口的短名称。
+在以下示例中，Workflow 类型默认为 `NotifyUserAccounts`。
+
+```java
+  @WorkflowInterface
+
+  public interface NotifyUserAccounts {
+    @WorkflowMethod
+    void notify(String[] accountIds);
+}
+```
+
+要覆盖此默认命名并分配自定义 Workflow 类型，请将 `@WorkflowMethod` 注解与 `name` 参数一起使用。
+在以下示例中，Workflow 类型设置为 `your-workflow`。
+
+```java
+@WorkflowInterface
+
+  public interface NotifyUserAccounts {
+  @WorkflowMethod(name = "your-workflow")
+  void notify(String[] accountIds);
+  }
+```
+
+当您以这种方式设置 Workflow 类型时，`name` 参数的值不必以大写字母开头。
+
+## Workflow 逻辑要求 {#workflow-logic-requirements}
+
+Workflow 逻辑受 [确定性执行要求](/workflow-definition#deterministic-constraints) 的约束。每个 Temporal SDK 提供了一组 API，可用于在 Workflow 内部与外部（到 Workflow）应用程序代码进行交互。
+
+使用 Temporal Java SDK 定义 Workflow 时，必须编写 Workflow 代码以有效执行一次并完成。
+
+编写 Workflow 定义时适用以下约束：
+
+- 不要在 Workflow 实现中使用可变全局变量。这将确保多个 Workflow 实例完全隔离。
+- Workflow 代码必须是确定性的。如果您需要直接从 Workflow 代码调用非确定性函数（例如非种子随机或 `UUID.randomUUID()`），Temporal SDK 提供了特定的 API 用于在 Workflow 中调用非确定性代码。
+  - 对于调用外部 API、调用 LLM、查询数据库或执行 I/O 等操作，请使用 Activity。Activity 在 Workflow 重放之外运行并被可靠地重试。
+- 使用 Temporal 提供的函数而不是依赖系统时间的函数。例如，只使用 `Workflow.currentTimeMillis()` 在 Workflow 内部获取当前时间。
+- 使用 Temporal SDK 提供的 `Async.function` 或 `Async.procedure` 来异步执行代码，而不是使用原生 Java `Thread` 或任何其他多线程类（如 `ThreadPoolExecutor`）。
+- 只使用 Workflow 类提供的并发功能。Workflow 内部的多线程代码一次执行一个线程并在全局锁下执行，因此不需要显式同步。
+  - 调用 `Workflow.sleep` 而不是 `Thread.sleep`。
+  - 使用 `Promise` 和 `CompletablePromise` 而不是 `Future` 和 `CompletableFuture`。
+  - 使用 `WorkflowQueue` 而不是 `BlockingQueue`。
+- 在对 Workflow 代码进行任何更改时使用 `Workflow.getVersion` 以避免部署更新的 Workflow 代码干扰已运行的 Workflow。
+- 不要直接从 Workflow 访问配置 API，因为配置的更改可能会影响 Workflow 执行路径。相反，将其作为参数传递给 Workflow 函数或使用 Activity 加载它。
+- 当您需要一个可以处理未注册到 Worker 的所有 Workflow 类型的默认 Workflow 时，请使用 `DynamicWorkflow`。单个实现可以实现一个 Workflow 类型，该类型从某些外部源动态加载。所有标准 `WorkflowOptions` 和确定性规则都适用于 Dynamic Workflow 实现。
+
+Java Workflow 参考：[https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/package-summary.html](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/package-summary.html)

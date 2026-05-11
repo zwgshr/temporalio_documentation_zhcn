@@ -1,0 +1,34 @@
+---
+id: client-environment-configuration
+title: 环境配置
+sidebar_label: 环境配置
+description: 使用环境变量和 TOML 配置文件配置 Temporal Client 的参考。
+tags:
+  - Temporal Client
+  - Configuration
+  - Environment Variables
+  - TOML
+---
+
+下表详细说明了所有可用设置、它们对应的环境变量及其 TOML 文件
+路径。有关使用环境变量和配置文件设置 Temporal Client 的更多信息，请参阅
+[环境配置](/develop/environment-configuration)。
+
+| 设置                   | 环境变量                     | TOML 路径                                      | 描述                                                                                                                                                                                                                 |
+| :------------------------ | :--------------------------------------- | :--------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 配置文件路径   | `TEMPORAL_CONFIG_FILE`                   | **NA**                                         | TOML 配置文件路径                                                                                                                                                                                         |
+| 服务器地址            | `TEMPORAL_ADDRESS`                       | `profile.<name>.address`                       | Temporal 前端服务的主机和端口（例如 "localhost:7233"）。                                                                                                                                                |
+| 命名空间                 | `TEMPORAL_NAMESPACE`                     | `profile.<name>.namespace`                     | 要连接的 Temporal 命名空间。                                                                                                                                                                                       |
+| API 密钥                   | `TEMPORAL_API_KEY`                       | `profile.<name>.api_key`                       | 用于认证的 API 密钥。如果存在，默认启用 TLS。                                                                                                                                                       |
+| 启用/禁用 TLS        | `TEMPORAL_TLS`                           | `profile.<name>.tls.disabled`                  | 设置为 "true" 启用 TLS，"false" 禁用。在 TOML 中，disabled = true 关闭 TLS。                                                                                                                                    |
+| 客户端证书        | `TEMPORAL_TLS_CLIENT_CERT_DATA`          | `profile.<name>.tls.client_cert_data`          | 包含客户端公共 TLS 证书的原始 PEM 数据。或者，你可以使用 `TEMPORAL_TLS_CLIENT_CERT_PATH` 提供证书路径或 TOML `profile.<name>.tls.client_cert_path`。         |
+| 客户端证书路径   | `TEMPORAL_TLS_CLIENT_CERT_PATH`          | `profile.<name>.tls.client_cert_path`          | 客户端公共 TLS 证书的文件系统路径。或者，你可以使用 `TEMPORAL_TLS_CLIENT_CERT_DATA` 提供原始 PEM 数据或 TOML `profile.<name>.tls.client_cert_data`。                          |
+| 客户端密钥                | `TEMPORAL_TLS_CLIENT_KEY_DATA`           | `profile.<name>.tls.client_key_data`           | 包含客户端私有 TLS 密钥的原始 PEM 数据。或者，你可以使用 `TEMPORAL_TLS_CLIENT_KEY_PATH` 提供密钥路径或 TOML `profile.<name>.tls.client_key_path`。                          |
+| 客户端密钥路径           | `TEMPORAL_TLS_CLIENT_KEY_PATH`           | `profile.<name>.tls.client_key_path`           | 客户端私有 TLS 密钥的文件系统路径。或者，你可以使用 `TEMPORAL_TLS_CLIENT_KEY_DATA` 提供原始 PEM 数据或 TOML `profile.<name>.tls.client_key_data`。                                   |
+| 服务器 CA 证书            | `TEMPORAL_TLS_SERVER_CA_CERT_DATA`       | `profile.<name>.tls.server_ca_cert_data`       | 用于验证服务器的证书颁发机构证书的原始 PEM 数据。或者，你可以使用 `TEMPORAL_TLS_SERVER_CA_CERT_PATH` 提供路径或 TOML `profile.<name>.tls.server_ca_cert_path`。 |
+| 服务器 CA 证书路径       | `TEMPORAL_TLS_SERVER_CA_CERT_PATH`       | `profile.<name>.tls.server_ca_cert_path`       | 证书颁发机构证书的文件系统路径。或者，你可以使用 `TEMPORAL_TLS_SERVER_CA_CERT_DATA` 提供原始 PEM 数据或 TOML `profile.<name>.tls.server_ca_cert_data`。                  |
+| TLS 服务器名称           | `TEMPORAL_TLS_SERVER_NAME`               | `profile.<name>.tls.server_name`               | 覆盖用于 TLS 握手中的服务器名称指示 (SNI) 的服务器名称。                                                                                                                                       |
+| 禁用主机验证 | `TEMPORAL_TLS_DISABLE_HOST_VERIFICATION` | `profile.<name>.tls.disable_host_verification` | 用于禁用服务器主机名验证的布尔值。请谨慎使用。并非所有 SDK 都支持。                                                                                                                             |
+| Codec 端点            | `TEMPORAL_CODEC_ENDPOINT`                | `profile.<name>.codec.endpoint`                | 远程数据转换器的端点。并非所有 SDK 都支持此配置。支持此配置的 SDK 默认不应用它。主要用于 CLI。                                                   |
+| Codec 认证                | `TEMPORAL_CODEC_AUTH`                    | `profile.<name>.codec.auth`                    | 远程数据转换器的授权 header 值。                                                                                                                                                               |
+| gRPC 元数据             | `TEMPORAL_GRPC_META_*`                   | `profile.<name>.grpc_meta`                     | 设置 gRPC headers。`_META_` 之后的部分成为 header 键（例如 `_SOME_KEY` -> `some-key`）。                                                                                                                        |

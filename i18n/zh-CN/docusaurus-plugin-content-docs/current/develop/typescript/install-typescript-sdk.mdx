@@ -1,0 +1,75 @@
+---
+id: install-typescript-sdk
+title: 安装 TypeScript SDK
+description: 展示如何安装 TypeScript SDK
+sidebar_label: 安装 TypeScript SDK
+toc_max_heading_level: 3
+tags:
+  - TypeScript SDK
+  - Temporal SDKs
+---
+
+## 如何安装 Temporal SDK {#install-a-temporal-sdk}
+
+[Temporal SDK](/encyclopedia/temporal-sdks) 为 [Temporal 应用](/temporal#temporal-application) 开发提供了框架。
+
+SDK 为您提供以下功能：
+
+- 一个 [Temporal Client](/encyclopedia/temporal-sdks#temporal-client) 用于与 [Temporal Service](/temporal-service) 通信。
+- 开发 [Workflows](/workflows) 的 API。
+- 创建和管理 [Worker 进程](/workers#worker) 的 API。
+- 编写 [Activities](/activity-definition) 的 API。
+
+[![NPM](https://img.shields.io/npm/v/temporalio.svg?style=for-the-badge)](https://www.npmjs.com/search?q=author%3Atemporal-sdk-team)
+
+本项目需要 Node.js 18 或更高版本。
+
+**创建项目**
+
+```bash
+npx @temporalio/create@latest ./your-app
+```
+
+**添加到现有项目**
+
+```bash
+npm install @temporalio/client @temporalio/worker @temporalio/workflow @temporalio/activity @temporalio/common
+```
+
+:::note
+
+TypeScript SDK 在设计时考虑了 TypeScript 优先的开发者体验，但它与 JavaScript 同样配合良好。
+
+:::
+
+### 如何查找 TypeScript SDK API 参考 {#api-reference}
+
+Temporal TypeScript SDK API 参考发布在 [typescript.temporal.io](https://typescript.temporal.io)。
+
+### SDK 特定代码示例在哪里？ {#code-samples}
+
+您可以在 [Temporal 的 GitHub 仓库](https://github.com/temporalio?q=samples-&type=all&language=&sort=) 中找到可执行代码示例的完整列表。
+
+此外，若干[教程](https://learn.temporal.io)由可执行的模板应用程序支持。
+
+使用存储在 GitHub 上的 [TypeScript 示例库](https://github.com/temporalio/samples-typescript)来演示 Temporal 的各种功能。
+
+**在哪里可以找到视频演示？**
+
+[Temporal TypeScript YouTube 播放列表](https://www.youtube.com/playlist?list=PLl9kRkvFJrlTavecydpk9r6cF7qBmQJvb)。
+
+### 如何导入 ECMAScript 模块 {#ecmascript-modules}
+
+JavaScript 生态系统正快速向发布 ECMAScript 模块（ESM）而不是 CommonJS 模块的方向发展。例如，`node-fetch@3` 是 ESM，但 `node-fetch@2` 是 CommonJS。
+
+有关导入纯 ESM 依赖项的更多信息，请参阅我们的 [Fetch ESM](https://github.com/temporalio/samples-typescript/tree/main/fetch-esm) 示例，了解必要的配置更改：
+
+- `package.json` 必须包含 `"type": "module"` 属性。
+- `tsconfig.json` 应该以 `esnext` 格式输出。
+- 导入必须包含 `.js` 文件扩展名。
+
+## TypeScript 中的 linting 和类型 {#linting-and-types}
+
+如果您使用 `@temporalio/create` 启动了项目，您已经拥有我们推荐的 TypeScript 和 ESLint 配置。
+
+如果您是增量将 Temporal 添加到现有应用，我们确实建议设置 linting 和类型，因为它们有助于在将 bug 投入生产之前尽早捕获它们，并改善您的开发反馈循环。查看我们推荐的 [.eslintrc](https://github.com/temporalio/samples-typescript/blob/main/.shared/.eslintrc.js) 文件并根据您的需求进行调整。

@@ -1,0 +1,155 @@
+---
+id: temporal-service-configuration
+title: Temporal Service 配置
+sidebar_label: 配置
+description: Temporal Service 配置是自托管 Temporal Service 的设置和配置详情，使用 YAML 定义。
+slug: /temporal-service/configuration
+toc_max_heading_level: 4
+keywords:
+  - configuration
+  - observability
+tags:
+  - Concepts
+  - Temporal Service
+---
+
+本页讨论以下内容：
+
+- [静态配置](#static-configuration)
+- [动态配置](#dynamic-configuration)
+- [安全配置](#temporal-cluster-security-configuration)
+- [可观测性](#monitoring-and-observation)
+
+## 什么是 Temporal Service 配置？{#cluster-configuration}
+
+Temporal Service 配置是自托管 Temporal Service 的设置和配置详情，使用 YAML 定义。
+设置自托管 Temporal Service 时必须定义 Temporal Service 配置。
+
+有关使用 Temporal Cloud 的详细信息，请参阅 [Temporal Cloud 文档](/cloud)。
+
+Temporal Service 配置由两种类型的配置组成：[静态配置](#static-configuration) 和[动态配置](#dynamic-configuration)。
+
+### 静态配置
+
+静态配置包含如何设置 Temporal Service 的详细信息。
+静态配置只读取一次，用于在启动时配置服务节点。
+根据您想要部署自托管 Temporal Service 的方式，静态配置必须包含设置以下内容的详细信息：
+
+- Temporal Services—Frontend、History、Matching、Worker
+- Temporal Services 的会员端口
+- 持久化（包括 History Shard 数量）、可见性、归档存储设置。
+- TLS、身份验证、授权
+- 服务器日志级别
+- 指标
+- Temporal Service 元数据
+- 动态配置客户端
+
+静态配置值在运行时无法更改。
+某些值（如指标配置或服务器日志级别）可以在静态配置中更改，但需要重启 Temporal Service 才能生效。
+
+有关静态配置键的详细信息，请参阅 [Temporal Service 配置参考](/references/configuration)。
+
+有关静态配置示例，请参阅 [https://github.com/temporalio/temporal/tree/master/config](https://github.com/temporalio/temporal/tree/master/config)。
+
+### 动态配置
+
+动态配置包含您可以在 Temporal Service 设置中更新而无需重启服务器进程的配置键。
+
+Temporal 提供的所有动态配置键都有默认值，由 Temporal Service 使用。
+您可以通过在 YAML 文件中为键设置不同的值并设置[动态配置客户端](/references/configuration#dynamicconfigclient) 来轮询此文件以获取更新，从而覆盖默认值。
+为 Temporal Service 设置动态配置是可选的。
+
+为某些配置键设置覆盖会立即更新 Temporal Service 配置。
+但是，对于在启动时检查的配置字段（如线程池大小），您必须重启服务器才能使更改生效。
+
+使用动态配置键来微调您的自托管 Temporal Service 设置。
+
+有关动态配置键的详细信息，请参阅[动态配置参考](/references/dynamic-configuration)。
+
+有关动态配置示例，请参阅 [https://github.com/temporalio/temporal/tree/master/config/dynamicconfig](https://github.com/temporalio/temporal/tree/master/config/dynamicconfig)。
+
+## 什么是 Temporal Service 安全配置？{#temporal-cluster-security-configuration}
+
+通过加密网络通信和为 API 调用设置身份验证和授权协议来保护您的 Temporal Service（自托管和 Temporal Cloud）。
+
+有关设置 Temporal Service 安全的详细信息，请参阅 [Temporal Platform 安全功能](/security)。
+
+### mTLS 加密
+
+Temporal 支持相互传输层安全 (mTLS) 来加密 Temporal Service 内服务之间或应用程序进程与 Temporal Service 之间的网络流量。
+
+在自托管 Temporal Service 上，在 [Temporal Service 配置](/references/configuration#tls) 的 `tls` 部分配置 mTLS。
+mTLS 配置是一个[静态配置](#static-configuration)属性。
+
+然后您可以使用 [`WithConfig`](/references/server-options#withconfig) 或 [`WithConfigLoader`](/references/server-options#withconfigloader) 服务器选项来使用此配置启动 Temporal Service。
+
+mTLS 配置包括两个部分，用于分离 Temporal Service 内的通信和从您的应用程序到 Temporal Service 的客户端调用。
+
+- `internode`：加密 Temporal Service 内节点之间通信的配置。
+- `frontend`：加密 Frontend Service 公共端点的配置。
+
+为 `internode` 和 `frontend` 单独设置 mTLS 允许您使用不同的证书和设置来加密每个部分的流量。
+
+### 使用客户端连接的证书
+
+使用 CA 证书来验证到 Temporal Service 的客户端连接。
+
+在 Temporal Cloud 上，您可以在 [Temporal Cloud 设置中设置您的 CA 证书](/cloud/certificates)，并在客户端调用中使用最终实体证书。
+
+在自托管 Temporal Service 上，您可以使用 `clientCAFiles` 或 `clientCAData` 属性以及 [mTLS 配置](/references/configuration#tls) 中的 [`requireClientAuth`](/references/configuration#tls) 属性来限制对 Temporal Service 端点的访问。
+这些属性可以在 [mTLS 配置](/references/configuration#tls) 的 `internode` 和 `frontend` 部分指定。
+有关详细信息，请参阅 [tls 配置参考](/references/configuration#tls)。
+
+### 服务器名称规范
+
+在自托管 Temporal Service 上，您可以在 mTLS 配置的 `client` 部分指定 `serverName` 以防止欺骗和 [MITM 攻击](https://en.wikipedia.org/wiki/Man-in-the-middle_attack)。
+
+为 `serverName` 输入一个值会使已建立的连接对端点进行身份验证。
+这确保了向任何连接的客户端呈现的服务器证书在其 CN 属性中具有指定的服务器名称。
+
+此措施可用于 `internode` 和 `frontend` 端点。
+
+有关 mTLS 配置的更多信息，请参阅 [tls 配置参考](/references/configuration#tls)。
+
+### 身份验证和授权
+
+{/* commenting this very generic explanation out. Can include it back in if everyone feels strongly.
+**Authentication** is the process of verifying users who want to access your application are actually the users you want accessing it.
+**Authorization** is the verification of applications and data that a user on your Temporal Service or application has access to. */}
+
+Temporal 提供了可设置为限制访问数据的身份验证接口。
+这些协议解决三个方面：服务器、客户端连接和用户。
+
+Temporal 为 API 调用的身份验证和授权提供了两个插件接口。
+
+- [`ClaimMapper`](/self-hosted-guide/security#claim-mapper)
+- [`Authorizer`](/self-hosted-guide/security#authorizer-plugin)
+
+两个插件的逻辑都可以自定义以适应各种用例。
+当提供插件时，Frontend Service 会在运行请求的操作之前调用它们的实现。
+
+## 什么是 Temporal Service 可观测性？{#monitoring-and-observation}
+
+您可以通过自托管 Temporal Service 或 Temporal Cloud 发出的指标来监控和观察性能。
+
+Temporal 默认以 Prometheus 支持的格式发出指标。
+任何支持相同格式的指标软件都可以使用。
+目前，我们测试以下 Prometheus 和 Grafana 版本：
+
+- **Prometheus >= v2.0**
+- **Grafana >= v2.5**
+
+Temporal Cloud 通过 Prometheus HTTP API 端点发出指标，可以直接用作 Grafana 中的 Prometheus 数据源，或将 Cloud 指标查询和导出到任何可观测性平台。
+
+有关 Cloud 指标和设置的详细信息，请参阅：
+
+- [Temporal Cloud 指标参考](/cloud/metrics/)
+- [使用 Temporal Cloud 可观测性设置 Grafana 以查看指标](/cloud/metrics/prometheus-grafana#grafana-data-source-configuration)
+
+在自托管 Temporal Service 上，在 Temporal Service 配置中暴露 Prometheus 端点，并配置 Prometheus 从端点抓取指标。
+然后您可以设置可观测性平台（如 Grafana）来使用 Prometheus 作为数据源。
+
+有关自托管 Temporal Service 指标和设置的详细信息，请参阅：
+
+- [Temporal Service OSS 指标参考](/references/cluster-metrics)
+- [设置 Prometheus 和 Grafana 以查看 SDK 和自托管 Temporal Service 指标](/self-hosted-guide/monitoring)

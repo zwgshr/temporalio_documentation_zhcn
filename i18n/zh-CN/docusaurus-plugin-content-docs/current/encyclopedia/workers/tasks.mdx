@@ -1,0 +1,151 @@
+---
+id: tasks
+title: 任务
+sidebar_label: 任务
+description: 了解 Temporal 中任务的类型及其在 Workflow 和 Activity Execution 中的作用。
+slug: /tasks
+toc_max_heading_level: 4
+keywords:
+  - tasks
+  - activity task
+  - workflow task
+tags:
+  - Tasks
+  - Concepts
+---
+
+本页面涵盖以下内容：
+
+- [任务](#task)
+- [Workflow 任务](#workflow-task)
+  - [何时调度 Workflow 任务？](#when-workflow-tasks-scheduled)
+  - [Worker 如何处理 Workflow 任务？](#how-worker-processes-workflow-task)
+  - [SDK 如何知道要运行哪个代码？](#how-worker-processes-workflow-task)
+  - [Workflow 任务与确定性](#workflow-task-failures-vs-execution-failures)
+  - [性能特征](#workflow-task-execution)
+- [Workflow 任务执行](#workflow-task-execution)
+- [Workflow 任务失败与 Workflow Execution 失败](#workflow-task-failures-vs-execution-failures)
+- [Activity 任务](#activity-task)
+- [Activity 任务执行](#activity-task-execution)
+- [Nexus 任务](#nexus-task)
+- [Nexus 任务执行](#nexus-task-execution)
+
+## 什么是任务？ {#task}
+
+任务是 [Worker](/workers) 的工作单元。Temporal Service 将任务放到 [任务队列](/task-queue) 上，Worker 轮询并处理它们以推进 [工作流](/workflows)、运行 [Activity](/activities) 尝试或处理 [Nexus](/nexus) 请求。
+
+任务有三种类型：
+
+- [Workflow 任务](#workflow-task)
+- [Activity 任务](#activity-task)
+- [Nexus 任务](#nexus-task)
+
+## 什么是 Workflow 任务？ {#workflow-task}
+
+Workflow 任务将 [Workflow Execution](/workflow-execution) 推进一步。
+
+### 何时调度 Workflow 任务？ {#when-workflow-tasks-scheduled}
+
+当以下任一情况发生时，Temporal Service 会创建并调度一个新的 Workflow 任务：
+
+- Workflow Execution 被启动
+- 一个 Signal 被发送到 Workflow
+- 一个 Update 被发送到 Workflow
+- 一个 Activity 完成（成功或失败）
+- 一个 Timer 触发
+- 一个子 Workflow 完成
+- 一个 Workflow 任务失败并需要重试
+
+任何可能影响 Workflow 状态的事件都会触发一个新的 Workflow 任务。Workflow 任务将自上一个 Workflow 任务完成以来发生的所有新事件捆绑在一起。
+
+### Worker 如何处理 Workflow 任务？ {#how-worker-processes-workflow-task}
+
+当 Worker 拾取一个 Workflow 任务时，它使用 Event History 从头重放整个 Workflow Execution。
+
+- Worker 接收 Workflow 任务，其中包含 Workflow Execution 的完整 Event History
+- Workflow Worker 从开始重放 Workflow 代码，使用 Event History 重建 Workflow 的状态
+- 在重放期间，先前执行的操作（如 Activity 调用或 Timer）立即从 Event History 返回其结果，而不是再次执行
+- 重放继续进行，直到 Worker 到达需要取得新进展的位置（要调度的新的 Activity、要设置的新的 Timer 等）
+- Workflow 代码执行任何新的决策并生成 Commands
+- Worker 将这些 Commands 发送回 Temporal Service，完成 Workflow 任务
+- Temporal Service 将 Commands 作为新事件持久化到 Event History
+
+这种重放机制使 Temporal Workflow 持久且容错。如果 Worker 在执行过程中崩溃，另一个 Worker 可以拾取 Workflow 任务并重放整个历史以重建确切状态然后继续。
+
+### 什么是 Workflow 任务执行？ {#workflow-task-execution}
+
+当 [Worker](/workers#worker-entity) 拾取 [Workflow 任务](#workflow-task) 并使用它来推进 [Workflow 定义](/workflow-definition)（也称为 Workflow 函数）执行时，就会发生 Workflow 任务执行。
+
+Workflow 任务执行通常非常快（毫秒级）。Worker 重放代码并根据 Event History 做出决策。在重放期间不会发生实际的 I/O 操作（Activity 结果来自历史）。Workflow 任务中花费的时间与 Activities 或 Timers 花费的时间无关。
+
+## Workflow 任务失败与 Workflow Execution 失败 {#workflow-task-failures-vs-execution-failures}
+
+理解 Workflow 任务失败和 Workflow Execution 失败之间的区别对于更深入地使用 Temporal 至关重要。
+
+**Workflow 任务失败**意味着 Worker 由于基础设施、Workflow 代码或执行环境问题（而非业务逻辑）而无法成功处理 Workflow 任务。常见原因包括非确定性、未处理的异常、任务超时、无效的 Commands 或错误的二进制校验和。Service 自动以指数退避重试任务，Workflow Execution 保持 Open 状态，直到任务完成、operator 终止它或达到 Workflow Execution Timeout。修复通常涉及修正代码、扩展 Worker 或解决基础设施问题。
+
+**Workflow Execution 失败**意味着 Workflow 的业务逻辑确定它无法完成。当 Workflow 代码抛出或返回错误、Activity 失败未被捕获地传播，或外部系统终止/取消 Workflow 时，就会会发生这种情况。Workflow 以 Failed 状态关闭，不会自动重试；如果配置了 Retry Policy，Service 会使用相同的 Workflow ID 启动一个新的 Run 并继续重试，直到成功或 Retry Policy 耗尽。每次重试都是一个独立的 Run，有自己的 Event History。
+
+下表总结了其区别：
+
+| 方面              | Workflow 任务失败                                  | Workflow Execution 失败                                  |
+| ----------------- | -------------------------------------------------- | --------------------------------------------------------- |
+| **失败内容**      | 基础设施或 Workflow 代码有错误                      | 业务逻辑确定 Workflow 无法成功                             |
+| **Workflow 状态** | Workflow Execution 保持 Open                        | Workflow Execution 关闭（Failed、Terminated 等）          |
+| **自动重试**      | 由 Service 始终自动重试                             | 仅当配置了 Workflow Retry Policy 时才重试                   |
+| **Event History** | 相同的 Event History 继续增长                       | 每个重试运行都有单独的 Event History                       |
+| **如何解决**      | 修复代码/基础设施并重新部署                         | 可能需要业务逻辑更改或外部干预                             |
+| **可见性**        | 在历史记录和指标中显示为 Workflow 任务失败           | 在 UI 中显示为 Failed Workflow Execution                   |
+
+**Workflow 任务失败示例：** 新部署引入非确定性，现有 Workflow 的 Workflow 任务失败，执行保持 Open 并重试。部署修复后，Workflow 自动继续。
+
+**Workflow Execution 失败示例：** Activity 由于卡被拒绝而失败，失败未被捕获地传播，Workflow 作为 Failed 关闭。客户更新支付详情并重新启动订单。
+
+## 什么是 Activity 任务？ {#activity-task}
+
+Activity 任务运行一次 [Activity](/activities) 的尝试。
+
+### 什么是 Activity 任务执行？ {#activity-task-execution}
+
+当 [Worker](/workers#worker-entity) 使用 [Activity 任务](#activity-task) 提供的上下文并执行 [Activity 定义](/activity-definition)（也称为 Activity 函数）时，就会发生 Activity 任务执行。
+
+[ActivityTaskScheduled 事件](/references/events#activitytaskscheduled) 对应于 Temporal Service 将 Activity 任务放入任务队列的时间。
+
+[ActivityTaskStarted 事件](/references/events#activitytaskstarted) 对应于 Worker 从任务队列拾取 Activity 任务的时间。
+
+[ActivityTaskCompleted](/references/events#activitytaskcompleted) 或其他 Closed Activity Task 事件之一对应于 Worker 已将控制权交还 Temporal Service 的时间。
+
+调度 Activity Execution 的 API 提供"恰好一次"体验，尽管可能存在多次 Activity 任务执行才能成功完成一个 Activity。
+
+在重试之间，Activity 任务可以携带上一次尝试的 [Heartbeat](/encyclopedia/detecting-activity-failures#activity-heartbeat) 有效负载，使长时间运行的 Activity 能够从其最后一个检查点恢复。
+
+Activity 任务执行完成后，Worker 使用以下特定事件响应 Temporal Service：
+
+- ActivityTaskCanceled
+- ActivityTaskCompleted
+- ActivityTaskFailed
+- ActivityTaskTerminated
+- ActivityTaskTimedOut
+
+## 什么是 Nexus 任务？ {#nexus-task}
+
+Nexus 任务将一个 Nexus 请求传递以启动或取消 [Nexus Operation](/nexus)。
+
+### 什么是 Nexus 任务执行？ {#nexus-task-execution}
+
+当 Worker 使用 Nexus 任务提供的上下文并执行与 Nexus Operation 相关联的操作时，就会发生 Nexus 任务执行，这通常包括使用其 Nexus Operation 处理程序启动 Nexus Operation 以及可能对 Nexus Operation 执行的许多其他操作。
+
+NexusOperationScheduled 事件对应于 Temporal Service 记录 Workflow 调度操作意图的时间。
+
+NexusOperationStarted 事件对应于 Worker 从任务队列拾取 Nexus 任务、启动异步 Nexus Operation 并将 Operation token 返回给调用者以指示异步 Nexus Operation 已启动的时间。
+
+NexusOperationCompleted 或其他 Closed Nexus Operation 事件之一对应于 Nexus Operation 由于成功完成操作或由于失败、超时或取消而未成功完成操作而达到最终状态的时间。
+
+Nexus Operation Execution 对调用者 Workflow 表现为单个 RPC，而底层 Temporal Service 可能发出多个 Nexus 任务来尝试启动该 Operation。因此，Nexus Operation Handler 实现应该是幂等的。SDK 提供的 WorkflowRunOperation 利用基于 Workflow ID 的去重来确保幂等性并提供"恰好一次"体验。
+
+当 Worker 使用 RespondNexusTaskCompleted 或 RespondNexusTaskFailed 调用响应 Temporal Service，或任务超时时，Nexus 任务执行完成。
+
+Temporal Service 解释结果并决定是重试任务还是在 History 事件中记录进度：
+
+- NexusTaskCompleted
+- NexusTaskFailed

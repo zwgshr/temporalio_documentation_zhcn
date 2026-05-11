@@ -1,0 +1,164 @@
+---
+id: versioning
+title: Versioning - TypeScript SDK
+sidebar_label: Versioning
+slug: /develop/typescript/workflows/versioning
+description: Temporal TypeScript SDK 通过 Workflow Patching API、Worker Build ID 和 Workflow 迁移策略等功能确保确定性 Workflow 代码。
+toc_max_heading_level: 4
+keywords:
+  - patching
+  - typescript
+  - versioning
+  - workflow code
+tags:
+  - Patching
+  - Workflows
+  - Versioning
+  - TypeScript SDK
+  - Temporal SDKs
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+由于 Temporal 中的 Workflow 执行可以运行很长时间——有时是几个月甚至几年——因此需要更改 Workflow 定义是很常见的，即使特定的 Workflow 执行仍在进行中。
+
+Temporal Platform 要求 Workflow 代码是[确定性的](/workflow-definition#deterministic-constraints)。
+如果对你的 Workflow 代码的更改会导致 Replay 期间出现非确定性行为，你需要使用我们的某种版本控制方法来优雅地更新正在运行的 Workflow。
+
+常见原因包括添加、删除或重新排序 Command 生成 API（如 Activities 和定时器）上的 `await` 调用。每个 `await` 都是一个 yield 点，会影响 Replay 期间看到的 Command 序列。
+
+通过版本控制，你可以修改 Workflow 定义，使新执行使用更新后的代码，而现有执行继续运行原始版本。
+有两种主要的版本控制方法可以使用：
+
+- [Worker Versioning](/production-deployment/worker-deployments/worker-versioning)。Worker Versioning 功能允许你标记你的 Worker 并以版本化部署的方式以编程方式推出它们，以便旧 Worker 可以运行旧代码路径，新 Worker 可以运行新代码路径。
+- [使用 Patching 进行版本控制](#patching)。此方法通过绑定到特定修订版的代码分支来应用代码更改。它将代码更改应用于新的 Workflow 执行，同时避免对进行中的 Workflow 执行造成破坏性更改。
+
+:::danger
+2025 年之前对实验性 Worker Versioning 方法的支持将于 2026 年 3 月从 Temporal Server 中移除。请参阅[最新的 Worker Versioning 文档](/worker-versioning)以获取指导。如果需要，你仍然可以参考 [Worker Versioning Legacy](/develop/typescript/worker-versioning-legacy) 文档。
+:::
+
+## 使用 Patching 进行版本控制 {#patching}
+
+### 添加 patch
+
+Patch 为特定更改定义了 Workflow 中的逻辑分支，类似于功能开关。
+它将代码更改应用于新的 Workflow 执行，同时避免对进行中的 Workflow 执行造成破坏性更改。
+当你想要进行可能影响现有 Workflow 执行的有效代码更改时，请创建 patch。请注意，无需为 [Pinned Workflows](/worker-versioning) 打补丁。
+
+假设你有一个运行 `activityA` 的初始 Workflow：
+
+```ts
+// v1
+export async function myWorkflow(): Promise<void> {
+  await activityA();
+  await sleep('1 days'); // arbitrary long sleep to simulate a long running workflow we need to patch
+  await activityThatMustRunAfterA();
+}
+```
+
+现在，你想更新代码以运行 `activityB` 而不是 `activityA`。这代表你期望的最终状态。
+
+```ts
+// vFinal
+export async function myWorkflow(): Promise<void> {
+  await activityB();
+  await sleep('1 days');
+}
+```
+
+问题是，你不能直接部署这个 `vFinal` 修订版，直到你确信没有使用 `v1` 代码创建的正在运行的 Workflow，否则你很可能导致非确定性错误。
+相反，你需要使用 [`patched`](https://typescript.temporal.io/api/namespaces/workflow#patched) 函数来检查应该执行哪个版本的代码。
+
+打补丁是一个三步过程：
+
+1. 使用 `patched()` 函数在任何新更新的代码中打补丁。与旧代码一起运行新的打补丁代码。
+2. 删除旧代码并使用 `deprecatePatch()` 将特定 patch 标记为已弃用。
+3. 一旦不再有先前版本代码的开放 Workflow 执行，删除 `deprecatePatch()`。
+   让我们按顺序完成这个过程。
+
+### 打补丁新代码
+
+使用 `patched` 会在 Workflow 历史记录中插入一个标记。
+在 Replay 期间，如果 Worker 遇到带有该标记的历史记录，但 Workflow 代码未产生相同的补丁标记（在本例中为 `your-change-id`），它将导致 Workflow 任务失败。
+这确保你可以安全地将 `v2` 代码作为"功能开关"与原始版本（`v1`）一起部署。
+
+```ts
+// v2
+import { patched } from '@temporalio/workflow';
+export async function myWorkflow(): Promise<void> {
+  if (patched('my-change-id')) {
+    await activityB();
+    await sleep('1 days');
+  } else {
+    await activityA();
+    await sleep('1 days');
+    await activityThatMustRunAfterA();
+  }
+}
+```
+
+### 弃用 patches {#deprecated-patches}
+
+在确保所有使用 `v1` 代码启动的 Workflow 已离开保留期后，你可以[弃用该 patch](https://typescript.temporal.io/api/namespaces/workflow#deprecatepatch)。
+
+一旦你的 Workflow 不再运行预补丁代码路径，你就可以部署带有 `deprecatePatch()` 的代码。
+这些 Worker 将运行最新版本的 Workflow 代码，不再需要 patch。
+已弃用的 patch 作为补丁过程最后阶段与不再有 patch 的最终状态之间的桥梁。它们的功能类似于常规 patches，通过在 Workflow 历史记录中添加标记。但是，当 Workflow 代码不产生该标记时，此标记不会导致重放失败。
+
+```ts
+// v3
+import { deprecatePatch } from '@temporalio/workflow';
+
+export async function myWorkflow(): Promise<void> {
+  deprecatePatch('my-change-id');
+  await activityB();
+  await sleep('1 days');
+}
+```
+
+### 移除 patch {#deploy-new-code}
+
+一旦你的预补丁 Workflow 离开保留期，你就可以安全地部署不再使用 `patched()` 或 `deprecatePatch()` 调用的 Worker：
+
+打补丁允许你对正在运行的 Workflow 进行更改。
+它是一种引入兼容更改而不引入非确定性错误的有效方法。
+
+### Workflow 切换
+
+要理解为什么打补丁有用，展示整个 Workflow 的切换会很有帮助。
+
+由于不兼容的更改仅影响相同类型的开放 Workflow 执行，你可以通过创建全新的 Workflow 来避免确定性错误。
+为此，你可以复制 Workflow 定义函数，赋予它不同的名称，并在你的 Worker 中注册这两个名称。
+
+例如，你要将 `PizzaWorkflow` 复制为 `PizzaWorkflowV2`：
+
+```typescript
+function pizzaWorkflow(order: PizzaOrder): Promise<OrderConfirmation> {
+  // this function contains the original code
+}
+
+function pizzaWorkflowV2(order: PizzaOrder): Promise<OrderConfirmation> {
+  // this function contains the updated code
+}
+```
+
+然后你需要更新 Worker 配置以及其他任何标识符字符串，以注册两个 Workflow 类型：
+
+```typescript
+const worker = await Worker.create({
+  workflowsPath: require.resolve('./workflows'),
+  // other configurations
+});
+```
+
+这种方法的缺点是它要求你复制代码并更新用于启动 Workflow 的任何命令。
+随着时间的推移，这变得不切实际。
+这种方法也不提供对仍在运行的 Workflow 进行版本控制的方法——它本质上是只是一个切换，而不是打补丁。
+
+### 测试 Workflow 的重放安全性
+
+要确定你的 Workflow 是否需要 patch，或者你已经成功打补丁，你应该将[重放测试](/develop/typescript/best-practices/testing-suite#replay)纳入你的测试中。
+
+## Worker Versioning
+
+Temporal 的 [Worker Versioning](/production-deployment/worker-deployments/worker-versioning) 功能允许你标记你的 Worker 并以 Deployment Versions 的方式以编程方式推出它们，以便旧 Worker 可以运行旧代码路径，新 Worker 可以运行新代码路径。这样，你可以将你的 Workflow 固定到特定修订版，避免打补丁的需要。

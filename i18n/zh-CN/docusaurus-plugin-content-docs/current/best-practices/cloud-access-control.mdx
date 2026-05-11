@@ -1,0 +1,62 @@
+---
+id: cloud-access-control
+title: 管理 Temporal Cloud 访问控制
+sidebar_label: 管理云访问控制
+description: 在 Temporal Cloud 中管理访问控制、权限和用户最佳实践。
+toc_max_heading_level: 4
+keywords:
+  - temporal cloud
+  - access control
+  - permissions
+  - user management
+  - best practices
+tags:
+  - Best Practices
+  - Temporal Cloud
+  - Security
+---
+
+Temporal Cloud 支持两种安全的 Worker 身份验证方法：
+- **mTLS 证书**
+- **API 密钥**（创建命名空间时通过 UI 配置）
+
+两种选项都有助于保护 Worker 和 Temporal Cloud 之间的通信。选择正确的方法并正确管理它是维护安全性和最小化停机时间的关键。
+
+高级端到端轮换流程如下：
+
+1. **生成新凭证**：在当前凭证到期之前，在 Temporal Cloud 中创建新证书或 API 密钥
+2. **支持双凭证**：更新 Temporal Cloud 以同时支持旧凭证和新凭证
+3. **迁移 Worker**：将 Worker 应用程序从旧凭证过渡到新凭证
+4. **验证连接**：确认所有 Worker 都能使用新凭证进行身份验证，业务流程正常运营
+5. **移除旧凭证**：确认迁移成功后，从您的密钥提供程序中移除旧证书和 API 密钥
+
+这种方法确保近零停机轮换，并防止可能影响正在运行的工作流的身份验证失败。有关轮换 mTLS 证书和 API 密钥的具体指导，请参阅：
+- https://docs.temporal.io/cloud/certificates#manage-certificates 
+- https://docs.temporal.io/cloud/api-keys#rotate-an-api-key 
+- https://github.com/temporal-sa/temporal-Worker-cert-rotation 
+
+对于相互 TLS (mTLS) 实现，不建议使用 Let's Encrypt，因为它主要设计用于面向公众的服务，缺乏对内部证书需求的支持。
+
+虽然我们不会做出特定产品推荐，但有几种有效的证书管理选项。许多组织选择供应商解决方案，如 AWS Private CA、Sectigo、Microsoft Certification Authority 或 DigiCert，因为它们具有强大的集成和生命周期功能。或者，自签名证书是一种有效且常用的方法，甚至在生产环境中也是如此。如果您选择自签名，工具如 [OpenSSL](https://openssl-library.org/)、[CFSSL](https://github.com/cloudflare/cfssl) 或 [step CLI](https://github.com/smallstep/cli) 可以帮助有效地生成和管理证书。
+
+选择最符合您的基础设施、安全要求和运营需求的选项。
+
+如果您使用由同一 CA 签名的多个证书，其中一些用于生产环境，您可以采用一些变通方法。
+
+一种约定是赋予证书与命名空间匹配的主机名。如果您在 dev 和 prod 使用同一 CA 时这样做，您可以利用证书过滤器来防止访问生产环境。这在文档的[授权部分](https://docs.temporal.io/cloud/certificates#control-authorization)中有详细描述。
+
+## 最佳实践：
+
+#### 1. 建立明确的身份验证方法指南：团队应标准化以下操作的 [mTLS 证书](https://docs.temporal.io/cloud/certificates) 或 [API 密钥](https://docs.temporal.io/cloud/api-keys)：
+- 将 Temporal 客户端连接到 Temporal Cloud（例如 Worker 进程）
+- 自动化（例如 Temporal Cloud [运营 API](https://docs.temporal.io/ops)、[Terraform provider](https://docs.temporal.io/cloud/terraform-provider)、[Temporal CLI](https://docs.temporal.io/cli/setup-cli)）
+
+    默认情况下，建议团队对这两个操作使用 API 密钥和[服务账户](https://docs.temporal.io/cloud/service-accounts)，因为 API 密钥对大多数团队来说更容易管理和轮换。此外，您可以为服务账户控制账户级和命名空间级角色。
+
+    如果您的组织需要相互身份验证和更强的加密保证，则鼓励您的团队使用 mTLS 证书对 Temporal 客户端进行 Temporal Cloud 身份验证，并使用 API 密钥进行自动化（因为 Temporal Cloud [运营 API](https://docs.temporal.io/ops) 和 [Terraform provider](https://docs.temporal.io/cloud/terraform-provider) 仅支持 API 密钥进行身份验证）
+
+#### 2. 使用证书过滤器限制共享 CA 的访问（例如 `dev` vs `prod`）：
+
+  证书过滤器是在客户端身份验证期间使用客户端证书进行验证的额外方式。赋予证书与命名空间匹配的主机名。这不是要求。   
+
+  如果您在 dev 和 prod 环境使用同一 CA 时这样做，则可以利用证书过滤器来防止访问生产环境。

@@ -1,0 +1,243 @@
+---
+id: schedules
+title: 调度 - Java SDK
+sidebar_label: 调度
+slug: /develop/java/workflows/schedules
+toc_max_heading_level: 2
+keywords:
+  - schedules
+tags:
+  - Workflows
+  - Schedules
+  - Java SDK
+  - Temporal SDKs
+description: 在 Java 中使用 Temporal 的 ScheduleClient 对 Workflow 执行进行调度、补填、删除、描述、列出、暂停、触发、更新和设置 Cron 及开始延迟。
+---
+
+本页面展示如何执行以下操作：
+
+- [如何调度 Workflow](#schedule-a-workflow)
+  - [如何在 Java 中创建调度](#create-schedule)
+  - [如何在 Java 中补填调度](#backfill-schedule)
+  - [如何在 Java 中删除调度](#delete-schedule)
+  - [如何在 Java 中描述调度](#describe-schedule)
+  - [如何在 Java 中列出调度](#list-schedule)
+  - [如何在 Java 中暂停调度](#pause-schedule)
+  - [如何在 Java 中触发调度](#trigger-schedule)
+  - [如何在 Java 中更新调度](#update-schedule)
+- [如何在 Java 中设置 Cron 调度](#cron-schedule)
+- [开始延迟](#start-delay)
+
+## 如何调度 Workflow {#schedule-a-workflow}
+
+调度 Workflow 是任何自动化流程的关键方面，特别是在处理时间敏感的任务时。通过调度 Workflow，您可以自动化重复性任务、减少人工干预的需求，并确保业务流程及时执行。
+
+使用以下任何操作来帮助调度 Workflow 执行并控制您的自动化流程。
+
+### 如何在 Java 中创建调度 {#create-schedule}
+
+创建操作使您可以创建新的调度。创建新调度时，会生成一个唯一的调度 ID，您可以使用它在其他调度命令中引用该调度。
+
+要在 Java 中创建调度的 Workflow 执行，请使用 `ScheduleClient` 上的 `createSchedule()` 方法。创建 `ScheduleClient` 时，您还可以使用任何自定义 Namespace 而不是默认值，方法是设置 [`ScheduleClientOptions`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/schedules/ScheduleClientOptions.Builder.html)。调度必须使用调度 ID 初始化。
+
+```java
+Schedule schedule =
+    Schedule.newBuilder()
+        .setAction(
+            ScheduleActionStartWorkflow.newBuilder()
+                .setWorkflowType(HelloSchedules.GreetingWorkflow.class)
+                .setArguments("World")
+                .setOptions(
+                    WorkflowOptions.newBuilder()
+                        .setWorkflowId("WorkflowId")
+                        .setTaskQueue("TaskQueue")
+                        .build())
+                .build())
+        .setSpec(ScheduleSpec.newBuilder()
+                .setIntervals(
+                    Collections.singletonList(new ScheduleIntervalSpec(Duration.ofSeconds(5)))
+                ).build()
+            )
+        .build();
+
+// 在服务器上创建调度
+ScheduleClient scheduleClient = ScheduleClient
+    .newInstance(service, ScheduleClientOptions.newBuilder()
+        .setNamespace("custom_namespace")
+        .build()
+    );
+
+ScheduleHandle handle =
+    scheduleClient.createSchedule("ScheduleId", schedule, ScheduleOptions.newBuilder().build());
+```
+
+:::tip 调度自动删除
+
+一旦调度完成了所有 Workflow 执行的创建，Temporal Service 会将其删除，因为它不会再次触发。
+Temporal Service 不保证何时会发生此移除。
+
+:::
+
+### 如何在 Java 中补填调度 {#backfill-schedule}
+
+补填操作提前执行操作。这是当您需要执行错过或延迟的操作，或者想在预定时间之前测试 Workflow 时有用的命令。
+
+要在 Java 中补填调度的 Workflow 执行，请使用 `ScheduleHandle` 上的 `backfill()` 方法。
+
+```java
+ScheduleHandle handle = client.getHandle("schedule-id")
+
+Instant now = Instant.now();
+handle.backfill(
+    Arrays.asList(
+        new ScheduleBackfill(now.minusMillis(5500), now.minusMillis(2500)),
+        new ScheduleBackfill(now.minusMillis(2500), now)));
+```
+
+### 如何在 Java 中删除调度 {#delete-schedule}
+
+删除操作使您可以删除调度。删除调度不会影响由该调度启动的任何 Workflow。
+
+要在 Java 中删除调度的 Workflow 执行，请使用 `Schedule Handle` 上的 `delete()` 方法。
+
+```java
+ScheduleHandle handle = client.getHandle("schedule-id")
+handle.delete();
+```
+
+### 如何在 Java 中描述调度 {#describe-schedule}
+
+描述操作显示当前调度配置，包括有关过去、当前和未来 Workflow 运行的信息。当您想获取调度及其相关 Workflow 运行的详细视图时，此命令很有用。
+
+要在 Java 中描述调度的 Workflow 执行，请使用 `ScheduleHandle` 上的 `describe()` 方法。
+
+```java
+ScheduleHandle handle = client.getHandle("schedule-id")
+ScheduleDescription description = handle.describe();
+```
+
+### 如何在 Java 中列出调度 {#list-schedule}
+
+列出操作列出所有可用调度。当您想查看所有调度及其各自调度 ID 的列表时，此命令很有用。
+
+要列出所有调度，请使用 `ScheduleClient` 上的异步方法 `listSchedules()`。
+如果添加或删除了调度，列表中可能不会立即可用。
+
+```java
+Stream<ScheduleListDescription> scheduleStream = client.listSchedules();
+```
+
+### 如何在 Java 中暂停调度 {#pause-schedule}
+
+暂停操作使您可以暂停和取消暂停调度。暂停调度时，与该调度关联的所有未来 Workflow 运行都会暂时停止。当您由于维护或任何其他原因要暂时停止 Workflow 时，此命令很有用。
+
+要在 Java 中暂停调度的 Workflow 执行，请使用 `ScheduleHandle` 上的 `pause()` 方法。
+您可以向 `pause()` 方法传递一个 `note` 以提供暂停调度的原因。
+
+```java
+ScheduleHandle handle = client.getHandle("schedule-id")
+handle.pause("Pausing the schedule for now");
+```
+
+### 如何在 Java 中触发调度 {#trigger-schedule}
+
+触发操作使用给定调度触发立即操作。默认情况下，此操作受调度的重叠策略约束。当您想在计划时间之外执行 Workflow 时，此命令很有用。
+
+要在 Java 中触发调度的 Workflow 执行，请使用 `ScheduleHandle` 上的 `trigger()` 方法。
+
+```java
+ScheduleHandle handle = client.getHandle("schedule-id")
+handle.trigger();
+```
+
+### 如何在 Java 中更新调度 {#update-schedule}
+
+更新操作使您可以更新现有调度。当您需要修改调度的配置（如开始时间、结束时间或间隔）时，此命令很有用。
+
+创建一个接受 `ScheduleUpdateInput` 并返回 `ScheduleUpdate` 的函数。
+要更新调度，请使用回调从描述构建更新。
+以下示例更新调度以设置有限数量的操作。
+
+```java
+ScheduleHandle handle = client.getHandle("schedule-id")
+handle.update(
+    (ScheduleUpdateInput input) -> {
+      Schedule.Builder builder = Schedule.newBuilder(input.getDescription().getSchedule());
+      // 将调度设置为暂停状态以演示如何取消暂停调度
+      builder.setState(
+          ScheduleState.newBuilder()
+              .setLimitedAction(true)
+              .setRemainingActions(10)
+              .build());
+      return new ScheduleUpdate(builder.build());
+    });
+```
+
+## 如何在 Java 中设置 Cron 调度 {#cron-schedule}
+
+:::caution 不推荐使用 Cron 支持
+
+我们建议使用 [调度](https://docs.temporal.io/schedule) 而不是 Cron 作业。
+调度旨在提供更好的开发人员体验，包括更多配置选项以及更新或暂停运行中调度的能力。
+
+:::
+
+[Temporal Cron 作业](/cron-job) 是当在调用生成 Workflow 执行时提供 Cron 调度时发生的一系列 Workflow 执行。
+
+Cron 调度在调用生成 Workflow 执行时作为选项提供。
+
+使用 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例在客户端代码中使用 [`WorkflowOptions.Builder.setCronSchedule`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html) 设置 Cron 调度。
+
+设置 `setCronSchedule` 将 Workflow 执行更改为 Temporal Cron 作业。
+Cron 的默认时区是 UTC。
+
+- 类型：`String`
+- 默认值：无
+
+```java
+//为 YourWorkflowInterface 创建 Workflow stub
+YourWorkflowInterface workflow1 =
+    YourWorker.yourclient.newWorkflowStub(
+        YourWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("YourWF")
+                .setTaskQueue(YourWorker.TASK_QUEUE)
+                // 设置 Cron 调度
+                .setCronSchedule("* * * * *")
+                .build());
+```
+
+Temporal Workflow 调度 Cron 字符串遵循此格式：
+
+```
+┌───────────── minute (0 - 59)
+│ ┌───────────── hour (0 - 23)
+│ │ ┌───────────── day of the month (1 - 31)
+│ │ │ ┌───────────── month (1 - 12)
+│ │ │ │ ┌───────────── day of the week (0 - 6) (Sunday to Saturday)
+│ │ │ │ │
+* * * * *
+```
+
+有关更多详细信息，请参阅 [Cron 示例](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/hello/HelloCron.java)
+
+## 开始延迟 {#start-delay}
+
+**如何使用 Temporal Java SDK 的开始延迟来延迟 Workflow 执行的开始。**
+
+使用 `StartDelay` 将 Workflow 执行安排在特定的未来时间点，而不是重复调度。
+
+在客户端代码中创建 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例，并使用 `setStartDelay` 设置 `StartDelay`。
+
+```java
+//为 YourWorkflowInterface 创建 Workflow stub
+YourWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("YourWorkflow")
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                // 12 小时后启动 workflow
+                .setStartDelay(Duration.ofHours(12))
+                .build());
+```

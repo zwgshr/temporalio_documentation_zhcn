@@ -1,0 +1,102 @@
+---
+id: blob-size-limit-error
+title: 排查 payload 和 gRPC 消息大小限制错误
+sidebar_label: 消息大小限制错误
+description:
+  Temporal 对在 Workers 和 Temporal Service 之间传递的数据实施大小限制。了解 2 MB payload 限制和 4 MB gRPC 消息限制、它们的错误消息以及如何解决这些问题。
+toc_max_heading_level: 4
+keywords:
+  - error
+  - troubleshooting
+tags:
+  - Errors
+  - Failures
+---
+
+Temporal 对在 Temporal 客户端、Workers 和 Temporal Service 之间传递的数据实施大小限制。
+有两个不同的限制，每个都会产生不同的错误消息和行为，需要不同的解决方案：
+
+- [Payload 大小限制](#payload-size-limit)
+- [gRPC 消息大小限制](#grpc-message-size-limit)
+
+## Payload 大小限制 {#payload-size-limit}
+
+Temporal Service 对单个 payload 实施大小限制。在 Temporal Cloud 上此限制为 2 MB，但在自托管部署上可配置，默认值为 2 MB。[Payload](/dataconversion#payload) 表示 Workflow 和 Activity 的输入和输出的序列化二进制数据。
+
+### 错误消息
+
+错误消息取决于哪个操作携带了过大的 payload 以及正在使用的 SDK 版本。示例包括：
+
+- `WORKFLOW_TASK_FAILED_CAUSE_PAYLOADS_TOO_LARGE`
+- `[TMPRL1103] Attempted to upload payloads with size that exceeded the error limit.`
+- `BadScheduleActivityAttributes: ScheduleActivityTaskCommandAttributes.Input exceeds size limit`
+- `Complete result exceeds size limit`
+- `CompleteWorkflowExecutionCommandAttributes.Result exceeds size limit`
+- `WORKFLOW_TASK_FAILED_CAUSE_BAD_UPDATE_WORKFLOW_EXECUTION_MESSAGE`
+
+### 错误行为 {#payload-error-behavior}
+
+当 payload 超过大小限制时，行为取决于 SDK 版本。
+
+**Python SDK 1.23.0+：** SDK 使 Workflow Task 失败，原因为 `WORKFLOW_TASK_FAILED_CAUSE_PAYLOADS_TOO_LARGE`。Workflow 未被终止并保持打开状态，因此您可以部署修复并让 Workflow 继续。
+
+**所有其他 SDK 版本：** 行为取决于过大的 payload 是输入还是结果：
+
+- **输入（Workflow 输入、Activity 输入）：** Temporal Service 拒绝该命令并终止 Workflow。您需要解决问题并重启 Workflow。
+- **Activity 结果：** Temporal Service 拒绝 Activity 完成，Activity 会失败并报错。
+- **Workflow 结果：** Workflow 陷入重试循环。服务器拒绝 `CompleteWorkflowExecution` 命令，重放会产生相同的过大结果。
+
+### 如何解决
+
+1. 将大 payload 卸载到对象存储以降低超过 payload 大小限制的风险：
+   1. 在 Workflow 中传递对存储 payload 的引用，而不是实际数据。
+   2. 在执行过程中需要时从对象存储中检索 payload。
+
+   这被称为[声明检查模式](https://dataengineering.wiki/Concepts/Software+Engineering/Claim+Check+Pattern)。声明检查模式内置于 SDK 中作为[外部存储](/external-storage)，或者您可以使用自定义 [Payload Codec](/payload-codec) 实现您自己的声明检查模式。
+
+   这是避免达到 payload 大小限制最可靠的方法。对于有可能接收或返回大 payload 的 Workflow 和 Activity，即使它们目前仍在限制内，也请考虑实施声明检查模式。
+
+   :::tip 支持、稳定性和依赖信息
+
+   外部存储目前处于[预发布](/evaluate/development-production-features/release-stages#pre-release)阶段。
+   所有 API 都是实验性的，可能会有向后不兼容的更改。加入 [#large-payloads Slack 频道](https://temporalio.slack.com/archives/C09VA2DE15Y) 提供反馈或寻求帮助。
+
+   :::
+
+1. 对大 payload 使用压缩和[自定义 Payload Codec](/payload-codec)。这可能解决眼前的问题，但如果 payload 大小继续增长，问题可能会再次出现。
+
+## gRPC 消息大小限制 {#grpc-message-size-limit}
+
+Temporal 客户端、Workers 和 Temporal Service 之间的所有通信都使用 gRPC，它对每个请求实施 4 MB 限制。此限制适用于完整请求，包括所有 payload 数据和命令元数据。例如，当 Workflow 在单个 Workflow Task 中调度多个 Activity 时，Worker 发送一个包含所有这些命令及其输入的请求来调度 Activity。
+
+即使每个单独的 payload 都在 2 MB 以下，Workflow 也可能达到此限制。在同一个 Workflow Task 中调度多个具有中等大小输入的 Activity，或数百个带有小输入的 Activity，可能将组合请求超过 4 MB。Activity 结果也受此限制。
+
+### 错误消息
+
+错误消息取决于哪个操作携带了过大的 gRPC 消息以及正在使用的 SDK 版本。
+
+- `WORKFLOW_TASK_FAILED_CAUSE_GRPC_MESSAGE_TOO_LARGE`
+- `ScheduleToCloseTimeout`（仅限 Activity，见下方[错误行为](#grpc-error-behavior)）
+
+### 错误行为 {#grpc-error-behavior}
+
+当 gRPC 消息超过大小限制时，行为取决于 SDK 版本。
+
+**Python SDK 1.23.0+：** SDK 使 Workflow Task 失败，原因为 `WORKFLOW_TASK_FAILED_CAUSE_PAYLOADS_TOO_LARGE`。Workflow 未被终止并保持打开状态，因此您可以部署修复并让 Workflow 继续。对于 Activity，Activity 会失败并显示明确错误，而不是静默超时。
+
+**所有其他 SDK 版本：** 行为取决于过大的消息来源：
+
+- **Workflow Tasks：** Workflow 陷入不可见的重试循环。这发生在 Worker 完成 Workflow Task 时，它将 Workflow 生成的所有命令（如 Activity 调度及其输入）发送回 Temporal Service。如果组合大小超过 4 MB，SDK 会捕获 gRPC 错误并发送失败原因为 `WORKFLOW_TASK_FAILED_CAUSE_GRPC_MESSAGE_TOO_LARGE` 的 Workflow Task 响应。重放每次都会产生相同的过大请求，因此 Workflow 永远不会取得进展。
+
+- **Activity Tasks：** Activity 陷入重试循环或退出并显示 `ScheduleToCloseTimeout`。Activity 执行成功，但 Worker 无法通过 gRPC 传递过大的结果。服务器从未收到完成信号，因此 Activity 重试。每次重试都成功完成，但无法传递结果。Activity 重试直到 `ScheduleToCloseTimeout` 过期。如果没有设置 `ScheduleToCloseTimeout`，Activity 会无限重试直到 Workflow 被手动终止。`ResourceExhausted` gRPC 错误仅出现在 Worker 日志中。
+
+### 如何解决
+
+1. 将较大的命令批次分解为较小的批次：
+   - Workflow 级批处理：
+     1. 修改 Workflow 以较小批次处理 Activity 或子 Workflow。
+     2. 遍历每个批次，等待完成后再进行下一个。
+   - [Workflow Task](/tasks#workflow-task) 级批处理：
+     1. 在单个 Workflow Task 中以较小批次执行 Activity。
+     2. 在批次之间引入短暂暂停或睡眠。
+2. 如果请求较大是因为 payload 大小而非命令数量，请参阅 [Payload 大小限制](#payload-size-limit) 部分获取解决方案。

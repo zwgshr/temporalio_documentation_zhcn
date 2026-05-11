@@ -1,0 +1,87 @@
+---
+id: asynchronous-activity
+title: 异步 Activity 完成 - Java SDK
+sidebar_label: 异步 Activity 完成
+toc_max_heading_level: 4
+keywords:
+  - asynchronous-activity-completion
+tags:
+  - Activities
+  - Java SDK
+  - Temporal SDKs
+description: 使用 Temporal 在 Workflow 中异步完成 Activity。提供识别信息、使用 Temporal Client 并设置 complete() 方法的步骤。
+---
+
+本页面展示如何异步完成 Activity
+
+[异步 Activity 完成](/activity-execution#asynchronous-activity-completion) 使 Activity 函数能够在 Activity 执行完成之前返回。
+
+需要遵循三个步骤：
+
+1. Activity 向外部系统提供完成 Activity 执行所需的识别信息。
+   识别信息可以是 [Task Token](/activity-execution#task-token)，或者是命名空间、Workflow Id 和 Activity Id 的组合。
+2. Activity 函数以表明它正在等待外部系统完成的方式完成。
+3. 使用 Temporal Client 心跳并完成 Activity。
+
+要异步完成 Activity，请将 [`ActivityCompletionClient`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/ActivityCompletionClient.html) 接口设置为 `complete()` 方法。
+
+```java
+    @Override
+    public String composeGreeting(String greeting, String name) {
+
+      // Get the activity execution context
+      ActivityExecutionContext context = Activity.getExecutionContext();
+
+      // Set a correlation token that can be used to complete the activity asynchronously
+      byte[] taskToken = context.getTaskToken();
+
+      /**
+       * For the example we will use a {@link java.util.concurrent.ForkJoinPool} to execute our
+       * activity. In real-life applications this could be any service. The composeGreetingAsync
+       * method is the one that will actually complete workflow action execution.
+       */
+      ForkJoinPool.commonPool().execute(() -> composeGreetingAsync(taskToken, greeting, name));
+      context.doNotCompleteOnReturn();
+
+      // Since we have set doNotCompleteOnReturn(), the workflow action method return value is
+      // ignored.
+      return "ignored";
+    }
+
+    // Method that will complete action execution using the defined ActivityCompletionClient
+    private void composeGreetingAsync(byte[] taskToken, String greeting, String name) {
+      String result = greeting + " " + name + "!";
+
+      // Complete our workflow activity using ActivityCompletionClient
+      completionClient.complete(taskToken, result);
+    }
+  }
+```
+
+或者，在 Activity 执行期间调用 [`doNotCompleteOnReturn()`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/activity/ActivityExecutionContext.html#doNotCompleteOnReturn()) 方法。
+
+```java
+    @Override
+    public String composeGreeting(String greeting, String name) {
+
+      // Get the activity execution context
+      ActivityExecutionContext context = Activity.getExecutionContext();
+
+      // Set a correlation token that can be used to complete the activity asynchronously
+      byte[] taskToken = context.getTaskToken();
+
+      /**
+       * For the example we will use a {@link java.util.concurrent.ForkJoinPool} to execute our
+       * activity. In real-life applications this could be any service. The composeGreetingAsync
+       * method is the one that will actually complete workflow action execution.
+       */
+      ForkJoinPool.commonPool().execute(() -> composeGreetingAsync(taskToken, greeting, name));
+      context.doNotCompleteOnReturn();
+
+      // Since we have set doNotCompleteOnReturn(), the workflow action method return value is
+      // ignored.
+      return "ignored";
+    }
+```
+
+当在 Activity 执行期间调用此方法时，Activity 执行在其方法返回时不会完成。

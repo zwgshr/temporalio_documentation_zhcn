@@ -1,0 +1,346 @@
+---
+id: execution
+title: 活动执行 - Go SDK
+description: 展示如何使用 Go SDK 执行活动
+sidebar_label: 活动执行
+slug: /develop/go/activities/execution
+toc_max_heading_level: 3
+tags:
+  - Go SDK
+  - Temporal SDKs
+  - Activity
+---
+
+## 如何启动活动执行 {#activity-execution}
+
+生成 [活动执行](/activity-execution) 的调用在 [工作流定义](/workflow-definition) 内编写。
+调用生成活动执行会产生 [ScheduleActivityTask](/references/commands#scheduleactivitytask) Command。
+这会在您的工作流执行事件历史中产生三组与 [活动任务](/tasks#activity-task) 相关的事件（[ActivityTaskScheduled](/references/events#activitytaskscheduled)、[ActivityTaskStarted](/references/events#activitytaskstarted) 和 ActivityTask[Closed]）。
+
+活动实现的单个实例在多个并发活动调用之间共享。
+活动实现代码应该是幂等的。
+
+通过调用参数传递或通过返回值返回给活动的值会记录在执行历史中。
+当工作流状态需要恢复时，整个执行历史会从 Temporal Service 传输到工作流 Worker。
+因此，过大的执行历史可能会对工作流的性能产生不利影响。
+
+因此，请注意通过活动调用参数或返回值传输的数据量。
+否则，活动实现没有其他限制。
+
+    要生成 [活动执行](/activity-execution)，请在您的工作流定义中调用 [`ExecuteActivity()`](https://pkg.go.dev/go.temporal.io/sdk/workflow#ExecuteActivity)。
+    该 API 可从 [`go.temporal.io/sdk/workflow`](https://pkg.go.dev/go.temporal.io/sdk/workflow) 包获取。
+    `ExecuteActivity()` API 调用需要 `workflow.Context` 实例、活动函数名称以及要传递给活动执行的任何变量。
+        活动函数名称可以作为变量对象（不带引号）或字符串提供。
+        传递实际函数对象的好处是框架可以针对活动定义验证参数。
+        `ExecuteActivity` 调用返回一个 Future，可用于获取活动执行的结果。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/yourapp/your_workflow_definition_dacx.go">
+    查看源代码
+  </a>{' '}
+  在其余应用程序代码的上下文中。
+</div>
+
+```go
+func YourWorkflowDefinition(ctx workflow.Context, param YourWorkflowParam) (*YourWorkflowResultObject, error) {
+    // 为活动执行设置选项。
+    // 需要指定开始到关闭超时或调度到关闭超时之一。
+    // 未指定任务队列将默认为父工作流任务队列。
+    activityOptions := workflow.ActivityOptions{
+        StartToCloseTimeout: 10 * time.Second,
+    }
+    ctx = workflow.WithActivityOptions(ctx, activityOptions)
+    activityParam := YourActivityParam{
+        ActivityParamX: param.WorkflowParamX,
+        ActivityParamY: param.WorkflowParamY,
+    }
+    // 使用 nil struct 指针调用作为 struct 一部分的活动。
+    var a *YourActivityObject
+    // 执行活动并等待结果。
+    var activityResult YourActivityResultObject
+    err := workflow.ExecuteActivity(ctx, a.YourActivityDefinition, activityParam).Get(ctx, &activityResult)
+    if err != nil {
+        return nil, err
+    }
+// ...
+}
+```
+
+### 如何设置所需的活动超时 {#required-timeout}
+
+活动执行语义依赖于多个参数。
+唯一需要设置的是 [调度到关闭超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout) 或 [开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout) 之一。
+这些值在活动选项中设置。
+
+要在 Go 中设置活动超时，请从 `go.temporal.io/sdk/workflow` 包创建 `ActivityOptions` 实例，设置活动超时字段，然后使用 `WithActivityOptions()` API 将选项应用到 `workflow.Context` 实例。
+
+可用的超时：
+
+- `StartToCloseTimeout`
+- `ScheduleToClose`
+- `ScheduleToStartTimeout`
+
+```go
+activityOptions := workflow.ActivityOptions{
+  // 设置活动超时持续时间
+  ScheduleToCloseTimeout: 10 * time.Second,
+  // StartToCloseTimeout: 10 * time.Second,
+  // ScheduleToStartTimeout: 10 * time.Second,
+}
+ctx = workflow.WithActivityOptions(ctx, activityOptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```
+
+### Go ActivityOptions 参考 {#activity-options-reference}
+
+从 `go.temporal.io/sdk/workflow` 包创建 [`ActivityOptions`](https://pkg.go.dev/go.temporal.io/sdk/workflow#ActivityOptions) 实例，并使用 [`WithActivityOptions()`](https://pkg.go.dev/go.temporal.io/sdk/workflow#WithActivityOptions) 将其应用到 `workflow.Context` 实例。
+
+然后将 `workflow.Context` 实例传递给 `ExecuteActivity()` 调用。
+
+| 字段                                                       | 必需                             | 类型                                                                           |
+| -------------------------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------- |
+| [`ActivityID`](#activityid)                               | 否                               | `string`                                                                      |
+| [`TaskQueueName`](#taskqueuename)                         | 否                               | `string`                                                                      |
+| [`ScheduleToCloseTimeout`](#scheduletoclosetimeout)        | 是（或 `StartToCloseTimeout`）    | `time.Duration`                                                               |
+| [`ScheduleToStartTimeout`](#scheduletostarttimeout)        | 否                               | `time.Duration`                                                               |
+| [`StartToCloseTimeout`](#scheduletoclosetimeout)          | 是（或 `ScheduleToCloseTimeout`） | `time.Duration`                                                               |
+| [`HeartbeatTimeout`](#heartbeattimeout)                    | 否                               | `time.Duration`                                                               |
+| [`WaitForCancellation`](#waitforcancellation)              | 否                               | `bool`                                                                        |
+| [`OriginalTaskQueueName`](#originaltaskqueuename)          | 否                               | `string`                                                                      |
+| [`RetryPolicy`](#retrypolicy)                             | 否                               | [`RetryPolicy`](https://pkg.go.dev/go.temporal.io/sdk/temporal#RetryPolicy) |
+
+#### ActivityID
+
+- 类型：`string`
+- 默认值：无
+
+```go
+activityOptions := workflow.ActivityOptions{
+  ActivityID: "your-activity-id",
+}
+ctx = workflow.WithActivityOptions(ctx, activityOptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```
+
+- [什么是活动 ID](/activity-execution#activity-id)
+
+#### TaskQueueName
+
+- 类型：`string`
+- 默认值：从工作流继承任务队列名称
+
+```go
+activityOptions := workflow.ActivityOptions{
+  TaskQueueName: "your-task-queue-name",
+}
+ctx = workflow.WithActivityOptions(ctx, activityOptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```
+
+- [什么是任务队列](/task-queue)
+
+#### ScheduleToCloseTimeout
+
+要设置 [调度到关闭超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout)，请从 `go.temporal.io/sdk/workflow` 包创建 `ActivityOptions` 实例，设置 `ScheduleToCloseTimeout` 字段，然后使用 `WithActivityOptions()` API 将选项应用到 `workflow.Context` 实例。
+
+必须设置此超时或 `StartToCloseTimeout` 之一。
+
+- 类型：`time.Duration`
+- 默认值：∞（无穷大 - 无限制）
+
+```go
+activityOptions := workflow.ActivityOptions{
+  ScheduleToCloseTimeout: 10 * time.Second,
+}
+ctx = workflow.WithActivityOptions(ctx, activityOptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```
+
+#### ScheduleToStartTimeout
+
+要设置 [调度到开始超时](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout)，请从 `go.temporal.io/sdk/workflow` 包创建 `ActivityOptions` 实例，设置 `ScheduleToStartTimeout` 字段，然后使用 `WithActivityOptions()` API 将选项应用到 `workflow.Context` 实例。
+
+- 类型：`time.Duration`
+- 默认值：∞（无穷大 - 无限制）
+
+```go
+activityOptions := workflow.ActivityOptions{
+  ScheduleToStartTimeout: 10 * time.Second,
+}
+ctx = workflow.WithActivityOptions(ctx, activityOptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```
+
+#### StartToCloseTimeout
+
+要设置 [开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)，请从 `go.temporal.io/sdk/workflow` 包创建 `ActivityOptions` 实例，设置 `StartToCloseTimeout` 字段，然后使用 `WithActivityOptions()` API 将选项应用到 `workflow.Context` 实例。
+
+必须设置此超时或 `ScheduleToCloseTimeout` 之一。
+
+- 类型：`time.Duration`
+- 默认值：与 `ScheduleToCloseTimeout` 相同
+
+```go
+activityOptions := workflow.ActivityOptions{
+  StartToCloseTimeout: 10 * time.Second,
+}
+ctx = workflow.WithActivityOptions(ctx, activityOptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```
+
+#### HeartbeatTimeout
+
+要设置 [心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout)，请从 `go.temporal.io/sdk/workflow` 包创建 `ActivityOptions` 实例，设置 `HeartbeatTimeout` 字段，然后使用 `WithActivityOptions()` API 将选项应用到 `workflow.Context` 实例。
+
+```go
+activityOptions := workflow.ActivityOptions{
+  HeartbeatTimeout: 10 * time.Second,
+}
+ctx = workflow.WithActivityOptions(ctx, activityOptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```
+
+#### WaitForCancellation
+
+如果为 `true`，则在有取消请求时活动执行将完成执行。
+
+- 类型：`bool`
+- 默认值：`false`
+
+```go
+activityOptions := workflow.ActivityOptions{
+  WaitForCancellation: false,
+}
+ctx = workflow.WithActivityOptions(ctx, activityOptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```
+
+#### OriginalTaskQueueName
+
+```go
+activityOptions := workflow.ActivityOptions{
+  OriginalTaskQueueName: "your-original-task-queue-name",
+}
+ctx = workflow.WithActivityOptions(ctx, activityOptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```
+
+#### RetryPolicy
+
+要设置 [RetryPolicy](/encyclopedia/retry-policies)，请从 `go.temporal.io/sdk/workflow` 包创建 `ActivityOptions` 实例，设置 `RetryPolicy` 字段，然后使用 `WithActivityOptions()` API 将选项应用到 `workflow.Context` 实例。
+
+- 类型：[`RetryPolicy`](https://pkg.go.dev/go.temporal.io/sdk/temporal#RetryPolicy)
+- 默认值：
+
+```go
+retryPolicy := &temporal.RetryPolicy{
+  InitialInterval:    time.Second,
+  BackoffCoefficient: 2.0,
+  MaximumInterval:    time.Second * 100, // 100 * InitialInterval
+  MaximumAttempts:    0, // 无限
+  NonRetryableErrorTypes: []string, // 空
+}
+```
+
+在此处提供重试策略是一种自定义，会覆盖单个字段默认值。
+
+```go
+retryPolicy := &temporal.RetryPolicy{
+  InitialInterval:    time.Second,
+  BackoffCoefficient: 2.0,
+  MaximumInterval:    time.Second * 100,
+}
+
+activityOptions := workflow.ActivityOptions{
+  RetryPolicy: retryPolicy,
+}
+ctx = workflow.WithActivityOptions(ctx, activityOptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```
+
+### 如何获取活动执行的结果 {#get-activity-results}
+
+生成 [活动执行](/activity-execution) 的调用会产生 [ScheduleActivityTask](/references/commands#scheduleactivitytask) Command，并向工作流提供一个 Awaitable。
+工作流执行可以阻止进度直到结果通过 Awaitable 可用，或者继续进行并在结果可用时利用结果。
+
+`ExecuteActivity` API 调用返回一个具有以下两个方法的 [`workflow.Future`](https://pkg.go.dev/go.temporal.io/sdk/workflow#Futures) 实例：
+
+- `Get()`：获取传递给活动执行的 `workflow.Context` 实例和一个指针作为参数。
+  与指针关联的变量将填充活动执行结果。
+  此调用会阻塞直到结果可用。
+- `IsReady()`：当活动执行结果准备好时返回 `true`。
+
+在 `workflow.Future` 实例上调用 `Get()` 方法以获取活动执行的结果。
+结果参数的类型必须与活动函数声明的返回值类型匹配。
+
+```go
+func YourWorkflowDefinition(ctx workflow.Context, param YourWorkflowParam) (YourWorkflowResponse, error) {
+ // ...
+ future := workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam)
+ var yourActivityResult YourActivityResult
+ if err := future.Get(ctx, &yourActivityResult); err != nil {
+   // ...
+ }
+ // ...
+}
+```
+
+首先使用 `IsReady()` 方法确保 `Get()` 调用不会导致工作流执行等待结果。
+
+```go
+func YourWorkflowDefinition(ctx workflow.Context, param YourWorkflowParam) (YourWorkflowResponse, error) {
+ // ...
+ future := workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam)
+ // ...
+ if(future.IsReady()) {
+   var yourActivityResult YourActivityResult
+   if err := future.Get(ctx, &yourActivityResult); err != nil {
+     // ...
+   }
+ }
+ // ...
+}
+```
+
+在工作流中调用多个活动执行是惯用法的。
+因此，阻止活动执行结果或继续执行其他逻辑并在稍后检查活动执行结果也是惯用法的。

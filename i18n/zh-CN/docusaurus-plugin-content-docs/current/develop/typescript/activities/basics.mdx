@@ -1,0 +1,213 @@
+---
+id: basics
+title: Activity 基础 - TypeScript SDK
+description: 展示如何使用 TypeScript SDK 创建 Activity
+sidebar_label: Activity 基础
+slug: /develop/typescript/activities/basics
+toc_max_heading_level: 3
+tags:
+  - TypeScript SDK
+  - Temporal SDKs
+  - Activity
+---
+
+## 如何开发 Activity {#develop-activities}
+
+Workflow 的主要功能之一是编排 Activity 的执行。Activity 是一个普通函数或方法执行，旨在执行单一、定义良好的操作（无论是短时还是长时运行），例如查询数据库、调用第三方 API 或转码媒体文件。Activity 可以与 Temporal Platform 外部的世界交互，也可以使用 Temporal Client 与 Temporal Service 交互。要让 Workflow 能够执行 Activity，必须定义 [Activity 定义](/activity-definition)。
+
+- Activity 在标准 Node.js 环境中执行。
+- Activity 不能与 Workflow 在同一文件中，必须单独注册。
+- Activity 可能会被重复重试，因此您可能需要使用幂等性密钥来处理关键副作用。
+
+Activity **就是函数**。以下是一个接受字符串参数并返回字符串的 Activity。
+
+<!--SNIPSTART typescript-activity-fn -->
+[snippets/src/activities.ts](https://github.com/temporalio/samples-typescript/blob/main/snippets/src/activities.ts)
+```ts
+export async function greet(name: string): Promise<string> {
+  return `👋 Hello, ${name}!`;
+}
+```
+<!--SNIPEND-->
+
+## 如何开发 Activity 参数 {#activity-parameters}
+
+[Activity 定义](/activity-definition) 支持的参数总数没有明确限制。但是，编码到 gRPC 消息 Payload 中的数据大小是有限制的。
+
+单个参数的最大大小限制为 2 MB。gRPC 消息的总大小（包括所有参数）限制为最大 4 MB。
+
+另外，请记住所有 Payload 数据都会被记录到 [Workflow 执行事件历史](/workflow-execution/event#event-history) 中，较大的事件历史会影响 Worker 性能。这是因为整个事件历史可能会随着 [Workflow Task](/tasks#workflow-task) 一起传输到 Worker 进程。
+
+{/* TODO link to gRPC limit section when available */}
+
+某些 SDK 需要您传递上下文对象，有些则不需要。当涉及到您的应用数据（即序列化和编码到 Payload 中的数据）时，我们建议您使用一个对象作为包装参数，封装传递给 Activity 的应用数据。这样您就可以更改传递给 Activity 的数据，而不会破坏函数或方法签名。
+
+以下 Activity 接受一个类型为 `string` 的 `name` 参数。
+
+<!--SNIPSTART typescript-activity-fn -->
+[snippets/src/activities.ts](https://github.com/temporalio/samples-typescript/blob/main/snippets/src/activities.ts)
+```ts
+export async function greet(name: string): Promise<string> {
+  return `👋 Hello, ${name}!`;
+}
+```
+<!--SNIPEND-->
+
+## 如何定义 Activity 返回值 {#activity-return-values}
+
+Activity 返回的所有数据必须是可序列化的。
+
+Activity 返回值受 Temporal 中的 Payload 大小限制。默认 Payload 大小限制为 2MB，事件历史事务中任何 gRPC 消息大小的硬限制为 4MB（请参阅 [Cloud 限制](https://docs.temporal.io/cloud/limits#per-message-grpc-limit)）。请记住，所有返回值都会被记录到 [Workflow 执行事件历史](/workflow-execution/event#event-history) 中。
+
+在 TypeScript 中，返回值始终是一个 Promise。
+
+在以下示例中，`Promise<string>` 是返回值。
+
+```typescript
+export async function greet(name: string): Promise<string> {
+  return `👋 Hello, ${name}!`;
+}
+```
+
+## 如何自定义 Activity 类型 {#activity-type}
+
+Activity 有一个类型，称为 Activity 名称。以下示例演示如何为您的 Activity 类型设置自定义名称。
+
+您可以在向 Worker 注册 Activity 时自定义 Activity 的名称。在以下示例中，Activity 名称为 `activityFoo`。
+
+<!--SNIPSTART typescript-custom-activity-type -->
+[snippets/src/worker-activity-type-custom.ts](https://github.com/temporalio/samples-typescript/blob/main/snippets/src/worker-activity-type-custom.ts)
+```ts
+import { Worker } from '@temporalio/worker';
+import { greet } from './activities';
+
+async function run() {
+  const worker = await Worker.create({
+    workflowsPath: require.resolve('./workflows'),
+    taskQueue: 'snippets',
+    activities: {
+      activityFoo: greet,
+    },
+  });
+
+  await worker.run();
+}
+```
+<!--SNIPEND-->
+
+## Activity 的重要设计模式 {#activity-design-patterns}
+
+以下是使用我们的 Activity API 的一些重要（且经常被请求的）模式。这些模式解决了常见的需求和使用场景。
+
+### 在 Activity 函数中共享依赖（依赖注入）
+
+因为 Activity **就是函数**，您也可以创建用于创建 Activity 的函数。这是一个有用的模式，可以使用闭包来执行以下操作：
+
+- 存储昂贵的依赖项以供共享，例如数据库连接。
+- 将密钥（如环境变量）从 Worker 注入到 Activity。
+
+<!--SNIPSTART typescript-activity-with-deps-->
+[activities-dependency-injection/src/activities.ts](https://github.com/temporalio/samples-typescript/blob/main/activities-dependency-injection/src/activities.ts)
+```ts
+export interface DB {
+  get(key: string): Promise<string>;
+}
+
+export const createActivities = (db: DB) => ({
+  async greet(msg: string): Promise<string> {
+    const name = await db.get('name'); // simulate read from db
+    return `${msg}: ${name}`;
+  },
+  async greet_es(mensaje: string): Promise<string> {
+    const name = await db.get('name'); // simulate read from db
+    return `${mensaje}: ${name}`;
+  },
+});
+```
+<!--SNIPEND-->
+
+<details>
+  <summary>查看完整示例</summary>
+
+当您在 Worker 中注册这些时，按如下方式传递共享依赖：
+
+<!--SNIPSTART typescript-activity-deps-worker {"enable_source_link": false}-->
+```ts
+import { createActivities } from './activities';
+
+async function run() {
+  // Mock DB connection initialization in Worker
+  const db = {
+    async get(_key: string) {
+      return 'Temporal';
+    },
+  };
+
+  const worker = await Worker.create({
+    taskQueue: 'dependency-injection',
+    workflowsPath: require.resolve('./workflows'),
+    activities: createActivities(db),
+  });
+
+  await worker.run();
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+```
+<!--SNIPEND-->
+
+因为 Activity 始终通过名称引用，所以在 Workflow 内部它们可以像普通函数一样被代理，尽管类型需要一些调整：
+
+<!--SNIPSTART typescript-activity-deps-workflow-->
+[activities-dependency-injection/src/workflows.ts](https://github.com/temporalio/samples-typescript/blob/main/activities-dependency-injection/src/workflows.ts)
+```ts
+import type { createActivities } from './activities';
+
+// Note usage of ReturnType<> generic since createActivities is a factory function
+const { greet, greet_es } = proxyActivities<ReturnType<typeof createActivities>>({
+  startToCloseTimeout: '30 seconds',
+});
+```
+<!--SNIPEND-->
+
+</details>
+
+### 同时导入多个 Activity
+
+如果希望多个 Activity 共享相同的超时、重试和选项，您可以从同一个 `proxyActivities` 调用中代理它们：
+
+```ts
+export async function Workflow(name: string): Promise<string> {
+  // destructuring multiple activities with the same options
+  const { act1, act2, act3 } = proxyActivities<typeof activities>();
+  /* activityOptions */
+  await act1();
+  await Promise.all([act2, act3]);
+}
+```
+
+### 动态引用 Activity
+
+因为 Activity 仅通过字符串名称引用，您可以根据需要动态引用它们：
+
+```js
+export async function DynamicWorkflow(activityName, ...args) {
+  const acts = proxyActivities(/* activityOptions */);
+
+  // these are equivalent
+  await acts.activity1();
+  await acts['activity1']();
+
+  // dynamic reference to activities using activityName
+  let result = await acts[activityName](...args);
+}
+```
+
+这里仍然支持类型安全，但我们鼓励您验证和处理 Activity 名称的不匹配。无效的 Activity 名称会导致 `NotFoundError`，错误消息如下：
+
+```
+ApplicationFailure: Activity function actC is not registered on this Worker, available activities: ["actA", "actB"]
+```

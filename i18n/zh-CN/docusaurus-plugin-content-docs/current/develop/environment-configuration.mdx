@@ -1,0 +1,467 @@
+---
+id: environment-configuration
+title: 环境配置
+sidebar_label: 环境配置
+description: 使用环境变量和 TOML 配置文件配置 Temporal Client
+tags:
+  - Temporal Client
+  - Configuration
+  - Environment Variables
+  - TOML
+---
+
+import { LANGUAGE_TAB_GROUP, getLanguageLabel } from '@site/src/constants/languageTabs';
+import SdkTabs from '@site/src/components';
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+Temporal CLI 和 SDK 支持使用环境变量和 TOML 配置文件配置 Temporal Client，而不是在代码中以编程方式设置连接选项。这将连接设置与应用程序逻辑分离，使得在不更改代码的情况下更轻松地管理不同环境（如开发、预生产和生产）。
+
+有关所有可用配置设置、其对应的环境变量和 TOML 文件路径的列表，请参阅 [Temporal Client 环境配置参考文档](../references/client-environment-configuration)。
+
+## 配置方法
+
+您可以使用 TOML 文件、环境变量或两者结合来配置客户端。配置按以下优先级顺序加载：
+
+1. 环境变量：这些具有最高优先级。如果环境变量定义了某个设置，它将始终覆盖配置文件中的任何值。这使得在动态环境中提供 secrets 变得容易。
+2. TOML 配置文件：TOML 文件可用于定义一个或多个配置配置文件。该文件通过按顺序检查以下来源来定位：
+   1. `TEMPORAL_CONFIG_FILE` 环境变量指定的路径。
+   2. 操作系统的默认配置路径：
+      - Linux：`~/.config/temporalio/temporal.toml`
+      - macOS：`$HOME/Library/Application Support/temporalio/temporal.toml`
+      - Windows：`%AppData%\temporalio\temporal.toml`
+
+## TOML 文件配置
+
+您可以使用配置配置文件在单个文件中维护不同环境的单独配置。Temporal client 使用 `default` 配置文件，除非您通过 `TEMPORAL_PROFILE` 环境变量或在 SDK 的加载选项中指定另一个。如果请求的配置文件不存在，应用程序将返回错误。
+
+以下是一个定义了两个配置文件的 `temporal.toml` 文件示例：`default` 用于本地开发，`prod` 用于生产。
+
+```toml
+# Default profile for local development
+[profile.default]
+address = "localhost:7233"
+namespace = "default"
+
+# Optional: Add custom gRPC headers
+[profile.default.grpc_meta]
+my-custom-header = "development-value"
+trace-id = "dev-trace-123"
+
+# Production profile for Temporal Cloud
+[profile.prod]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+api_key = "your-api-key-here"
+
+# TLS configuration for production
+[profile.prod.tls]
+# TLS is auto-enabled when this TLS config or API key is present, but you can configure it explicitly
+# disabled = false
+# Use certificate files for mTLS
+client_cert_path = "/etc/temporal/certs/client.pem"
+client_key_path = "/etc/temporal/certs/client.key"
+
+# Custom headers for production
+[profile.prod.grpc_meta]
+environment = "production"
+service-version = "v1.2.3"
+
+# Staging profile with inline certificate data
+[profile.staging]
+address = "staging.temporal.example.com:7233"
+namespace = "staging"
+
+[profile.staging.tls]
+# Example of providing certificate data directly (base64 or PEM format)
+client_cert_data = """-----BEGIN CERTIFICATE-----
+MIICertificateDataHere...
+-----END CERTIFICATE-----"""
+client_key_data = """[REDACTED PRIVATE KEY]"""
+```
+
+## CLI 集成
+
+Temporal CLI 工具包含 `temporal config` 命令，允许您读取和写入 TOML 配置文件。这提供了一种管理连接配置文件的便捷方法，无需手动编辑文件。有关更多详细信息，请参阅 [Temporal CLI 参考文档 - `temporal config`](../cli/config.mdx)。
+
+- `temporal config get <property>`：从当前配置文件读取特定值。
+- `temporal config set <property> <value>`：在当前配置文件中设置属性。
+- `temporal config delete <property>`：从当前配置文件中删除属性。
+- `temporal config list`：列出配置文件中所有可用的配置文件。
+
+这些 CLI 命令直接操作 `temporal.toml` 文件。这与 SDK 不同，SDK 仅在运行时从文件和环境中读取以建立客户端连接。您可以使用 `--profile` 标志选择 CLI 要使用的配置文件。例如，`temporal --profile prod ...`。
+
+以下代码块提供了为本地开发和 Temporal Cloud 设置 CLI 配置文件的复制粘贴友好示例。
+
+<Tabs groupId="cli-profile-setup" defaultValue="api-key-basic">
+  <TabItem value="api-key-basic" label="Local + Prod with Cloud API key">
+
+此示例展示如何为本地开发设置默认配置文件，以及使用 API 密钥的 `prod` 配置文件用于 Temporal Cloud。
+
+```bash
+# (Optional) initialize the default profile for local development
+temporal config set --prop address --value "localhost:7233"
+temporal config set --prop namespace --value "default"
+
+# Configure a Temporal Cloud profile that authenticates with an API key
+temporal --profile prod config set --prop address --value "<region>.<cloud_provider>.api.temporal.io:7233"
+temporal --profile prod config set --prop namespace --value "<namespace_id>.<account_id>"
+temporal --profile prod config set --prop api_key --value "<your-api-key>"
+```
+
+  </TabItem>
+  <TabItem value="api-key-advanced" label="API key + advanced options">
+
+此示例展示如何设置具有 TLS 覆盖和自定义 gRPC 元数据的高级 Temporal Cloud 配置文件。
+
+```bash
+# Base API key properties (replace the placeholders)
+temporal --profile prod config set --prop address --value "<region>.<cloud_provider>.api.temporal.io:7233"
+temporal --profile prod config set --prop namespace --value "<namespace_id>.<account_id>"
+temporal --profile prod config set --prop api_key --value "<your-api-key>"
+
+# Optional TLS overrides (only needed when you must pin certs or tweak SNI)
+temporal --profile prod config set --prop tls.server_name --value "<namespace_id>.<account_id>"
+temporal --profile prod config set --prop tls.ca_cert_path --value "/path/to/ca.pem"
+
+# Optional gRPC metadata for observability or routing
+temporal --profile prod config set --prop grpc_meta.environment --value "production"
+temporal --profile prod config set --prop grpc_meta.service-version --value "v1.2.3"
+```
+
+  </TabItem>
+</Tabs>
+
+## 加载配置文件和环境变量
+
+如果您不指定配置文件，SDK 将加载 `default` 配置文件和环境变量。如果您没有设置 `TEMPORAL_CONFIG_FILE`，SDK 将在默认位置查找配置文件。有关操作系统的默认位置，请参阅[配置方法](#configuration-methods)。
+
+无论您选择加载哪个配置文件，当您使用环境配置包中的 API 加载 Temporal Client 连接选项时，始终会加载环境变量。它们始终优先于配置文件中的 TOML 文件设置。
+
+<SdkTabs hideUnsupportedLanguages>
+  <SdkTabs.Python>
+
+要使用 Python 加载 `default` 配置文件以及任何环境变量，请使用 `temporalio.envconfig` 包中的 `ClientConfigProfile.load()` 方法。
+
+```python {7-8}
+import asyncio
+from temporalio.client import Client
+from temporalio.envconfig import ClientConfigProfile
+
+async def main():
+    # Load the "default" profile from default locations and environment variables.
+    default_profile = ClientConfigProfile.load()
+    connect_config = default_profile.to_client_connect_config()
+
+    # Connect to the client using the loaded configuration.
+    client = await Client.connect(**connect_config)
+    print(f"✅ Client connected to {client.service_client.config.target_host} in namespace '{client.namespace}'")
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+  </SdkTabs.Python>
+  <SdkTabs.Go>
+
+要使用 Go 加载 `default` 配置文件以及任何环境变量，请使用 `temporalio.envconfig` 包中的 `envconfig.MustLoadDefaultClientOptions()` 函数。
+
+```go {13}
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/contrib/envconfig"
+)
+
+func main() {
+	// Loads the "default" profile from the standard location and environment variables.
+	c, err := client.Dial(envconfig.MustLoadDefaultClientOptions())
+	if err != nil {
+		log.Fatalf("Failed to create client: %v", err)
+	}
+	defer c.Close()
+
+	fmt.Printf("✅ Connected to Temporal Service")
+}
+```
+
+  </SdkTabs.Go>
+  <SdkTabs.Ruby>
+
+要使用 Ruby 加载 `default` 配置文件以及任何环境变量，请使用 `temporalio.env_config` 包中的 `EnvConfig::ClientConfig.load_client_connect_options()` 方法。
+
+```Ruby {16-18}
+require 'temporalio/client'
+require 'temporalio/env_config'
+
+def main
+  puts '--- Loading default profile from config.toml ---'
+
+  # For this sample to be self-contained, we explicitly provide the path to
+  # the config.toml file included in this directory.
+  # By default though, the config.toml file will be loaded from
+  # ~/.config/temporalio/temporal.toml (or the equivalent standard config directory on your OS).
+  config_file = File.join(__dir__, 'config.toml')
+
+  # load_client_connect_options is a helper that loads a profile and prepares
+  # the configuration for Client.connect. By default, it loads the
+  # "default" profile.
+  args, kwargs = Temporalio::EnvConfig::ClientConfig.load_client_connect_options(
+    config_source: Pathname.new(config_file)
+  )
+
+  puts "Loaded 'default' profile from #{config_file}."
+  puts "  Address: #{args[0]}"
+  puts "  Namespace: #{args[1]}"
+  puts "  gRPC Metadata: #{kwargs[:rpc_metadata]}"
+
+  puts "\nAttempting to connect to client..."
+  begin
+    client = Temporalio::Client.connect(*args, **kwargs)
+    puts '✅ Client connected successfully!'
+    sys_info = client.workflow_service.get_system_info(Temporalio::Api::WorkflowService::V1::GetSystemInfoRequest.new)
+    puts "✅ Successfully verified connection to Temporal server!\n#{sys_info}"
+  rescue StandardError => e
+    puts "❌ Failed to connect: #{e}"
+  end
+end
+```
+
+  </SdkTabs.Ruby>
+
+  <SdkTabs.DotNet>
+
+要使用 .NET C# 加载 `default` 配置文件以及任何环境变量，请使用 `Temporalio.Client.EnvConfig` 包中的 `ClientEnvConfig.LoadClientConnectOptions()` 方法。
+
+```csharp {22,27-30}
+using Temporalio.Client;
+using Temporalio.Client.EnvConfig;
+
+namespace TemporalioSamples.EnvConfig;
+
+/// <summary>
+/// Sample demonstrating loading the default environment configuration profile
+/// from a TOML file.
+/// </summary>
+public static class LoadFromFile
+{
+    public static async Task RunAsync()
+    {
+        Console.WriteLine("--- Loading default profile from config.toml ---");
+
+        try
+        {
+            // For this sample to be self-contained, we explicitly provide the path to
+            // the config.toml file included in this directory.
+            // By default though, the config.toml file will be loaded from
+            // ~/.config/temporalio/temporal.toml (or the equivalent standard config directory on your OS).
+            var configFile = Path.Combine(Directory.GetCurrentDirectory(), "config.toml");
+
+            // LoadClientConnectOptions is a helper that loads a profile and prepares
+            // the config for TemporalClient.ConnectAsync. By default, it loads the
+            // "default" profile.
+            var connectOptions = ClientEnvConfig.LoadClientConnectOptions(new ClientEnvConfig.ProfileLoadOptions
+            {
+                ConfigSource = DataSource.FromPath(configFile),
+            });
+
+            Console.WriteLine($"Loaded 'default' profile from {configFile}.");
+            Console.WriteLine($"  Address: {connectOptions.TargetHost}");
+            Console.WriteLine($"  Namespace: {connectOptions.Namespace}");
+            if (connectOptions.RpcMetadata?.Count > 0)
+            {
+                Console.WriteLine($"  gRPC Metadata: {string.Join(", ", connectOptions.RpcMetadata.Select(kv => $"{kv.Key}={kv.Value}"))}");
+            }
+
+            Console.WriteLine("\nAttempting to connect to client...");
+
+            var client = await TemporalClient.ConnectAsync(connectOptions);
+            Console.WriteLine("✅ Client connected successfully!");
+
+            // Test the connection by checking the service
+            var sysInfo = await client.Connection.WorkflowService.GetSystemInfoAsync(new());
+            Console.WriteLine("✅ Successfully verified connection to Temporal server!\n{0}", sysInfo);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"❌ Failed to connect: {ex.Message}");
+        }
+    }
+}
+```
+
+  </SdkTabs.DotNet>
+
+  <SdkTabs.TypeScript>
+要使用 TypeScript 加载 `default` 配置文件以及任何环境变量，请使用 `@temporalio/envconfig` 包中的 `loadClientConnectConfig` 帮助函数。
+
+{/* SNIPSTART typescript-env-config-load-default-profile {"highlightedLines": "17-19,28-29"} */}
+[env-config/src/load-from-file.ts](https://github.com/temporalio/samples-typescript/blob/main/env-config/src/load-from-file.ts)
+```ts {17-19,28-29}
+import { Connection, Client } from '@temporalio/client';
+import { loadClientConnectConfig } from '@temporalio/envconfig';
+import { resolve } from 'path';
+
+async function main() {
+  console.log('--- Loading default profile from config.toml ---');
+
+  // For this sample to be self-contained, we explicitly provide the path to
+  // the config.toml file included in this directory.
+  // By default though, the config.toml file will be loaded from
+  // ~/.config/temporalio/temporal.toml (or the equivalent standard config directory on your OS).
+  const configFile = resolve(__dirname, '../config.toml');
+
+  // loadClientConnectConfig is a helper that loads a profile and prepares
+  // the configuration for Connection.connect and Client. By default, it loads the
+  // "default" profile.
+  const config = loadClientConnectConfig({
+    configSource: { path: configFile },
+  });
+
+  console.log(`Loaded 'default' profile from ${configFile}.`);
+  console.log(`  Address: ${config.connectionOptions.address}`);
+  console.log(`  Namespace: ${config.namespace}`);
+  console.log(`  gRPC Metadata: ${JSON.stringify(config.connectionOptions.metadata)}`);
+
+  console.log('\nAttempting to connect to client...');
+  try {
+    const connection = await Connection.connect(config.connectionOptions);
+    const client = new Client({ connection, namespace: config.namespace });
+    console.log('✅ Client connected successfully!');
+    await connection.close();
+  } catch (err) {
+    console.log(`❌ Failed to connect: ${err}`);
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+```
+{/* SNIPEND */}
+
+  </SdkTabs.TypeScript>
+
+  <SdkTabs.Java>
+
+要使用 Java 加载 `default` 配置文件以及任何环境变量，请使用 `envconfig` 包中的 `ClientConfigProfile.load` 方法。此方法将从默认位置加载 `default` 配置文件以及任何环境变量。环境变量优先于配置文件设置。
+
+然后使用 `profile.toWorkflowServiceStubsOptions` 和 `profile.toWorkflowClientOptions` 将配置文件分别转换为 `WorkflowServiceStubsOptions` 和 `WorkflowClientOptions`。然后使用 `WorkflowClient.newInstance` 创建 Temporal Client。
+
+```java
+import io.temporal.client.WorkflowClient;
+import io.temporal.client.WorkflowClientOptions;
+import io.temporal.envconfig.ClientConfigProfile;
+import io.temporal.envconfig.LoadClientConfigProfileOptions;
+import io.temporal.serviceclient.WorkflowServiceStubs;
+import io.temporal.serviceclient.WorkflowServiceStubsOptions;
+import java.nio.file.Paths;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class LoadFromFile {
+
+  private static final Logger logger = LoggerFactory.getLogger(LoadFromFile.class);
+
+  public static void main(String[] args) {
+    try {
+
+      ClientConfigProfile profile = ClientConfigProfile.load(LoadClientConfigProfileOptions.newBuilder().build());
+
+      WorkflowServiceStubsOptions serviceStubsOptions = profile.toWorkflowServiceStubsOptions();
+      WorkflowClientOptions clientOptions = profile.toWorkflowClientOptions();
+
+      try {
+        // Create the workflow client using the loaded configuration
+        WorkflowClient client =
+            WorkflowClient.newInstance(
+                WorkflowServiceStubs.newServiceStubs(serviceStubsOptions), clientOptions);
+
+        // Test the connection by getting system info
+        var systemInfo =
+            client
+                .getWorkflowServiceStubs()
+                .blockingStub()
+                .getSystemInfo(
+                    io.temporal.api.workflowservice.v1.GetSystemInfoRequest.getDefaultInstance());
+
+        logger.info("✅ Client connected successfully!");
+        logger.info("   Server version: {}", systemInfo.getServerVersion());
+
+      } catch (Exception e) {
+        logger.error("❌ Failed to connect: {}", e.getMessage());
+      }
+
+    } catch (Exception e) {
+      logger.error("Failed to load configuration: {}", e.getMessage(), e);
+      System.exit(1);
+    }
+  }
+}
+```
+
+  </SdkTabs.Java>
+</SdkTabs>
+
+## 从自定义路径加载配置
+
+要从不标准文件位置加载配置而不依赖 `TEMPORAL_CONFIG_FILE` 环境变量，您可以使用 `temporalio.envconfig` 包中的函数。您需要调用的具体方法取决于您使用的 SDK。
+
+如果您使用此方法加载连接选项，它仍会遵守环境变量，环境变量优先于文件设置。
+
+<SdkTabs hideUnsupportedLanguages>
+
+<SdkTabs.Python>
+
+要使用 Python 从自定义路径加载特定配置文件，请使用 `config_file` 参数的 `ClientConfig.load_client_connect_config()` 方法。在此示例中，我们构造了与脚本位于相同目录中的 `config.toml` 文件的路径。
+
+加载连接选项后，您可以在将它们传递给 `Client.connect()` 之前以编程方式覆盖特定设置。
+
+```py {12-13,21-23}
+import asyncio
+from pathlib import Path
+from temporalio.client import Client
+from temporalio.envconfig import ClientConfig
+
+async def main():
+    """
+    Demonstrates loading a named profile and overriding values programmatically.
+    """
+    print("--- Loading 'staging' profile with programmatic overrides ---")
+
+    config_file = Path(__file__).parent / "config.toml"
+    profile_name = "staging"
+
+    print(
+        "The 'staging' profile in config.toml has an incorrect address (localhost:9999)."
+    )
+    print("We'll programmatically override it to the correct address.")
+
+    # Load the 'staging' profile.
+    connect_config = ClientConfig.load_client_connect_config(
+        profile=profile_name,
+        config_file=str(config_file),
+    )
+
+    # Override the target host to the correct address.
+    # This is the recommended way to override configuration values.
+    connect_config["target_host"] = "localhost:7233"
+
+    print(f"\nLoaded '{profile_name}' profile from {config_file} with overrides.")
+    print(
+        f"  Address: {connect_config.get('target_host')} (overridden from localhost:9999)"
+    )
+    print(f"  Namespace: {connect_config.get('namespace')}")
+
+    print("\nAttempting to connect to client...")
+    try:
+        await Client.connect(**connect_config)  # type: ignore
+```
+
+  </SdkTabs.Python>
+</SdkTabs>

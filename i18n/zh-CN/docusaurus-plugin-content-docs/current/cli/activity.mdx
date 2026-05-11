@@ -1,0 +1,495 @@
+---
+id: activity
+title: Temporal CLI activity 命令参考
+sidebar_label: activity
+description: 了解如何使用 Temporal Activity 命令对 Activity 执行执行操作。
+toc_max_heading_level: 4
+keywords:
+  - activity
+  - activity start
+  - activity execute
+  - activity describe
+  - activity list
+  - activity count
+  - activity cancel
+  - activity terminate
+  - activity execution
+  - activity complete
+  - activity update-options
+  - activity fail
+  - activity pause
+  - activity unpause
+  - activity reset
+  - cli reference
+  - cli-feature
+  - command-line-interface-cli
+  - temporal cli
+tags:
+  - Activities
+  - Temporal CLI
+---
+
+{/* NOTE: This is an auto-generated file. Any edit to this file will be overwritten.
+This file is generated from https://github.com/temporalio/cli/blob/main/internal/commandsgen/commands.yml via internal/cmd/gen-docs */}
+
+本页面提供 `temporal` CLI `activity` 命令的参考。每个子命令标题中的表格展示了适用于该子命令的标志。有关可与每个子命令一起使用的全局标志，请参阅[全局标志](#global-flags)。
+
+## cancel
+
+请求取消独立 Activity。
+
+```
+temporal activity cancel \
+    --activity-id YourActivityId
+```
+
+请求取消会将 Activity 的运行状态转换为 CancelRequested。如果 Activity 正在心跳，下一次心跳响应接收时将引发取消错误；如果 Activity 允许此错误传播，则 Activity 将转换为已取消状态。
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--activity-id`，`-a` | 是 | **string** Activity ID。 |
+| `--reason` | 否 | **string** 取消原因。 |
+| `--run-id`，`-r` | 否 | **string** Activity Run ID。如果未设置，则针对最新运行。 |
+
+## complete
+
+完成一个 Activity，将其标记为成功结束。指定 Activity ID 并包含返回值的 JSON 结果：
+
+```
+temporal activity complete \
+    --activity-id YourActivityId \
+    --workflow-id YourWorkflowId \
+    --result '{"YourResultKey": "YourResultVal"}'
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--activity-id`，`-a` | 是 | **string** Activity ID。这可以是由 Workflow 调用的 Activity 的 ID，也可以是独立 Activity 的 ID。 |
+| `--result` | 是 | **string** 返回的 Result `JSON`。 |
+| `--run-id`，`-r` | 否 | **string** Run ID。对于 workflow Activity（当提供 --workflow-id 时），这是 Workflow Run ID。对于独立 Activity，这是 Activity Run ID。 |
+| `--workflow-id`，`-w` | 否 | **string** Workflow ID。对于 workflow Activity 是必需的。对于独立 Activity 则省略。 |
+
+## count
+
+返回独立 Activity 的计数。使用 `--query` 筛选要计数的 Activity。
+
+```
+temporal activity count \
+    --query 'ActivityType="YourActivity"'
+```
+
+访问 https://docs.temporal.io/visibility 了解更多关于 Search Attribute 和查询的信息。
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--query`，`-q` | 否 | **string** 筛选 Activity 执行的查询条件。 |
+
+## describe
+
+显示独立 Activity 的信息。
+
+```
+temporal activity describe \
+    --activity-id YourActivityId
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--activity-id`，`-a` | 是 | **string** Activity ID。 |
+| `--raw` | 否 | **bool** 打印属性而不更改其格式。 |
+| `--run-id`，`-r` | 否 | **string** Activity Run ID。如果未设置，则针对最新运行。 |
+
+## execute
+
+启动一个新的独立 Activity 并阻塞直到其完成。结果输出到 stdout。
+
+```
+temporal activity execute \
+    --activity-id YourActivityId \
+    --type YourActivity \
+    --task-queue YourTaskQueue \
+    --start-to-close-timeout 30s \
+    --input '{"some-key": "some-value"}'
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--activity-id`，`-a` | 是 | **string** Activity ID。 |
+| `--fairness-key` | 否 | **string** 用于比例任务调度的公平性密钥（最多 64 字节）。 |
+| `--fairness-weight` | 否 | **float** 此公平性密钥的权重 [0.001-1000]。 |
+| `--headers` | 否 | **string[]** Temporal Activity 头，格式为 'KEY=VALUE'。键必须是标识符，值必须是 JSON 值。可以多次传递以设置多个 Temporal 头。注意：这些是 workflow 头，不是 gRPC 头。 |
+| `--heartbeat-timeout` | 否 | **duration** 成功 Worker 心跳之间的最长时间。超时时当前 Activity 尝试失败。 |
+| `--id-conflict-policy` | 否 | **string-enum** 当相同 ID 的 Activity 正在运行时处理 Activity 启动的策略。可接受的值：Fail、UseExisting。 |
+| `--id-reuse-policy` | 否 | **string-enum** 当相同 ID 的 Activity 存在并已完成时处理 Activity 启动的策略。可接受的值：AllowDuplicate、AllowDuplicateFailedOnly、RejectDuplicate。 |
+| `--input`，`-i` | 否 | **string[]** 输入值。使用 JSON 内容或设置 --input-meta 覆盖。不能与 --input-file 结合使用。可以多次传递以传递多个参数。 |
+| `--input-base64` | 否 | **bool** 假设输入是 base64 编码的并尝试解码。 |
+| `--input-file` | 否 | **string[]** 输入文件的路径。使用 JSON 内容或设置 --input-meta 覆盖。不能与 --input 结合使用。可以多次传递以传递多个参数。 |
+| `--input-meta` | 否 | **string[]** 输入 payload 元数据，格式为 `KEY=VALUE` 对。当 KEY 为 "encoding" 时，这会覆盖默认值（"json/plain"）。可以多次传递。重复的元数据键按提供顺序应用于相应的输入。 |
+| `--priority-key` | 否 | **int** 优先级密钥（1-5，数字越小优先级越高）。未指定时默认为 3。 |
+| `--retry-backoff-coefficient` | 否 | **float** 计算下一次重试间隔的系数。必须大于或等于 1。 |
+| `--retry-initial-interval` | 否 | **duration** 第一次重试的间隔。如果 "retry-backoff-coefficient" 为 1.0，则用于所有重试。 |
+| `--retry-maximum-attempts` | 否 | **int** 最大尝试次数。设置为 1 将禁用重试。设置为 0 意味着无限次尝试。 |
+| `--retry-maximum-interval` | 否 | **duration** 重试之间的最大间隔。 |
+| `--schedule-to-close-timeout` | 否 | **duration** Activity 执行的最长时间，包括所有重试。这是必填项，除非提供 "start-to-close-timeout"。 |
+| `--schedule-to-start-timeout` | 否 | **duration** Activity 任务在 Worker 领取之前可以留在任务队列中的最长时间。超时时会导致不可重试的失败，不会再安排更多尝试。 |
+| `--search-attribute` | 否 | **string[]** `KEY=VALUE` 格式的 Search Attribute。键必须是标识符，值必须是 JSON 值。可以多次传递。请参阅 https://docs.temporal.io/visibility。 |
+| `--start-to-close-timeout` | 否 | **duration** 单次 Activity 尝试的最长时间。超时时，如果重试策略和 schedule-to-close 超时允许，可能会安排新的尝试。这是必填项，除非提供 "schedule-to-close-timeout"。 |
+| `--static-details` | 否 | **string** 供 UI 中人类消费的静态 Activity 详情。使用标准 Markdown 格式，不包括图片、HTML 和脚本标签。_(实验性)_ |
+| `--static-summary` | 否 | **string** 供 UI 中人类消费的静态 Activity 摘要。使用标准 Markdown 格式，不包括图片、HTML 和脚本标签。_(实验性)_ |
+| `--task-queue`，`-t` | 是 | **string** Activity 任务队列。 |
+| `--type` | 是 | **string** Activity Type 名称。 |
+
+## fail
+
+使一个 Activity 失败，将其标记为遇到错误：
+
+```
+temporal activity fail \
+    --activity-id YourActivityId \
+    --workflow-id YourWorkflowId
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--activity-id`，`-a` | 是 | **string** Activity ID。这可以是由 Workflow 调用的 Activity 的 ID，也可以是独立 Activity 的 ID。 |
+| `--detail` | 否 | **string** 失败详情（JSON）。作为失败详情 payload 附加。 |
+| `--reason` | 否 | **string** 失败原因。作为失败消息附加。 |
+| `--run-id`，`-r` | 否 | **string** Run ID。对于 workflow Activity（当提供 --workflow-id 时），这是 Workflow Run ID。对于独立 Activity，这是 Activity Run ID。 |
+| `--workflow-id`，`-w` | 否 | **string** Workflow ID。对于 workflow Activity 是必需的。对于独立 Activity 则省略。 |
+
+## list
+
+列出独立 Activity。使用 `--query` 筛选结果。
+
+```
+temporal activity list \
+    --query 'ActivityType="YourActivity"'
+```
+
+访问 https://docs.temporal.io/visibility 了解更多关于 Search Attribute 和查询的信息。
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--limit` | 否 | **int** 显示的 Activity 执行的最大数量。 |
+| `--page-size` | 否 | **int** 每次从服务器获取的 Activity 执行的最大数量。 |
+| `--query`，`-q` | 否 | **string** 筛选要列出的 Activity 执行的查询条件。 |
+
+## pause
+
+暂停一个 Activity。不支持独立 Activity。
+
+如果 Activity 当前未运行（例如因为之前失败了），则在取消暂停之前不会再次运行。
+
+但是，如果 Activity 当前正在运行，它将运行直到下一次失败、完成或超时，此时暂停将生效。
+
+如果 Activity 在最后一次重试尝试中失败，失败将返回给调用者，就像 Activity 未被暂停一样。
+
+指定 Activity 和 Workflow ID：
+
+```
+temporal activity pause \
+    --activity-id YourActivityId \
+    --workflow-id YourWorkflowId
+```
+
+要稍后取消暂停 Activity，请参阅 [unpause](#unpause)。你可能还想[重置](#reset) Activity 以在从头开始的同时取消暂停。
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--activity-id`，`-a` | 否 | **string** 要暂停的 Activity ID。必需的。 |
+| `--identity` | 否 | **string** 提交此请求的用户或客户端的身份。 |
+| `--reason` | 否 | **string** 暂停 Activity 的原因。 |
+| `--run-id`，`-r` | 否 | **string** Run ID。 |
+| `--workflow-id`，`-w` | 是 | **string** Workflow ID。 |
+
+## reset
+
+重置一个 Activity。不支持独立 Activity。这会重新启动 Activity，就像它第一次被调度一样。也就是说，它会重置尝试次数和 Activity 超时，以及可选的[心跳详情](#reset-heartbeats)。
+
+如果 Activity 可能正在执行（即尚未超时），则重置会在下一次失败、心跳或超时时生效。
+如果正在等待重试（即已失败或超时），则重置会立即应用。
+
+如果 Activity 已暂停，默认情况下会被取消暂停。
+你可以指定 `keep_paused` 来防止这种情况。
+
+如果 Activity 已暂停且未提供 `keep_paused` 标志，它将被取消暂停。如果 Activity 已暂停且提供了 `keep_paused` 标志——它将保持暂停状态。
+
+必须指定 `--activity-id`（带 `--workflow-id`）或 `--query`。
+
+### 重置心跳的 Activity {#reset-heartbeats}
+
+心跳的 Activity 会在重置后下一次心跳时收到 [Canceled failure](/references/failures#cancelled-failure)。
+
+如果在你的 Activity 中需要在 Activity 重置时进行任何清理，请处理此错误，然后在清理完毕后重新抛出。
+
+如果设置了 `reset_heartbeats` 标志，心跳详情也会被清除。
+
+指定 Activity 和 Workflow ID：
+
+```
+temporal activity reset \
+    --activity-id YourActivityId \
+    --workflow-id YourWorkflowId
+    --keep-paused
+    --reset-heartbeats
+```
+
+Activity 可以通过可见性查询列表过滤器批量重置：
+
+```
+temporal activity reset \
+    --query 'WorkflowType="YourWorkflow"'
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--activity-id`，`-a` | 否 | **string** 要重置的 Activity ID。与 `--query` 互斥。需要指定 `--workflow-id`。 |
+| `--headers` | 否 | **string[]** Temporal workflow 头，格式为 'KEY=VALUE'。键必须是标识符，值必须是 JSON 值。可以多次传递以设置多个 Temporal 头。注意：这些是 workflow 头，不是 gRPC 头。 |
+| `--jitter` | 否 | **duration** Activity 将在指定持续时间内的随机时间重置。只能与 --query 一起使用。 |
+| `--keep-paused` | 否 | **bool** 如果 Activity 已暂停，它将保持暂停状态。 |
+| `--query`，`-q` | 否 | **string** 类似于 SQL 的 `QUERY` 列表过滤器的内容。你必须设置 --workflow-id 或 --query。注意：对批量 Activity 操作使用 --query 是实验性功能，将来可能会更改。 |
+| `--reason` | 否 | **string** 批量操作的原因。只能与 --query 一起使用。默认为用户名。 |
+| `--reset-attempts` | 否 | **bool** 重置 Activity 尝试次数。 |
+| `--reset-heartbeats` | 否 | **bool** 重置 Activity 的心跳。 |
+| `--restore-original-options` | 否 | **bool** 恢复 Activity 的原始选项。 |
+| `--rps` | 否 | **float** 限制批量的每秒请求数。只在存在查询时允许。 |
+| `--run-id`，`-r` | 否 | **string** Run ID。只能与 --workflow-id 一起使用。不能与 --query 一起使用。 |
+| `--workflow-id`，`-w` | 否 | **string** Workflow ID。你必须设置 --workflow-id 或 --query。 |
+| `--yes`，`-y` | 否 | **bool** 不要提示确认信号。只在 --query 存在时允许。 |
+
+## result
+
+等待独立 Activity 完成并输出结果。
+
+```
+temporal activity result \
+    --activity-id YourActivityId
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--activity-id`，`-a` | 是 | **string** Activity ID。 |
+| `--run-id`，`-r` | 否 | **string** Activity Run ID。如果未设置，则针对最新运行。 |
+
+## start
+
+启动一个新的独立 Activity。输出 Activity ID 和 Run ID。
+
+```
+temporal activity start \
+    --activity-id YourActivityId \
+    --type YourActivity \
+    --task-queue YourTaskQueue \
+    --start-to-close-timeout 5m \
+    --input '{"some-key": "some-value"}'
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--activity-id`，`-a` | 是 | **string** Activity ID。 |
+| `--fairness-key` | 否 | **string** 用于比例任务调度的公平性密钥（最多 64 字节）。 |
+| `--fairness-weight` | 否 | **float** 此公平性密钥的权重 [0.001-1000]。 |
+| `--headers` | 否 | **string[]** Temporal Activity 头，格式为 'KEY=VALUE'。键必须是标识符，值必须是 JSON 值。可以多次传递以设置多个 Temporal 头。注意：这些是 workflow 头，不是 gRPC 头。 |
+| `--heartbeat-timeout` | 否 | **duration** 成功 Worker 心跳之间的最长时间。超时时当前 Activity 尝试失败。 |
+| `--id-conflict-policy` | 否 | **string-enum** 当相同 ID 的 Activity 正在运行时处理 Activity 启动的策略。可接受的值：Fail、UseExisting。 |
+| `--id-reuse-policy` | 否 | **string-enum** 当相同 ID 的 Activity 存在并已完成时处理 Activity 启动的策略。可接受的值：AllowDuplicate、AllowDuplicateFailedOnly、RejectDuplicate。 |
+| `--input`，`-i` | 否 | **string[]** 输入值。使用 JSON 内容或设置 --input-meta 覆盖。不能与 --input-file 结合使用。可以多次传递以传递多个参数。 |
+| `--input-base64` | 否 | **bool** 假设输入是 base64 编码的并尝试解码。 |
+| `--input-file` | 否 | **string[]** 输入文件的路径。使用 JSON 内容或设置 --input-meta 覆盖。不能与 --input 结合使用。可以多次传递以传递多个参数。 |
+| `--input-meta` | 否 | **string[]** 输入 payload 元数据，格式为 `KEY=VALUE` 对。当 KEY 为 "encoding" 时，这会覆盖默认值（"json/plain"）。可以多次传递。重复的元数据键按提供顺序应用于相应的输入。 |
+| `--priority-key` | 否 | **int** 优先级密钥（1-5，数字越小优先级越高）。未指定时默认为 3。 |
+| `--retry-backoff-coefficient` | 否 | **float** 计算下一次重试间隔的系数。必须大于或等于 1。 |
+| `--retry-initial-interval` | 否 | **duration** 第一次重试的间隔。如果 "retry-backoff-coefficient" 为 1.0，则用于所有重试。 |
+| `--retry-maximum-attempts` | 否 | **int** 最大尝试次数。设置为 1 将禁用重试。设置为 0 意味着无限次尝试。 |
+| `--retry-maximum-interval` | 否 | **duration** 重试之间的最大间隔。 |
+| `--schedule-to-close-timeout` | 否 | **duration** Activity 执行的最长时间，包括所有重试。这是必填项，除非提供 "start-to-close-timeout"。 |
+| `--schedule-to-start-timeout` | 否 | **duration** Activity 任务在 Worker 领取之前可以留在任务队列中的最长时间。超时时会导致不可重试的失败，不会再安排更多尝试。 |
+| `--search-attribute` | 否 | **string[]** `KEY=VALUE` 格式的 Search Attribute。键必须是标识符，值必须是 JSON 值。可以多次传递。请参阅 https://docs.temporal.io/visibility。 |
+| `--start-to-close-timeout` | 否 | **duration** 单次 Activity 尝试的最长时间。超时时，如果重试策略和 schedule-to-close 超时允许，可能会安排新的尝试。这是必填项，除非提供 "schedule-to-close-timeout"。 |
+| `--static-details` | 否 | **string** 供 UI 中人类消费的静态 Activity 详情。使用标准 Markdown 格式，不包括图片、HTML 和脚本标签。_(实验性)_ |
+| `--static-summary` | 否 | **string** 供 UI 中人类消费的静态 Activity 摘要。使用标准 Markdown 格式，不包括图片、HTML 和脚本标签。_(实验性)_ |
+| `--task-queue`，`-t` | 是 | **string** Activity 任务队列。 |
+| `--type` | 是 | **string** Activity Type 名称。 |
+
+## terminate
+
+终止独立 Activity。
+
+```
+temporal activity terminate \
+    --activity-id YourActivityId \
+    --reason YourReason
+```
+
+Activity 代码无法看到或响应终止。
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--activity-id`，`-a` | 是 | **string** Activity ID。 |
+| `--reason` | 否 | **string** 终止原因。默认为包含当前用户名的一条消息。 |
+| `--run-id`，`-r` | 否 | **string** Activity Run ID。如果未设置，则针对最新运行。 |
+
+## unpause
+
+重新调度先前暂停的 Activity 以执行。不支持独立 Activity。
+
+如果 Activity 未运行且已超过重试超时，则会立即调度。否则，将在重试超时到期后调度。
+
+使用 `--reset-attempts` 将之前的运行尝试次数重置为零。例如，如果 Activity 接近其重试策略中指定的最大尝试次数 N，`--reset-attempts` 将允许在取消暂停后重试 N 次。
+
+使用 `--reset-heartbeat` 重置 Activity 的心跳。
+
+必须指定 `--activity-id`（带 `--workflow-id`）或 `--query`。
+
+指定 Activity 和 Workflow ID：
+
+```
+temporal activity unpause \
+    --activity-id YourActivityId \
+    --workflow-id YourWorkflowId
+    --reset-attempts
+    --reset-heartbeats
+```
+
+Activity 可以通过可见性查询列表过滤器批量取消暂停：
+
+```
+temporal activity unpause \
+    --query 'TemporalPauseInfo IS NOT NULL'
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--activity-id`，`-a` | 否 | **string** 要取消暂停的 Activity ID。与 `--query` 互斥。需要指定 `--workflow-id`。 |
+| `--headers` | 否 | **string[]** Temporal workflow 头，格式为 'KEY=VALUE'。键必须是标识符，值必须是 JSON 值。可以多次传递以设置多个 Temporal 头。注意：这些是 workflow 头，不是 gRPC 头。 |
+| `--jitter` | 否 | **duration** Activity 将在指定持续时间内的随机时间开始。只能与 --query 一起使用。 |
+| `--query`，`-q` | 否 | **string** 类似于 SQL 的 `QUERY` 列表过滤器的内容。你必须设置 --workflow-id 或 --query。注意：对批量 Activity 操作使用 --query 是实验性功能，将来可能会更改。 |
+| `--reason` | 否 | **string** 批量操作的原因。只能与 --query 一起使用。默认为用户名。 |
+| `--reset-attempts` | 否 | **bool** 重置 Activity 尝试次数。 |
+| `--reset-heartbeats` | 否 | **bool** 重置 Activity 的心跳。 |
+| `--rps` | 否 | **float** 限制批量的每秒请求数。只在存在查询时允许。 |
+| `--run-id`，`-r` | 否 | **string** Run ID。只能与 --workflow-id 一起使用。不能与 --query 一起使用。 |
+| `--workflow-id`，`-w` | 否 | **string** Workflow ID。你必须设置 --workflow-id 或 --query。 |
+| `--yes`，`-y` | 否 | **bool** 不要提示确认信号。只在 --query 存在时允许。 |
+
+## update-options
+
+更新从 Workflow 传入的运行中 Activity 的选项。更新是增量进行的，只更改指定的选项。不支持独立 Activity。
+
+例如：
+
+```
+temporal activity update-options \
+    --activity-id YourActivityId \
+    --workflow-id YourWorkflowId \
+    --task-queue NewTaskQueueName \
+    --schedule-to-close-timeout DURATION \
+    --schedule-to-start-timeout DURATION \
+    --start-to-close-timeout DURATION \
+    --heartbeat-timeout DURATION \
+    --retry-initial-interval DURATION \
+    --retry-maximum-interval DURATION \
+    --retry-backoff-coefficient NewBackoffCoefficient \
+    --retry-maximum-attempts NewMaximumAttempts
+```
+
+你可以将此命令与 `temporal activity reset` 结合使用，新值将在重置后应用。
+
+必须指定 `--activity-id` 或 `--query`。
+
+Activity 选项可以通过可见性查询列表过滤器批量更新：
+
+```
+temporal activity update-options \
+    --query 'WorkflowType="YourWorkflow"' \
+    --task-queue NewTaskQueueName
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--activity-id`，`-a` | 否 | **string** 要更新选项的 Activity ID。与 `--query` 互斥。需要指定 `--workflow-id`。 |
+| `--headers` | 否 | **string[]** Temporal workflow 头，格式为 'KEY=VALUE'。键必须是标识符，值必须是 JSON 值。可以多次传递以设置多个 Temporal 头。注意：这些是 workflow 头，不是 gRPC 头。 |
+| `--heartbeat-timeout` | 否 | **duration** 允许的成功 Worker 心跳之间的最长时间。 |
+| `--query`，`-q` | 否 | **string** 类似于 SQL 的 `QUERY` 列表过滤器的内容。你必须设置 --workflow-id 或 --query。注意：对批量 Activity 操作使用 --query 是实验性功能，将来可能会更改。 |
+| `--reason` | 否 | **string** 批量操作的原因。只能与 --query 一起使用。默认为用户名。 |
+| `--restore-original-options` | 否 | **bool** 恢复 Activity 的原始选项。 |
+| `--retry-backoff-coefficient` | 否 | **float** 用于计算下一次重试间隔的系数。下一重试间隔是前一间隔乘以退避系数。必须大于或等于 1。 |
+| `--retry-initial-interval` | 否 | **duration** 第一次重试的间隔。如果 retryBackoffCoefficient 为 1.0，则用于所有重试。 |
+| `--retry-maximum-attempts` | 否 | **int** 最大尝试次数。当超过时，即使尚未过期，重试也会停止。将此值设置为 1 将禁用重试。将此值设置为 0 意味着无限次尝试（最多到超时时间）。 |
+| `--retry-maximum-interval` | 否 | **duration** 重试之间的最大间隔。指数退避导致间隔增加。此值是增加的上限。 |
+| `--rps` | 否 | **float** 限制批量的每秒请求数。只在存在查询时允许。 |
+| `--run-id`，`-r` | 否 | **string** Run ID。只能与 --workflow-id 一起使用。不能与 --query 一起使用。 |
+| `--schedule-to-close-timeout` | 否 | **duration** 表示调用者愿意等待 Activity 完成的时间。限制重试将被尝试的时间。 |
+| `--schedule-to-start-timeout` | 否 | **duration** 限制 Activity 任务在 Worker 领取之前可以留在任务队列中的时间。此超时始终不可重试，因为重试只会将其放回同一队列。默认为 schedule-to-close 超时或 workflow 执行超时（如果未指定）。 |
+| `--start-to-close-timeout` | 否 | **duration** Activity 被 Worker 领取后允许执行的最长时间。此超时始终可重试。 |
+| `--task-queue` | 否 | **string** Activity 的任务队列名称。 |
+| `--workflow-id`，`-w` | 否 | **string** Workflow ID。你必须设置 --workflow-id 或 --query。 |
+| `--yes`，`-y` | 否 | **bool** 不要提示确认信号。只在 --query 存在时允许。 |
+
+## 全局标志
+
+以下选项可用于任何命令。
+
+| 标志 | 必填 | 描述 | 默认值 |
+|------|----------|-------------|--------|
+| `--address` | 否 | **string** Temporal Service gRPC 端点。 | `localhost:7233` |
+| `--api-key` | 否 | **string** 请求的 API 密钥。 |  |
+| `--client-authority` | 否 | **string** Temporal gRPC 客户端 :authority 伪头。 |  |
+| `--client-connect-timeout` | 否 | **duration** 客户端连接超时。0s 表示无超时。 |  |
+| `--codec-auth` | 否 | **string** Codec Server 请求的授权头。 |  |
+| `--codec-endpoint` | 否 | **string** 远程 Codec Server 端点。 |  |
+| `--codec-header` | 否 | **string[]** 发送到编解码器服务器的 HTTP 头。格式为 `KEY=VALUE` 对。可以多次传递以设置多个头。 |  |
+| `--color` | 否 | **string-enum** 输出着色。可接受的值：always、never、auto。 | `auto` |
+| `--command-timeout` | 否 | **duration** 命令执行超时。0s 表示无超时。 |  |
+| `--config-file` | 否 | **string** 读取 TOML 配置的文件路径，默认为 `$CONFIG_PATH/temporalio/temporal.toml`，其中 `$CONFIG_PATH` 在 Unix 上定义为 `$HOME/.config`，在 macOS 上定义为 `$HOME/Library/Application Support`，在 Windows 上定义为 `%AppData%。 |  |
+| `--disable-config-env` | 否 | **bool** 如果设置，则禁用从环境变量加载环境配置。 |  |
+| `--disable-config-file` | 否 | **bool** 如果设置，则禁用从配置文件加载环境配置。 |  |
+| `--env` | 否 | **string** 活动环境名称（`ENV`）。 | `default` |
+| `--env-file` | 否 | **string** 环境设置文件的路径。默认为 `$HOME/.config/temporalio/temporal.yaml`。 |  |
+| `--grpc-meta` | 否 | **string[]** 请求的 HTTP 头。格式为 `KEY=VALUE` 对。可以多次传递以设置多个头。也可以通过环境变量 `TEMPORAL_GRPC_META_[name]` 提供。 |  |
+| `--identity` | 否 | **string** 提交此请求的用户或客户端的身份。默认为 "temporal-cli:$USER@$HOST"。 |  |
+| `--log-format` | 否 | **string-enum** 日志格式。可接受的值：text、json。 | `text` |
+| `--log-level` | 否 | **string-enum** 日志级别。对于大多数命令默认为 "never"，对于 "server start-dev" 默认为 "warn"。可接受的值：debug、info、warn、error、never。 | `never` |
+| `--namespace`，`-n` | 否 | **string** Temporal Service Namespace。 | `default` |
+| `--no-json-shorthand-payloads` | 否 | **bool** 原始 payload 输出，即使使用了 JSON 选项。 |  |
+| `--output`，`-o` | 否 | **string-enum** 非日志数据输出格式。可接受的值：text、json、jsonl、none。 | `text` |
+| `--profile` | 否 | **string** 用于配置文件的配置文件。 |  |
+| `--time-format` | 否 | **string-enum** 时间格式。可接受的值：relative、iso、raw。 | `relative` |
+| `--tls` | 否 | **bool** 启用基础 TLS 加密。没有像 mTLS 或客户端证书这样的额外选项。如果存在 api-key 或任何其他 TLS 选项，则默认为 true。使用 --tls=false 明确禁用。 |  |
+| `--tls-ca-data` | 否 | **string** 服务器 CA 证书数据。不能与 --tls-ca-path 一起使用。 |  |
+| `--tls-ca-path` | 否 | **string** 服务器 CA 证书路径。不能与 --tls-ca-data 一起使用。 |  |
+| `--tls-cert-data` | 否 | **string** x509 证书数据。不能与 --tls-cert-path 一起使用。 |  |
+| `--tls-cert-path` | 否 | **string** x509 证书路径。不能与 --tls-cert-data 一起使用。 |  |
+| `--tls-disable-host-verification` | 否 | **bool** 禁用 TLS 主机名验证。 |  |
+| `--tls-key-data` | 否 | **string** 私有证书密钥数据。不能与 --tls-key-path 一起使用。 |  |
+| `--tls-key-path` | 否 | **string** x509 私钥路径。不能与 --tls-key-data 一起使用。 |  |
+| `--tls-server-name` | 否 | **string** 覆盖目标 TLS 服务器名称。 |  |
+

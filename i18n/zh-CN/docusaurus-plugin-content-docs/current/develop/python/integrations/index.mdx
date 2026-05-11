@@ -1,0 +1,31 @@
+---
+id: index
+title: 集成
+sidebar_label: 集成
+toc_max_heading_level: 2
+keywords:
+  - integrations
+  - ai frameworks
+  - agent frameworks
+  - ai frameworks
+  - agent frameworks
+tags:
+  - Integrations
+  - AI Frameworks
+  - Agent Frameworks
+  - AI Frameworks
+  - Agent Frameworks
+description: 与其他工具和服务的集成。
+---
+
+以下集成在 Temporal Python SDK 和第三方 AI 框架与工具之间可用：
+
+| Framework         | Tags            | SDK docs                                                           | Integration guide                                                                                      |
+| ----------------- | --------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| Braintrust        | Observability   | [braintrust.dev](https://braintrust.dev/docs)                      | [Guide](./braintrust.mdx)                                                                              |
+| Google ADK        | Agent framework | [adk.dev](https://adk.dev/)                                        | [Guide](https://adk.dev/integrations/temporal/)                                                        |
+| OpenAI Agents SDK | Agent framework | [openai.github.io](https://openai.github.io/openai-agents-python/) | [Guide](https://github.com/temporalio/sdk-python/blob/main/temporalio/contrib/openai_agents/README.md) |
+| Pydantic AI       | Agent framework | [ai.pydantic.dev](https://ai.pydantic.dev/)                        | [Guide](https://ai.pydantic.dev/durable_execution/temporal/)                                           |
+| Tenuo             | Governance      | [tenuo.ai](https://tenuo.ai/docs)                                  | [Guide](https://tenuo.ai/temporal)                                                                     |
+
+这些集成构建在 Temporal Python SDK 的 [插件系统](/develop/plugins-guide) 之上，您也可以使用它来构建自己的集成。

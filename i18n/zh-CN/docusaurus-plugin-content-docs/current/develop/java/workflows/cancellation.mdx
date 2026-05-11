@@ -1,0 +1,220 @@
+---
+id: cancellation
+title: 中断 Workflow 执行 - Java SDK
+sidebar_label: 中断 Workflow
+description:
+  使用 Temporal Java SDK 中断 Workflow 执行。选择取消以优雅停止或终止以强制停止。
+keywords:
+  - cancel workflow execution
+  - activity cancellation
+  - terminate workflow execution
+  - interrupt workflow execution
+  - graceful workflow cancelation
+  - forceful workflow termination
+  - workflow cancelation logic
+  - activity heartbeats
+tags:
+  - Workflows
+  - Java SDK
+  - Temporal SDKs
+---
+
+您可以通过以下方式之一中断 Workflow 执行：
+
+- [取消](#cancellation)：取消 Workflow 提供了一种优雅停止 Workflow 执行的方法。
+- [终止](#termination)：终止 Workflow 强制停止 Workflow 执行。
+
+终止 Workflow 强制停止 Workflow 执行。此操作类似于杀死进程。
+
+- 系统在 Workflow 历史记录中记录 `WorkflowExecutionTerminated` 事件。
+- 终止强制立即停止 Workflow 执行。
+- Workflow 代码没有机会处理终止。
+- Workflow Task 不会被调度。
+
+在大多数情况下，取消是更好的选择，因为它允许 Workflow 优雅地完成。只有当 Workflow 卡住且无法正常取消时，才使用终止。
+
+## 取消 Workflow 执行 {#cancellation}
+
+取消 Workflow 提供了一种优雅停止 Workflow 执行的方法。此操作类似于向进程发送 `SIGTERM`。
+
+- 系统在 Workflow 历史记录中记录 `WorkflowExecutionCancelRequested` 事件。
+- 调度 Workflow Task 来处理取消。
+- Workflow 代码可以处理取消并执行任何清理逻辑。
+- 系统不会强制停止 Workflow。
+
+要在 Java 中取消 Workflow 执行，请使用 WorkflowStub 上的
+[cancel()](https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html#cancel())
+函数。
+
+```java
+WorkflowStub workflowStub = WorkflowStub.fromTyped(workflow);
+workflowStub.cancel();
+```
+
+## Java 中的取消作用域 {#cancellation-scopes}
+
+在 Java SDK 中，Workflow 在内部由一棵取消作用域树表示，每个作用域都有您可以指定的取消行为。默认情况下，一切都在"根"作用域中运行。
+
+使用
+[Workflow.newCancellationScope](https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#newCancellationScope(io.temporal.workflow.Functions.Proc1))
+构造函数创建作用域
+
+取消应用于取消作用域，它可以涵盖整个 Workflow 或仅一部分。作用域可以嵌套，取消从外部作用域传播到内部作用域。Workflow 的方法在最外层作用域中运行。取消通过捕获可取消操作抛出的 `CanceledFailure` 来处理。
+
+您还可以使用以下 API：
+
+- `CancellationScope.current()`：获取当前作用域。
+- `scope.cancel()`：取消 `scope` 内的所有操作。
+- `scope.getCancellationRequest()`：一个 promise，当请求作用域取消时解析，例如当 Workflow 代码调用 `cancel()` 或整个 Workflow 被外部客户端取消时。
+
+当 `CancellationScope` 被取消时，它会传播到任何子作用域以及在其中创建的任何可取消操作，例如：
+
+- Activity
+- 定时器（使用
+  [sleep](https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#sleep(java.time.Duration))
+  函数创建）
+- 子 Workflow
+- Nexus 操作
+
+### 从 Workflow 取消 Activity {#cancel-activity}
+
+从 Workflow 内部取消 Activity 需要 Activity 执行发送心跳并设置心跳超时。如果未调用心跳，Activity 将无法接收取消请求。当执行任何非即时 Activity 时，Activity 执行应该发送心跳并设置
+[心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout) 以确保服务器知道它仍在工作。
+
+当 Activity 被取消时，会在下一个可用机会在 Activity 中引发错误。如果需要执行清理逻辑，可以在 `finally` 子句中或在被捕获的取消错误内部完成。但是，为了使 Activity 显示为已取消，需要重新抛出异常。
+
+:::note
+
+与常规 Activity 不同，[本地 Activity](/local-activity) 目前不支持取消。
+
+:::
+
+要从 Workflow 执行取消 Activity，请调用启动 Activity 的 CancellationScope 上的
+[cancel()](https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/CancellationScope.html#cancel())
+方法。
+
+```java
+public class GreetingWorkflowImpl implements GreetingWorkflow {
+    @Override
+    public String getGreeting(String name) {
+      List<Promise<String>> results = new ArrayList<>(greetings.length);
+
+      /*
+       * 创建我们的 CancellationScope。在这个作用域中，我们异步调用 workflow activity
+       * composeGreeting 方法，针对我们用不同语言定义的各种问候语。
+       */
+      CancellationScope scope =
+          Workflow.newCancellationScope(
+              () -> {
+                for (String greeting : greetings) {
+                  results.add(Async.function(activities::composeGreeting, greeting, name));
+                }
+              });
+
+      /*
+       * 在 CancellationScope 内执行所有 activity。请注意，此执行是
+       * 非阻塞的，因为我们的取消作用域内的代码也是非阻塞的。
+       */
+      scope.run();
+
+      // 我们在这里使用 "anyOf" 来等待其中一个 activity 调用返回
+      String result = Promise.anyOf(results).get();
+
+      // 触发取消作用域内所有未完成的 activity 调用的取消
+      scope.cancel();
+
+      /*
+       * 等待所有 activity 在需要时执行清理。
+       * 为了举例，我们忽略取消并获取所有结果，以便最后打印它们。
+       *
+       * 请注意，我们不能在这里使用 "allOf"，因为它会在任何 Promise 失败时失败。
+       */
+      for (Promise<String> activityResult : results) {
+        try {
+          activityResult.get();
+        } catch (ActivityFailure e) {
+          if (!(e.getCause() instanceof CanceledFailure)) {
+            throw e;
+          }
+        }
+      }
+      return result;
+    }
+}
+```
+
+## 终止 Workflow 执行 {#termination}
+
+终止 Workflow 强制停止 Workflow 执行。此操作类似于杀死进程。
+
+- 系统在 Workflow 历史记录中记录 `WorkflowExecutionTerminated` 事件。
+- 终止强制立即停止 Workflow 执行。
+- Workflow 代码没有机会处理终止。
+- Workflow Task 不会被调度。
+
+要在 Java 中终止 Workflow 执行，请使用 WorkflowStub 上的
+[terminate()](https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html#terminate(java.lang.String,java.lang.Object...))
+函数。
+
+```java
+WorkflowStub untyped = WorkflowStub.fromTyped(myWorkflowStub);
+untyped.terminate("Sample reason");
+```
+
+## 重置 Workflow 执行 {#reset}
+
+重置 Workflow 执行会终止当前 Workflow 执行，并从您在事件历史记录中指定的点开始新的 Workflow 执行。当 Workflow 由于非确定性错误或其他问题而阻塞无法完成时，请使用重置。
+
+当您重置 Workflow 时，事件历史记录直到重置点的部分会被复制到新的 Workflow 执行，并且 Workflow 会从该点恢复使用当前代码。重置仅在您修复了根本问题（例如删除非确定性代码）后才有效。重置点之后的任何进度都将被丢弃。重置时提供原因，因为它会被记录到事件历史记录中。
+
+<Tabs>
+
+<TabItem value="web-ui" label="Web UI">
+
+1. 导航到 Workflow 执行详情页面，
+2. 点击右上角下拉菜单中的 **重置** 按钮，
+3. 选择要重置到的事件 ID，
+4. 提供重置的原因，
+5. 确认重置。
+
+Web UI 显示可用的重置点并在重置完成后创建到新 Workflow 执行的链接。
+
+</TabItem>
+
+<TabItem value="cli" label="Temporal CLI">
+
+使用 `temporal workflow reset` 命令重置 Workflow 执行：
+
+```bash
+temporal workflow reset \
+    --workflow-id <workflow-id> \
+    --event-id <event-id> \
+    --reason "Reason for reset"
+```
+
+例如：
+
+```bash
+temporal workflow reset \
+    --workflow-id my-background-check \
+    --event-id 4 \
+    --reason "Fixed non-deterministic code"
+```
+
+默认情况下，该命令会重置 `default` Namespace 中的最新 Workflow 执行。使用 `--run-id` 重置特定运行。使用 `--namespace` 指定不同的 Namespace：
+
+```bash
+temporal workflow reset \
+    --workflow-id my-background-check \
+    --event-id 4 \
+    --reason "Fixed non-deterministic code" \
+    --namespace my-namespace \
+    --tls-cert-path /path/to/cert.pem \
+    --tls-key-path /path/to/key.pem
+```
+
+重置后监控新的 Workflow 执行以确保其成功完成。
+
+</TabItem>
+
+</Tabs>

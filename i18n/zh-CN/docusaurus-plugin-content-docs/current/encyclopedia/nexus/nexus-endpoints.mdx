@@ -1,0 +1,45 @@
+---
+id: nexus-endpoints
+title: Nexus Endpoints
+sidebar_label: Nexus Endpoints
+description: Nexus Endpoints 是連接 Nexus 呼叫者和處理程序的反向代理，將 Nexus 請求轉發到 Worker 正在輪詢的上游目標命名空間和任務隊列。
+toc_max_heading_level: 4
+slug: /nexus/endpoints
+keywords:
+  - nexus endpoints
+  - temporal nexus
+  - nexus
+tags:
+  - Nexus
+  - Concepts
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+:::tip 支持、穩定性和依賴信息
+
+Temporal Nexus 現在對於 [Temporal Cloud](/cloud/nexus) 和 [自托管部署](/production-deployment/self-hosted-guide/nexus) 已達到 [正式可用](/evaluate/development-production-features/release-stages#general-availability)。
+
+:::
+
+[Nexus Endpoint](/glossary#nexus-endpoint) 是 [Nexus 服務](/nexus/services) 的完全托管反向代理。
+它將請求從呼叫者工作流路由到目標命名空間和任務隊列。
+呼叫者只需要知道 Endpoint 名稱——目標命名空間、任務隊列和內部實現都被封裝了。
+
+Worker 通過註冊一個或多個服務並輪詢 Endpoint 的目標任務隊列來處理 Nexus 請求。
+多個 Endpoint 可以瞄準同一命名空間中的不同任務隊列。
+
+Endpoint 描述字段支持 markdown，可用於記錄可用操作、聯繫信息或 schema 鏈接。
+
+## 反向代理用於 Nexus 服務，而非通用代理
+
+Nexus Endpoint 充當單個 Nexus 服務的反向代理，將請求路由到一個目標命名空間和任務隊列。
+
+與通用代理不同，它不路由到多個後端。相反，它提供到特定上游目標的安全托管連接，該目標可以在任何區域或雲中。
+[EndpointSpec](https://github.com/temporalio/api/blob/2a5b3951e71565e28628edea1b3d88d69ed26607/temporal/api/nexus/v1/message.proto#L170) 支持以下 [目標類型](https://github.com/temporalio/api/blob/2a5b3951e71565e28628edea1b3d88d69ed26607/temporal/api/nexus/v1/message.proto#L185)：
+
+- **Worker**：路由到目標命名空間和任務隊列。
+
+## 部署 Nexus Endpoint
+
+將 Endpoint 添加到 [Nexus 註冊表](/nexus/registry) 即時部署。Endpoint 在註冊後立即在運行時可用。

@@ -1,0 +1,104 @@
+---
+id: child-workflows
+title: 子工作流
+sidebar_label: 子工作流
+description: Temporal 平台中的子工作流执行是在同一命名空间中从另一个工作流启动的。
+slug: /child-workflows
+toc_max_heading_level: 4
+keywords:
+  - child workflow execution
+  - temporal workflow management
+  - parent close policy
+  - workflow execution scalability
+  - temporal SDK child workflow
+  - manage workflows with temporal
+  - workflow partitioning
+  - asynchronous child workflows
+  - child workflow serialization
+  - temporal namespace workflows
+  - child vs activity execution
+  - workflow periodic execution
+  - temporal SDK guides
+  - parent workflow termination
+  - child workflow best practices
+tags:
+  - Concepts
+  - Child Workflows
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+子工作流执行是在同一命名空间中从另一个工作流中生成的工作流执行。
+
+- [Go SDK 子工作流功能指南](/develop/go/workflows/child-workflows)
+- [Java SDK 子工作流功能指南](/develop/java/workflows/child-workflows)
+- [PHP SDK 子工作流功能指南](/develop/php/workflows/child-workflows)
+- [Python SDK 子工作流功能指南](/develop/python/workflows/child-workflows)
+- [TypeScript SDK 子工作流功能指南](/develop/typescript/workflows/child-workflows)
+- [.NET SDK 子工作流功能指南](/develop/dotnet/workflows/child-workflows)
+- [Ruby SDK 子工作流功能指南](/develop/ruby/workflows/child-workflows)
+- [Rust SDK 子工作流功能指南](/develop/rust/workflows/child-workflows)
+
+工作流执行可以同时是父工作流执行和子工作流执行，因为任何工作流都可以生成另一个工作流。
+
+<CaptionedImage
+    src="/diagrams/parent-child-workflow-execution-relationship.svg"
+    title="Parent and Child Workflow Execution entity relationship"
+    />
+
+父工作流执行必须等待子工作流执行生成。父可以选择等待子工作流执行的结果。如果父不等待子工作流的结果，请考虑子的[父关闭策略](/parent-close-policy)，包括父使用 Continue-As-New 的任何情况。
+
+:::note
+
+子工作流在父使用[继续为新](/workflow-execution/continue-as-new)时不会被继承。这意味着如果父工作流执行使用继续为新，任何进行中的子工作流执行都不会被保留在父的新续实例中。
+
+:::
+
+当父工作流执行达到关闭状态时，Temporal Service 根据子的[父关闭策略](/parent-close-policy)向子工作流执行传播取消请求或终止。
+
+如果子工作流执行使用继续为新，从父工作流执行的角度来看，整个运行链被视为单个执行。
+
+<CaptionedImage
+    src="/diagrams/parent-child-workflow-execution-with-continue-as-new.svg"
+    title="Parent and Child Workflow Execution entity relationship with Continue As New"
+    />
+
+## 何时使用子工作流
+
+没有理由仅仅为了代码组织而使用子工作流。您可以使用面向对象的结构和其他代码组织技术来处理复杂性。如果您的问题在活动执行数量和处理信号数量方面有界，通常建议从一个单一工作流定义开始。它比多个异步通信工作流更简单。
+
+但是，使用子工作流有几个正当理由。
+
+### 创建独立服务
+
+因为子工作流执行可以由与父工作流执行完全不同的 [Worker](/workers#worker) 集处理，所以它可以充当完全独立的服务。但是，这也意味着父工作流执行和子工作流执行不共享任何本地状态。与所有工作流执行一样，它们只能通过异步[信号](/sending-messages#sending-signals)进行通信。
+
+### 将问题划分为更小的块
+
+单个工作流执行有[事件历史](/workflow-execution/event#event-history)大小限制，这为使用子工作流带来了一些考虑。
+
+一方面，因为子工作流执行有自己的事件历史，它们通常用于将大型工作负载划分为更小的块。例如，单个工作流执行没有足够的空间在事件历史中生成 100,000 个[活动执行](/activity-execution)。但父工作流执行可以生成 1,000 个子工作流执行，每个生成 1,000 个活动执行，以实现总共 1,000,000 个活动执行。
+
+但是，因为父工作流执行事件历史包含对应于子工作流执行状态的[事件](/workflow-execution/event#event)，单个父不应生成超过 1,000 个子工作流执行。
+
+然而，总的来说，子工作流执行比活动在事件历史中记录更多的整体事件。因为事件历史中的每个条目都是计算资源方面的_成本_，这在非常大的工作负载中可能成为一个因素。因此，我们建议从使用活动的单一工作流实现开始，直到明确需要子工作流。
+
+### 表示单个资源
+
+与所有工作流执行一样，子工作流执行可以创建与资源的一对一映射。它可以使用其 ID 来管理资源以保证唯一性。例如，管理主机升级的工作流可以为每个主机（主机名作为工作流 ID）生成一个子工作流执行，并使用它们来确保主机上的所有操作都是序列化的。
+
+### 周期性逻辑执行
+
+子工作流可用于执行某些周期性逻辑而不压垮父工作流事件历史。在这种情况下，父工作流启动一个子工作流，该子工作流根据需要多次执行周期性逻辑调用[继续为新](/workflow-execution/continue-as-new)，然后完成。从父的角度来看，这只是一个子工作流调用。
+
+### 子工作流与活动
+
+子工作流执行和活动执行都从工作流启动，所以您可能对何时使用哪个感到困惑。以下是一些重要区别：
+
+- 子工作流可以访问所有工作流 API，但受与其他工作流相同的[确定性约束](/workflow-definition#deterministic-constraints)。活动则相反——无法访问工作流 API 但没有工作流约束。
+- 子工作流执行如果其父被取消且[父关闭策略](/parent-close-policy)为 `ABANDON`，可以继续。活动执行在其工作流执行被取消时_总是_被取消。（它可以对取消信号做出反应以进行清理。）这个决定大致类似于在终端中生成子进程来工作，而不是在同一进程中工作。
+- Temporal 在事件历史中跟踪子工作流执行内的所有状态更改。活动执行只跟踪输入、输出和重试尝试。
+
+工作流建模由多个活动或其他子工作流组成的复合操作。活动通常建模对外部世界的单个操作。
+
+我们的建议：**如有疑问，使用活动。**

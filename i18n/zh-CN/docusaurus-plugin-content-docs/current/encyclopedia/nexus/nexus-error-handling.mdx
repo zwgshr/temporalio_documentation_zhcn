@@ -1,0 +1,59 @@
+---
+id: nexus-error-handling
+slug: /nexus/error-handling
+title: 错误处理 - Temporal Nexus
+description: 了解 Temporal Nexus 的错误处理机制。
+sidebar_label: Nexus 错误处理
+keywords:
+  - temporal nexus
+  - nexus
+  - errors
+  - error handling
+  - failures
+  - nexus failures
+tags:
+  - Nexus
+---
+
+:::tip 支持、稳定性及依赖信息
+
+Temporal Nexus 现已面向 [Temporal Cloud](/cloud/nexus) 和 [自托管部署](/production-deployment/self-hosted-guide/nexus) 正式发布[全面可用]((/evaluate/development-production-features/release-stages#general-availability))。
+
+:::
+
+Nexus Operations 可以返回错误供调用者工作流处理。
+异步 Operation 的底层工作流错误会传播回调用者。
+
+## Nexus 处理器中的错误
+
+Nexus 处理器可以返回[不同类型的错误](/references/failures#nexus-errors)。
+默认情况下，处理器错误是可重试的，除非属于以下情况：
+
+- [应用程序错误](/references/failures#nexus-errors)被明确标记为不可重试。
+- [Nexus Operation 错误](/references/failures#nexus-errors)导致 Operation 失败或取消。
+- [不可重试的 Nexus 错误](/references/failures#non-retryable-nexus-errors)。
+
+当调用者的 Nexus Machinery 收到错误时：
+
+- **不可重试** - 会在调用者的工作流历史记录中添加 [NexusOperationFailed](/references/events#nexusoperationfailed) 事件。
+- **可重试** - Nexus Machinery [自动重试](/nexus/operations#automatic-retries)。这些错误会在[待处理 Operation](/nexus/execution-debugging/#pending-operations)中显示。
+
+:::tip
+
+返回[特定的 Nexus 错误类型](/references/failures#nexus-errors)以避免无限重试。
+有关更多详细信息，请参阅 [Nexus Operations 中的错误](/references/failures#errors-in-nexus-operations)。
+
+:::
+
+## 调用者工作流中的 Nexus 错误处理
+
+当 Nexus Operation 失败时，调用者会收到包含操作名称、令牌和失败原因的 Nexus Operation Failure。
+cause 字段表示错误类型（例如应用程序错误或取消错误）。
+
+:::tip 资源
+
+- [Nexus Operations 中的错误](/references/failures#errors-in-nexus-operations)
+- [Nexus 错误](/references/failures#nexus-errors)
+- [Nexus Operation Failures](/references/failures#nexus-operation-failure)
+
+:::

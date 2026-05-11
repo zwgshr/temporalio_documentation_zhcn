@@ -1,0 +1,280 @@
+---
+id: external-storage
+title: 外部存储 - Go SDK
+sidebar_label: 外部存储
+slug: /develop/go/data-handling/external-storage
+toc_max_heading_level: 3
+tags:
+  - Go SDK
+  - Temporal SDKs
+  - Data Converters
+description: 使用 Go SDK 中的 claim check 模式将大负载卸载到外部存储。
+---
+
+:::info 发布、稳定性和依赖信息
+
+外部存储处于[预发布](/evaluate/development-production-features/release-stages#pre-release)阶段。API 和
+配置在稳定发布之前可能会发生变化。加入
+[#large-payloads Slack channel](https://temporalio.slack.com/archives/C09VA2DE15Y) 提供反馈或寻求帮助。
+
+:::
+
+Temporal Service 默认强制执行每个负载 2 MB 的限制。此限制在自托管
+部署上是可配置的。当您的 Workflow 或 Activities 处理的数据大于限制时，您可以将负载卸载到外部
+存储（如 Amazon S3），然后通过 Event History 传递一个小引用 token，而不是。这展示了如何
+使用 Amazon S3 设置外部存储以及如何实现自定义存储驱动程序。
+
+有关外部存储及其用例的概念概述，请参阅[外部存储](/external-storage)。
+
+## 使用 Amazon S3 存储和检索大负载
+
+Go SDK 包含 S3 存储驱动程序。按以下步骤设置：
+
+### 先决条件
+
+- 您对其具有读写权限的 Amazon S3 存储桶。请参阅[lifecycle management](/external-storage#lifecycle)
+  以确保您的负载在 Workflow 的整个生命周期内可用。
+- 安装 S3 驱动程序模块及其依赖项：`go get go.temporal.io/sdk/contrib/aws/s3driver go.temporal.io/sdk/contrib/aws/s3driver/awssdkv2 github.com/aws/aws-sdk-go-v2/config github.com/aws/aws-sdk-go-v2/service/s3`
+
+### 步骤
+
+1. 加载您的 AWS 配置并创建 S3 存储驱动程序。驱动程序使用您的标准 [AWS 凭证](https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/configure-gosdk.html)（环境变量、IAM 角色或 AWS 配置文件）：
+
+   <!--SNIPSTART go-s3-driver-create-->
+[features/snippets/external_storage/s3_setup/s3_driver_create.go](https://github.com/temporalio/features/blob/main/features/snippets/external_storage/s3_setup/s3_driver_create.go)
+```go
+cfg, err := config.LoadDefaultConfig(context.Background(),
+	config.WithRegion("us-east-2"),
+)
+if err != nil {
+	log.Fatalf("load AWS config: %v", err)
+}
+
+driver, err := s3driver.NewDriver(s3driver.Options{
+	Client: awssdkv2.NewClient(s3.NewFromConfig(cfg)),
+	Bucket: s3driver.StaticBucket("my-temporal-payloads"),
+})
+if err != nil {
+	log.Fatalf("create S3 driver: %v", err)
+}
+```
+   <!--SNIPEND-->
+
+2. 在 `ExternalStorage` 上配置驱动程序并在您的客户端选项中传递：
+
+   <!--SNIPSTART go-s3-external-storage-setup-->
+[features/snippets/external_storage/s3_setup/s3_external_storage_setup.go](https://github.com/temporalio/features/blob/main/features/snippets/external_storage/s3_setup/s3_external_storage_setup.go)
+```go
+c, err := client.Dial(client.Options{
+	HostPort: "localhost:7233",
+	ExternalStorage: converter.ExternalStorage{
+		Drivers: []converter.StorageDriver{driver},
+	},
+})
+if err != nil {
+	log.Fatalf("connect to Temporal: %v", err)
+}
+defer c.Close()
+
+w := worker.New(c, "my-task-queue", worker.Options{})
+```
+   <!--SNIPEND-->
+
+   默认情况下，大于 256 KiB 的负载会被卸载到外部存储。您可以使用
+   `PayloadSizeThreshold` 选项调整此值，甚至将其设置为 1 以使所有负载无论大小都外部化。请参阅
+   [配置负载大小阈值](#configure-payload-size-threshold) 了解更多信息。
+
+   运行在 Worker 上的所有 Workflow 和 Activities 自动使用存储驱动程序，无需更改您的
+   业务逻辑。驱动程序并发上传和下载负载，并在检索时验证负载完整性。
+
+## 实现自定义存储驱动程序
+
+如果您需要内置驱动程序允许以外的存储后端，可以实现自己的存储驱动程序。
+持久存储负载，以便它们在进程崩溃后仍然存在，并在
+Workflow 完成后仍可用于调试和审计。请参阅[lifecycle management](/external-storage#lifecycle)了解保留要求。
+
+以下示例展示了一个使用本地磁盘作为后备存储的自定义驱动程序。此示例仅用于本地
+开发和测试。在生产中，使用所有 Worker 都可以访问的持久存储系统：
+
+<!--SNIPSTART go-custom-storage-driver-->
+[features/snippets/external_storage/custom_driver/custom_storage_driver.go](https://github.com/temporalio/features/blob/main/features/snippets/external_storage/custom_driver/custom_storage_driver.go)
+```go
+type LocalDiskStorageDriver struct {
+	storeDir string
+}
+
+func NewLocalDiskStorageDriver(storeDir string) converter.StorageDriver {
+	return &LocalDiskStorageDriver{storeDir: storeDir}
+}
+
+func (d *LocalDiskStorageDriver) Name() string {
+	return "my-local-disk"
+}
+
+func (d *LocalDiskStorageDriver) Type() string {
+	return "local-disk"
+}
+
+func (d *LocalDiskStorageDriver) Store(
+	ctx converter.StorageDriverStoreContext,
+	payloads []*commonpb.Payload,
+) ([]converter.StorageDriverClaim, error) {
+	dir := d.storeDir
+	switch info := ctx.Target.(type) {
+	case converter.StorageDriverWorkflowInfo:
+		if info.WorkflowID != "" {
+			dir = filepath.Join(d.storeDir, info.Namespace, info.WorkflowID)
+		}
+	case converter.StorageDriverActivityInfo:
+		// StorageDriverActivityInfo is only used for standalone (non-workflow-bound)
+		// activities. Activities started by a workflow use StorageDriverWorkflowInfo.
+		if info.ActivityID != "" {
+			dir = filepath.Join(d.storeDir, info.Namespace, info.ActivityID)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("create store directory: %w", err)
+	}
+
+	claims := make([]converter.StorageDriverClaim, len(payloads))
+	for i, payload := range payloads {
+		key := uuid.NewString() + ".bin"
+		filePath := filepath.Join(dir, key)
+
+		data, err := proto.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("marshal payload: %w", err)
+		}
+		if err := os.WriteFile(filePath, data, 0o644); err != nil {
+			return nil, fmt.Errorf("write payload: %w", err)
+		}
+
+		claims[i] = converter.StorageDriverClaim{
+			ClaimData: map[string]string{"path": filePath},
+		}
+	}
+	return claims, nil
+}
+
+func (d *LocalDiskStorageDriver) Retrieve(
+	ctx converter.StorageDriverRetrieveContext,
+	claims []converter.StorageDriverClaim,
+) ([]*commonpb.Payload, error) {
+	payloads := make([]*commonpb.Payload, len(claims))
+	for i, claim := range claims {
+		filePath := claim.ClaimData["path"]
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return nil, fmt.Errorf("read payload: %w", err)
+		}
+		payload := &commonpb.Payload{}
+		if err := proto.Unmarshal(data, payload); err != nil {
+			return nil, fmt.Errorf("unmarshal payload: %w", err)
+		}
+		payloads[i] = payload
+	}
+	return payloads, nil
+}
+```
+<!--SNIPEND-->
+
+以下部分逐步介绍驱动程序实现的关键部分。
+
+### 1. 实现 StorageDriver 接口
+
+自定义驱动程序使用四种方法实现 `converter.StorageDriver` 接口：
+
+- `Name()` 返回一个唯一字符串，用于标识驱动程序实例。SDK 在 claim check
+  引用中存储此名称，以便它可以将检索请求路由到正确的驱动程序。更改名称后 payloads 已存储
+  会破坏检索。例如，两个 S3 驱动程序可以命名为 `"s3-primary"` 和 `"s3-archive"`。
+- `Type()` 返回一个字符串，用于标识驱动程序实现。与 `Name()` 不同，这必须在同一驱动程序的所有
+  实例中相同，无论配置如何。名为 `"s3-primary"` 和 `"s3-archive"` 的两个 S3 驱动程序都返回
+  `"aws.s3driver"` 作为其类型，而自定义驱动程序代码示例中的本地磁盘驱动程序返回 `"local-disk"`。
+- `Store()` 接收一批 payloads 并为每个 payload 返回一个 `StorageDriverClaim`。Claim 是一组字符串
+  键值对，驱动程序用它来定位后续的 payload。
+- `Retrieve()` 接收 `Store()` 生成的 claims 并返回原始 payloads。
+
+### 2. 存储 payloads
+
+在 `Store()` 中，使用 `proto.Marshal(payload)` 将每个 Payload protobuf 消息编组为字节，然后将字节写入
+您的存储系统。在负载到达驱动程序之前，应用程序数据已被[负载转换器](/develop/go/data-handling/data-conversion)
+和[负载编解码器](/develop/go/data-handling/data-encryption)序列化。
+有关更多详细信息，请参阅[数据转换管道](/external-storage#data-pipeline)。
+
+为每个 payload 返回一个 `StorageDriverClaim`，其中包含足够的信息以便稍后检索。`ctx.Target`
+提供身份信息（namespace、Workflow ID），具体取决于操作。使用类型开关
+`StorageDriverWorkflowInfo` 和 `StorageDriverActivityInfo` 访问具体值。考虑构建
+您的存储键以包含此信息，以便您可以识别每个 payload 所属的 Workflow。
+
+### 3. 检索 payloads
+
+在 `Retrieve()` 中，使用 claim 数据下载字节，然后使用
+`proto.Unmarshal(data, payload)` 重建 Payload protobuf 消息。负载转换器在驱动程序返回 payload 后处理应用程序数据的反序列化。
+
+### 4. 配置客户端
+
+在客户端选项中传递带有驱动程序的 `ExternalStorage` 结构：
+
+```go
+c, err := client.Dial(client.Options{
+    ExternalStorage: converter.ExternalStorage{
+        Drivers: []converter.StorageDriver{NewLocalDiskStorageDriver("/tmp/temporal-payload-store")},
+    },
+})
+```
+
+您也可以将驱动程序打包为[插件](/develop/plugins-guide)以便更轻松地在服务间重用。
+
+## 配置负载大小阈值
+
+您可以配置触发外部存储的负载大小阈值。默认情况下，大于 256 KiB 的负载被卸载到外部存储。您可以使用 `PayloadSizeThreshold` 选项调整此值，或将其设置为 1 以使所有负载无论大小都外部化。值为 0 被解释为默认值（256 KiB）。
+
+<!--SNIPSTART go-external-storage-threshold-->
+[features/snippets/external_storage/threshold/threshold_config.go](https://github.com/temporalio/features/blob/main/features/snippets/external_storage/threshold/threshold_config.go)
+```go
+c, err := client.Dial(client.Options{
+	ExternalStorage: converter.ExternalStorage{
+		Drivers:              []converter.StorageDriver{driver},
+		PayloadSizeThreshold: 1,
+	},
+})
+```
+<!--SNIPEND-->
+
+## 使用多个存储驱动程序
+
+当您注册多个驱动程序时，必须提供一个实现 `StorageDriverSelector`
+接口的 `DriverSelector`。选择器选择哪个驱动程序存储每个负载。未被选择存储的任何驱动程序
+仍可用于检索，这在迁移存储后端时很有用。从选择器返回 `nil` 以保持
+特定负载内联在 Event History 中。
+
+多个驱动程序在以下场景中很有用：
+
+- 驱动程序迁移。您的 Worker 需要检索由使用与您首选驱动程序不同的驱动程序创建的客户端创建的 payloads。注册两个驱动程序并使用选择器始终为新负载选择您的首选驱动程序。旧驱动程序仍可用于检索现有 claims。
+- 多云存储。根据您的云环境将负载路由到不同的存储后端。例如，对在 AWS 上运行的 Worker 使用 S3，对在 Google Cloud 上运行的 Worker 使用 GCS。选择器根据运行时环境选择适当的驱动程序。
+
+以下示例注册了两个驱动程序，但始终为新负载选择 `preferredDriver`。`legacyDriver`
+仅注册以便 Worker 可以检索之前使用它存储的 payloads：
+
+<!--SNIPSTART go-external-storage-multiple-drivers-->
+[features/snippets/external_storage/multiple_drivers/multiple_drivers.go](https://github.com/temporalio/features/blob/main/features/snippets/external_storage/multiple_drivers/multiple_drivers.go)
+```go
+type PreferredSelector struct {
+	preferred converter.StorageDriver
+}
+
+func (s *PreferredSelector) SelectDriver(
+	ctx converter.StorageDriverStoreContext,
+	payload *commonpb.Payload,
+) (converter.StorageDriver, error) {
+	return s.preferred, nil
+}
+
+func MultipleDriversSetup(preferredDriver, legacyDriver converter.StorageDriver) converter.ExternalStorage {
+	return converter.ExternalStorage{
+		Drivers:        []converter.StorageDriver{preferredDriver, legacyDriver},
+		DriverSelector: &PreferredSelector{preferred: preferredDriver},
+	}
+}
+```
+<!--SNIPEND-->

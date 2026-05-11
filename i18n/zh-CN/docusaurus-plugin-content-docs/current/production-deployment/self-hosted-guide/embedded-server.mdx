@@ -1,0 +1,143 @@
+---
+id: embedded-server
+title: 将 Temporal 服务器作为 Go 库嵌入
+sidebar_label: 嵌入式服务器
+description: 将 Temporal 服务器作为嵌入式 Go 库运行以进行测试和开发。了解如何使用 temporal.NewServer() 在进程内运行 Temporal 服务器。
+slug: /self-hosted-guide/embedded-server
+toc_max_heading_level: 4
+keywords:
+  - embedded
+  - library
+  - testing
+  - development
+  - go
+tags:
+  - Temporal Service
+  - Self-hosting
+  - Go SDK
+---
+
+您可以将 Temporal 服务器作为嵌入式 Go 库运行，而不是将其作为单独的服务部署。
+这种方法对于您希望在进程内运行 Temporal 而无需管理外部基础设施的测试和开发场景很有用。
+
+:::caution 不适用于生产使用
+
+使用 SQLite 的嵌入式部署仅适用于**测试和开发**。
+对于生产工作负载，请使用 [MySQL、PostgreSQL 或 Cassandra](/temporal-service/persistence) 作为持久化层将 Temporal 部署为服务。
+
+:::
+
+## 参考实现
+
+运行嵌入式 Temporal 服务器的推荐方式是使用 Temporal CLI 的开发服务器实现作为参考。
+CLI 的 [devserver 包](https://github.com/temporalio/cli/tree/main/internal/devserver) 提供了一个完整的实现，处理：
+
+- SQLite 配置和模式设置
+- Namespace 创建
+- 服务配置
+- 端口分配
+
+您可以研究并调整此实现以用于您自己的嵌入式用例。
+
+## 基本服务器 API
+
+嵌入 Temporal 的核心 API 是 `temporal.NewServer()`：
+
+```go
+import (
+    "go.temporal.io/server/temporal"
+    "go.temporal.io/server/common/config"
+)
+
+server, err := temporal.NewServer(
+    temporal.ForServices(temporal.DefaultServices),
+    temporal.WithConfig(cfg),
+    temporal.InterruptOn(temporal.InterruptCh()),
+)
+if err != nil {
+    log.Fatal(err)
+}
+
+if err := server.Start(); err != nil {
+    log.Fatal(err)
+}
+```
+
+挑战在于正确构建 `config.Config` 结构体，特别是对于 SQLite，它需要：
+
+1. **模式设置** - SQLite 数据库需要通过 `sqliteschema.SetupSchema()` 进行模式初始化
+2. **Namespace 创建** - Namespaces 可以通过 `sqliteschema.CreateNamespaces()` 预先创建
+3. **服务配置** - 所有四个服务（frontend、history、matching、worker）都需要正确的端口配置
+
+## 从文件配置
+
+对于非 SQLite 数据库，您可以从 YAML 文件加载配置：
+
+```go
+cfg, err := config.Load(
+    config.WithConfigFile("/path/to/config.yaml"),
+)
+if err != nil {
+    log.Fatal(err)
+}
+
+server, err := temporal.NewServer(
+    temporal.ForServices(temporal.DefaultServices),
+    temporal.WithConfig(cfg),
+)
+```
+
+或从带有环境特定文件的目录加载：
+
+```go
+cfg, err := config.Load(
+    config.WithConfigDir("./config"),
+    config.WithEnv("development"),
+)
+```
+
+## 服务器选项参考
+
+`temporal.NewServer()` 函数接受自定义服务器的选项。
+请参阅[服务器选项参考](/references/server-options)获取完整列表。
+
+关键选项包括：
+
+| 选项 | 描述 |
+|--------|-------------|
+| `ForServices([]string)` | 要运行的服务（默认：frontend、history、matching、worker） |
+| `WithConfig(*config.Config)` | 服务器配置 |
+| `WithLogger(log.Logger)` | 自定义日志器 |
+| `WithAuthorizer(authorization.Authorizer)` | 自定义授权 |
+| `WithClaimMapper(func)` | 用于 auth 的角色/声明映射 |
+| `WithCustomMetricsHandler(metrics.Handler)` | 自定义指标处理程序 |
+| `WithDynamicConfigClient(dynamicconfig.Client)` | 运行时配置 |
+| `InterruptOn(chan)` | 用于优雅关闭的通道 |
+
+## SQLite 限制
+
+SQLite 仅用于测试和开发：
+
+- **单一写入器**：SQLite 同时只支持一个写入器，限制写入吞吐量
+- **内存模式无持久性**：内存模式在重启时丢失数据
+- **不可扩展**：无法处理生产工作负载
+- **单分片**：SQLite 使用 `NumHistoryShards: 1`
+
+对于生产，请使用具有适当扩展的多节点部署的 MySQL、PostgreSQL 或 Cassandra。
+
+## 示例
+
+有关完整的工作示例，请参阅：
+
+- [Temporal CLI 开发服务器](https://github.com/temporalio/cli/tree/main/internal/devserver) - SQLite 嵌入的参考实现
+- [samples-server 仓库](https://github.com/temporalio/samples-server) - 服务器可扩展性示例：
+  - [Authorizer](https://github.com/temporalio/samples-server/tree/main/extensibility/authorizer) - 自定义授权和声明映射
+  - [Metrics handler](https://github.com/temporalio/samples-server/tree/main/extensibility/metrics-handler) - 自定义指标处理
+  - [TLS](https://github.com/temporalio/samples-server/tree/main/tls) - 安全通信的 TLS 配置
+  - [Docker Compose](https://github.com/temporalio/samples-server/tree/main/compose) - 数据库配置（PostgreSQL、MySQL、Cassandra）
+
+## 相关
+
+- [服务器选项参考](/references/server-options)
+- [部署](/self-hosted-guide/deployment)
+- [可见性存储](/self-hosted-guide/visibility)

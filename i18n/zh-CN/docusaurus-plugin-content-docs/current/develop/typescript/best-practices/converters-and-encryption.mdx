@@ -1,0 +1,592 @@
+---
+id: converters-and-encryption
+title: 转换器和加密 - TypeScript SDK
+sidebar_label: 转换器和加密
+slug: /develop/typescript/converters-and-encryption
+toc_max_heading_level: 2
+keywords:
+  - data-encryption
+tags:
+  - Security
+  - Codec Server
+  - Data Converters
+  - Encryption
+  - TypeScript SDK
+  - Temporal SDKs
+description: 在 Temporal SDKs 中使用 TypeScript 创建自定义 Payload 转换器来处理非 JSON 可序列化的值，配置您的数据转换器，并在 Workflow 和 Activity 中无缝使用 protobufs 和加密。
+---
+
+## Payload 转换器和 Payload 编解码器概述
+
+本节总结 Payload 转换器和 Payload 编解码器之间的区别。
+
+### Payload 转换器
+
+Payload 转换器负责将应用程序对象序列化为 Payload，并将其反序列化为应用程序对象。在这种上下文中，Payload 是适合网络传输的二进制形式，可能包含一些元数据。这种序列化过程将对象（如 JSON 或 Protobuf 格式）转换为二进制格式，反之亦然。例如，对象可以序列化为使用 UTF-8 字节编码的 JSON 或使用特定 protobuf 消息定义集的 protobuf 二进制。
+
+由于 Payload 转换器在 Workflow 上下文中运行，因此它们在 Workflow 沙箱内执行。因此，Payload 转换器不能访问外部服务或使用非确定性模块，这排除了大多数类型的加密，因为它们本质上是非确定性的。
+
+### Payload 编解码器
+
+Payload 编解码器将一个 Payload 转换为另一个 Payload，将二进制数据转换为不同的二进制格式。与 Payload 转换器不同，Payload 编解码器不在 Workflow 沙箱内执行。这允许它们执行可以包括调用远程服务和使用非确定性模块的操作，这对于加密 Payload、压缩数据或将大型 Payload 卸载到对象存储等任务至关重要。Payload 编解码器也可以实现为编解码器服务器（稍后将描述）。
+
+### 操作链
+
+在实践中，这两个组件以链式操作来处理数据安全。传入数据首先通过 `toPayload` 方法经过 Payload 转换器，将应用程序对象转换为 Payload。然后这些 Payload 由 Payload 编解码器通过 `encode` 方法处理，根据所需的安全或效率需求调整 Payload，然后发送到 Temporal Cluster。
+
+传出数据的过程是对称的。从 Temporal Cluster 检索到的 Payload 首先通过 `decode` 方法经过 Payload 编解码器，解码在编码期间应用的任何转换。最后，生成的 Payload 通过 `fromPayload` 方法由 Payload 转换器转换回应用程序对象，使其可以在应用程序中使用。
+
+## Payload 编解码器
+
+> API 文档：[PayloadCodec](https://typescript.temporal.io/api/interfaces/common.PayloadCodec)
+
+默认的 `PayloadCodec` 不执行任何操作。要创建自定义编解码器，您可以实现以下接口：
+
+```ts
+interface PayloadCodec {
+  /**
+   * Encode an array of {@link Payload}s for sending over the wire.
+   * @param payloads May have length 0.
+   */
+  encode(payloads: Payload[]): Promise<Payload[]>;
+
+  /**
+   * Decode an array of {@link Payload}s received from the wire.
+   */
+  decode(payloads: Payload[]): Promise<Payload[]>;
+}
+```
+
+## 使用自定义 Payload 转换
+
+Temporal SDK 提供了一个 [Payload 转换器](/payload-converter)，可以自定义它将自定义数据类型转换为 [Payload](/dataconversion#payload) 并转换回来。
+
+编码 Payload 转换器的应用顺序取决于提供给数据转换器的顺序。您可以设置多个编码 Payload 转换器来运行您的转换。当数据转换器收到要转换的值时，该值会按顺序通过每个 Payload 转换器，直到处理该数据类型的转换器完成转换。
+
+## 复合数据转换器
+
+使用[复合数据转换器](https://typescript.temporal.io/api/classes/common.CompositePayloadConverter)以指定顺序应用自定义的、类型特定的 Payload 转换器。定义新的复合数据转换器并非总是实现自定义数据处理所必需的。您可以使用自定义编解码器覆盖默认转换器，但对于复杂的 Workflow 逻辑，可能需要复合数据转换器。
+
+复合数据转换器可以包括自定义规则，也可以利用 Temporal 内置的默认数据转换器。实际上，默认数据转换器逻辑在 Temporal 源代码中实现为复合数据转换器。它按以下顺序定义这些规则：
+
+```typescript
+export class DefaultPayloadConverter extends CompositePayloadConverter {
+  constructor() {
+    super(
+      new UndefinedPayloadConverter(),
+      new BinaryPayloadConverter(),
+      new JsonPayloadConverter(),
+    );
+  }
+}
+```
+
+应用 Payload 转换器的顺序很重要。在序列化期间，数据转换器按特定顺序尝试 Payload 转换器，直到某个 Payload 转换器返回非空 Payload。
+
+要使用自定义 `CompositeDataConverter` 替换默认数据转换器，请使用以下代码：
+
+```typescript
+export const payloadConverter = new CompositePayloadConverter(
+  new UndefinedPayloadConverter(),
+  new EjsonPayloadConverter(),
+);
+```
+
+您可以将其放在自己的 `payload-converter.ts` 文件中。
+
+在上面的代码片段中，创建了一个转换器，首先尝试处理 `null` 和 `undefined` 值。如果值不是 `null` 或 `undefined`，则使用 `EjsonPayloadConverter` 中编写的 EJSON 序列化逻辑。然后 Payload 转换器被提供给 Worker 和 Client。
+
+以下是 Worker 代码：
+
+```typescript
+const worker = await Worker.create({
+  workflowsPath: require.resolve('./workflows'),
+  taskQueue: 'ejson',
+  dataConverter: {
+    payloadConverterPath: require.resolve('./payload-converter'),
+  },
+});
+```
+
+使用此代码，您现在可以确保 Worker 使用您的基于 EJSON 的逻辑以及适当处理 undefined 值来序列化和反序列化 Workflow 和 Activity 的输入和输出。
+
+以下是 Client：
+
+```typescript
+const client = new Client({
+  dataConverter: {
+    payloadConverterPath: require.resolve('./payload-converter'),
+  },
+});
+```
+
+您现在可以在参数中使用各种数据类型。
+
+## 如何在 TypeScript 中使用自定义 Payload 转换器 {#custom-payload-conversion}
+
+要支持自定义 Payload 转换，请创建一个[自定义 Payload 转换器](/payload-converter#composite-data-converters)并在 Client 选项中配置数据转换器使用它。您可以使用自定义 Payload 转换器来更改应用程序对象序列化为二进制 Payload 的方式。要处理不是原生 JSON 可序列化的自定义数据类型（例如 `BigInt`、`Date` 或二进制数据），您可以创建自定义 Payload 转换器。自定义 Payload 转换器负责将您的自定义数据类型转换为 Temporal 可以管理的 Payload 格式。
+
+要在 TypeScript 中实现自定义 Payload 转换器，您需要执行以下步骤：
+
+1. **实现 `PayloadConverter` 接口**：首先创建一个实现 Temporal 的 [`PayloadConverter`](https://typescript.temporal.io/api/interfaces/common.PayloadConverter) 接口的类。
+
+```typescript
+interface PayloadConverter {
+  /**
+   * Converts a value to a {@link Payload}.
+   * @param value The value to convert. Example values include the Workflow args sent by the client and the values returned by a Workflow or Activity.
+   */
+  toPayload<T>(value: T): Payload;
+
+  /**
+   * Converts a {@link Payload} back to a value.
+   */
+  fromPayload<T>(payload: Payload): T;
+}
+```
+
+此自定义转换器应包括序列化和反序列化的逻辑（分别为 `toPayload` 和 `fromPayload`），处理您的特定数据类型或序列化格式。`toPayload` 方法返回一个 Payload 对象，用于管理和传输序列化数据。`fromPayload` 方法返回反序列化的数据。这确保返回的数据格式与序列化前相同，可以直接在应用程序中使用。
+
+2. 配置数据转换器。要发送不可 JSON 序列化的值（如 `BigInt` 或 `Date`），请按照[复合数据转换器](#composite-data-converters)部分中所述，将自定义数据转换器提供给 Client 和 Worker。
+
+#### 自定义实现示例
+
+一些示例实现位于 SDK 本身中：
+
+- [common/src/converter/payload-converter.ts](https://github.com/temporalio/sdk-typescript/blob/main/packages/common/src/converter/payload-converter.ts)
+- [common/src/converter/protobuf-payload-converters.ts](https://github.com/temporalio/sdk-typescript/blob/main/packages/common/src/converter/protobuf-payload-converters.ts)
+
+示例项目 [samples-typescript/ejson](https://github.com/temporalio/samples-typescript/tree/main/ejson) 创建了一个 EJSON 自定义 `PayloadConverter`。它实现 `PayloadConverterWithEncoding` 而不是 `PayloadConverter`，以便可以与 [CompositePayloadConverter](https://typescript.temporal.io/api/classes/common.CompositePayloadConverter/) 一起使用：
+
+<!--SNIPSTART typescript-ejson-converter-impl -->
+[ejson/src/ejson-payload-converter.ts](https://github.com/temporalio/samples-typescript/blob/main/ejson/src/ejson-payload-converter.ts)
+```ts
+import {
+  EncodingType,
+  METADATA_ENCODING_KEY,
+  Payload,
+  PayloadConverterWithEncoding,
+  PayloadConverterError,
+} from '@temporalio/common';
+import EJSON from 'ejson';
+import { decode, encode } from '@temporalio/common/lib/encoding';
+
+/**
+ * Converts between values and [EJSON](https://docs.meteor.com/api/ejson.html) Payloads.
+ */
+export class EjsonPayloadConverter implements PayloadConverterWithEncoding {
+  // Use 'json/plain' so that Payloads are displayed in the UI
+  public encodingType = 'json/plain' as EncodingType;
+
+  public toPayload(value: unknown): Payload | undefined {
+    if (value === undefined) return undefined;
+    let ejson;
+    try {
+      ejson = EJSON.stringify(value);
+    } catch (e) {
+      throw new UnsupportedEjsonTypeError(
+        `Can't run EJSON.stringify on this value: ${value}. Either convert it (or its properties) to EJSON-serializable values (see https://docs.meteor.com/api/ejson.html ), or create a custom data converter. EJSON.stringify error message: ${errorMessage(
+          e,
+        )}`,
+        e as Error,
+      );
+    }
+
+    return {
+      metadata: {
+        [METADATA_ENCODING_KEY]: encode('json/plain'),
+        // Include an additional metadata field to indicate that this is an EJSON payload
+        format: encode('extended'),
+      },
+      data: encode(ejson),
+    };
+  }
+
+  public fromPayload<T>(content: Payload): T {
+    return content.data ? EJSON.parse(decode(content.data)) : content.data;
+  }
+}
+
+export class UnsupportedEjsonTypeError extends PayloadConverterError {
+  public readonly name: string = 'UnsupportedJsonTypeError';
+
+  constructor(
+    message: string | undefined,
+    public readonly cause?: Error,
+  ) {
+    super(message ?? undefined);
+  }
+}
+```
+<!--SNIPEND-->
+
+然后我们实例化一个并导出它：
+
+<!--SNIPSTART typescript-ejson-converter -->
+[ejson/src/payload-converter.ts](https://github.com/temporalio/samples-typescript/blob/main/ejson/src/payload-converter.ts)
+```ts
+import { CompositePayloadConverter, UndefinedPayloadConverter } from '@temporalio/common';
+import { EjsonPayloadConverter } from './ejson-payload-converter';
+
+export const payloadConverter = new CompositePayloadConverter(
+  new UndefinedPayloadConverter(),
+  new EjsonPayloadConverter(),
+);
+```
+<!--SNIPEND-->
+
+我们将其提供给 Worker 和 Client：
+
+<!--SNIPSTART typescript-ejson-worker -->
+[ejson/src/worker.ts](https://github.com/temporalio/samples-typescript/blob/main/ejson/src/worker.ts)
+```ts
+const worker = await Worker.create({
+  workflowsPath: require.resolve('./workflows'),
+  taskQueue: 'ejson',
+  dataConverter: { payloadConverterPath: require.resolve('./payload-converter') },
+});
+```
+<!--SNIPEND-->
+
+<!--SNIPSTART typescript-ejson-client-setup -->
+[ejson/src/client.ts](https://github.com/temporalio/samples-typescript/blob/main/ejson/src/client.ts)
+```ts
+const client = new Client({
+  connection,
+  dataConverter: { payloadConverterPath: require.resolve('./payload-converter') },
+});
+```
+<!--SNIPEND-->
+
+然后我们可以在参数中使用支持的数据类型：
+
+<!--SNIPSTART typescript-ejson-client -->
+[ejson/src/client.ts](https://github.com/temporalio/samples-typescript/blob/main/ejson/src/client.ts)
+```ts
+const user: User = {
+  id: uuid(),
+  // age: 1000n, BigInt isn't supported
+  hp: Infinity,
+  matcher: /.*Stormblessed/,
+  token: Uint8Array.from([1, 2, 3]),
+  createdAt: new Date(),
+};
+
+const handle = await client.workflow.start(example, {
+  args: [user],
+  taskQueue: 'ejson',
+  workflowId: `example-user-${user.id}`,
+});
+```
+<!--SNIPEND-->
+
+它们会被正确解析用于 Workflow：
+
+<!--SNIPSTART typescript-ejson-workflow -->
+[ejson/src/workflows.ts](https://github.com/temporalio/samples-typescript/blob/main/ejson/src/workflows.ts)
+```ts
+import type { Result, User } from './types';
+
+export async function example(user: User): Promise<Result> {
+  const success =
+    user.createdAt.getTime() < Date.now() &&
+    user.hp > 50 &&
+    user.matcher.test('Kaladin Stormblessed') &&
+    user.token instanceof Uint8Array;
+  return { success, at: new Date() };
+}
+```
+<!--SNIPEND-->
+
+#### Protobufs
+
+要将值序列化为 [Protocol Buffers](https://protobuf.dev/) (protobufs)：
+
+- 使用 [protobufjs](https://protobufjs.github.io/protobuf.js/)。
+- 使用运行时加载的消息（而不是生成的类）和 `MessageClass.create`（而不是 `new MessageClass()`）。
+- 使用如下命令生成 `json-module.js`：
+
+  ```sh
+  pbjs -t json-module --workflow-id commonjs -o protos/json-module.js protos/*.proto
+  ```
+
+- 修补 `json-module.js`：
+
+<!--SNIPSTART typescript-protobuf-root -->
+[protobufs/protos/root.js](https://github.com/temporalio/samples-typescript/blob/main/protobufs/protos/root.js)
+```js
+const { patchProtobufRoot } = require('@temporalio/common/lib/protobufs');
+const unpatchedRoot = require('./json-module');
+module.exports = patchProtobufRoot(unpatchedRoot);
+```
+<!--SNIPEND-->
+
+- 使用以下命令生成 `root.d.ts`：
+
+  ```sh
+  pbjs -t static-module protos/*.proto | pbts -o protos/root.d.ts -
+  ```
+
+- 创建一个 [`DefaultPayloadConverterWithProtobufs`](https://typescript.temporal.io/api/classes/protobufs.DefaultPayloadConverterWithProtobufs/)：
+
+<!--SNIPSTART typescript-protobuf-converter -->
+[protobufs/src/payload-converter.ts](https://github.com/temporalio/samples-typescript/blob/main/protobufs/src/payload-converter.ts)
+```ts
+import { DefaultPayloadConverterWithProtobufs } from '@temporalio/common/lib/protobufs';
+import root from '../protos/root';
+
+export const payloadConverter = new DefaultPayloadConverterWithProtobufs({ protobufRoot: root });
+```
+<!--SNIPEND-->
+
+或者，我们可以直接使用 Protobuf Payload 转换器，或与其他转换器一起使用。
+如果我们知道自己只使用 Protobuf 对象，并且希望它们以二进制编码（这比 proto3 JSON 节省空间，但无法在 Web UI 中查看），我们可以执行以下操作：
+
+```ts
+import { ProtobufBinaryPayloadConverter } from '@temporalio/common/lib/protobufs';
+import root from '../protos/root';
+
+export const payloadConverter = new ProtobufBinaryPayloadConverter(root);
+```
+
+同样，如果我们希望在默认类型之外还添加二进制编码的 Protobuf，我们可以执行以下操作：
+
+```ts
+import {
+  BinaryPayloadConverter,
+  CompositePayloadConverter,
+  JsonPayloadConverter,
+  UndefinedPayloadConverter,
+} from '@temporalio/common';
+import { ProtobufBinaryPayloadConverter } from '@temporalio/common/lib/protobufs';
+import root from '../protos/root';
+
+export const payloadConverter = new CompositePayloadConverter(
+  new UndefinedPayloadConverter(),
+  new BinaryPayloadConverter(),
+  new ProtobufBinaryPayloadConverter(root),
+  new JsonPayloadConverter(),
+);
+```
+
+- 将其提供给 Worker：
+
+<!--SNIPSTART typescript-protobuf-worker -->
+[protobufs/src/worker.ts](https://github.com/temporalio/samples-typescript/blob/main/protobufs/src/worker.ts)
+```ts
+const worker = await Worker.create({
+  workflowsPath: require.resolve('./workflows'),
+  activities,
+  taskQueue: 'protobufs',
+  dataConverter: { payloadConverterPath: require.resolve('./payload-converter') },
+});
+```
+<!--SNIPEND-->
+
+[WorkerOptions.dataConverter](https://typescript.temporal.io/api/interfaces/worker.WorkerOptions#dataconverter)
+
+- 将其提供给 Client：
+
+<!--SNIPSTART typescript-protobuf-client -->
+[protobufs/src/client.ts](https://github.com/temporalio/samples-typescript/blob/main/protobufs/src/client.ts)
+```ts
+import { Client, Connection } from '@temporalio/client';
+import { loadClientConnectConfig } from '@temporalio/envconfig';
+import { v4 as uuid } from 'uuid';
+import { foo, ProtoResult } from '../protos/root';
+import { example } from './workflows';
+
+async function run() {
+  const config = loadClientConnectConfig();
+  const connection = await Connection.connect(config.connectionOptions);
+  const client = new Client({
+    connection,
+    dataConverter: { payloadConverterPath: require.resolve('./payload-converter') },
+  });
+
+  const handle = await client.workflow.start(example, {
+    args: [foo.bar.ProtoInput.create({ name: 'Proto', age: 2 })],
+    // can't do:
+    // args: [new foo.bar.ProtoInput({ name: 'Proto', age: 2 })],
+    taskQueue: 'protobufs',
+    workflowId: 'my-business-id-' + uuid(),
+  });
+
+  console.log(`Started workflow ${handle.workflowId}`);
+
+  const result: ProtoResult = await handle.result();
+  console.log(result.toJSON());
+}
+```
+<!--SNIPEND-->
+
+- 在您的 Workflow 和 Activity 中使用 protobufs：
+
+<!--SNIPSTART typescript-protobuf-workflow -->
+[protobufs/src/workflows.ts](https://github.com/temporalio/samples-typescript/blob/main/protobufs/src/workflows.ts)
+```ts
+import { proxyActivities } from '@temporalio/workflow';
+import { foo, ProtoResult } from '../protos/root';
+import type * as activities from './activities';
+
+const { protoActivity } = proxyActivities<typeof activities>({
+  startToCloseTimeout: '1 minute',
+});
+
+export async function example(input: foo.bar.ProtoInput): Promise<ProtoResult> {
+  const result = await protoActivity(input);
+  return result;
+}
+```
+<!--SNIPEND-->
+
+<!--SNIPSTART typescript-protobuf-activity -->
+[protobufs/src/activities.ts](https://github.com/temporalio/samples-typescript/blob/main/protobufs/src/activities.ts)
+```ts
+import { foo, ProtoResult } from '../protos/root';
+
+export async function protoActivity(input: foo.bar.ProtoInput): Promise<ProtoResult> {
+  return ProtoResult.create({ sentence: `${input.name} is ${input.age} years old.` });
+}
+```
+<!--SNIPEND-->
+
+#### 加密
+
+> 背景：[加密](/payload-codec#encryption)
+
+以下是实现 `PayloadCodec` 接口的示例类：
+
+<!--SNIPSTART typescript-encryption-codec -->
+[encryption/src/encryption-codec.ts](https://github.com/temporalio/samples-typescript/blob/main/encryption/src/encryption-codec.ts)
+```ts
+import { webcrypto as crypto } from 'node:crypto';
+import { METADATA_ENCODING_KEY, Payload, PayloadCodec, ValueError } from '@temporalio/common';
+import { temporal } from '@temporalio/proto';
+import { decode, encode } from '@temporalio/common/lib/encoding';
+import { decrypt, encrypt } from './crypto';
+
+const ENCODING = 'binary/encrypted';
+const METADATA_ENCRYPTION_KEY_ID = 'encryption-key-id';
+
+export class EncryptionCodec implements PayloadCodec {
+  constructor(
+    protected readonly keys: Map<string, crypto.CryptoKey>,
+    protected readonly defaultKeyId: string,
+  ) {}
+
+  static async create(keyId: string): Promise<EncryptionCodec> {
+    const keys = new Map<string, crypto.CryptoKey>();
+    keys.set(keyId, await fetchKey(keyId));
+    return new this(keys, keyId);
+  }
+
+  async encode(payloads: Payload[]): Promise<Payload[]> {
+    return Promise.all(
+      payloads.map(async (payload) => ({
+        metadata: {
+          [METADATA_ENCODING_KEY]: encode(ENCODING),
+          [METADATA_ENCRYPTION_KEY_ID]: encode(this.defaultKeyId),
+        },
+        // Encrypt entire payload, preserving metadata
+        data: await encrypt(
+          temporal.api.common.v1.Payload.encode(payload).finish(),
+          this.keys.get(this.defaultKeyId)!, // eslint-disable-line @typescript-eslint/no-non-null-assertion
+        ),
+      })),
+    );
+  }
+
+  async decode(payloads: Payload[]): Promise<Payload[]> {
+    return Promise.all(
+      payloads.map(async (payload) => {
+        if (!payload.metadata || decode(payload.metadata[METADATA_ENCODING_KEY]) !== ENCODING) {
+          return payload;
+        }
+        if (!payload.data) {
+          throw new ValueError('Payload data is missing');
+        }
+
+        const keyIdBytes = payload.metadata[METADATA_ENCRYPTION_KEY_ID];
+        if (!keyIdBytes) {
+          throw new ValueError('Unable to decrypt Payload without encryption key id');
+        }
+
+        const keyId = decode(keyIdBytes);
+        let key = this.keys.get(keyId);
+        if (!key) {
+          key = await fetchKey(keyId);
+          this.keys.set(keyId, key);
+        }
+        const decryptedPayloadBytes = await decrypt(payload.data, key);
+        console.log('Decrypting payload.data:', payload.data);
+        return temporal.api.common.v1.Payload.decode(decryptedPayloadBytes);
+      }),
+    );
+  }
+}
+
+async function fetchKey(_keyId: string): Promise<crypto.CryptoKey> {
+  // In production, fetch key from a key management system (KMS). You may want to memoize requests if you'll be decoding
+  // Payloads that were encrypted using keys other than defaultKeyId.
+  const key = Buffer.from('test-key-test-key-test-key-test!');
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    key,
+    {
+      name: 'AES-GCM',
+    },
+    true,
+    ['encrypt', 'decrypt'],
+  );
+
+  return cryptoKey;
+}
+```
+<!--SNIPEND-->
+
+加密和解密代码位于 [src/crypto.ts](https://github.com/temporalio/samples-typescript/tree/main/encryption/src/crypto.ts)。
+因为加密是 CPU 密集型的，而使用内置到 Node.js 中的 crypto 模块进行 AES 会阻塞主线程，我们使用 `@ronomon/crypto-async`，它使用 Node.js 线程池。
+
+与之前一样，我们将自定义数据转换器提供给 Client 和 Worker：
+
+<!--SNIPSTART typescript-encryption-client -->
+[encryption/src/client.ts](https://github.com/temporalio/samples-typescript/blob/main/encryption/src/client.ts)
+```ts
+const client = new Client({
+  connection,
+  dataConverter: await getDataConverter(),
+});
+
+const handle = await client.workflow.start(example, {
+  args: ['Alice: Private message for Bob.'],
+  taskQueue: 'encryption',
+  workflowId: `my-business-id-${uuid()}`,
+});
+
+console.log(`Started workflow ${handle.workflowId}`);
+console.log(await handle.result());
+```
+<!--SNIPEND-->
+
+<!--SNIPSTART typescript-encryption-worker -->
+[encryption/src/worker.ts](https://github.com/temporalio/samples-typescript/blob/main/encryption/src/worker.ts)
+```ts
+const worker = await Worker.create({
+  workflowsPath: require.resolve('./workflows'),
+  taskQueue: 'encryption',
+  dataConverter: await getDataConverter(),
+});
+```
+<!--SNIPEND-->
+
+当 Client 发送 `'Alice: Private message for Bob.'` 到 Workflow 时，它在 Client 上加密，在 Worker 上解密。Workflow 接收解密后的消息并附加另一条消息。当它返回更长的字符串时，该字符串由 Worker 加密，由 Client 解密。
+
+<!--SNIPSTART typescript-encryption-workflow -->
+[encryption/src/workflows.ts](https://github.com/temporalio/samples-typescript/blob/main/encryption/src/workflows.ts)
+```ts
+export async function example(message: string): Promise<string> {
+  return `${message}\nBob: Hi Alice, I'm Workflow Bob.`;
+}
+```
+<!--SNIPEND-->

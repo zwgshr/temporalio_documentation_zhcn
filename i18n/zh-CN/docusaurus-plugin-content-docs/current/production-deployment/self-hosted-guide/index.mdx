@@ -1,0 +1,48 @@
+---
+id: index
+title: 自托管 Temporal Service 指南
+sidebar_label: 自托管指南
+description:
+  了解如何自托管开源 Temporal Service 来编排持久应用程序，或考虑使用 Temporal Cloud 以便于使用。从我们的教程和开发指南开始。
+slug: /self-hosted-guide
+toc_max_heading_level: 4
+keywords:
+  - self-hosted
+tags:
+  - Temporal Service
+  - Self-hosting
+---
+
+欢迎阅读自托管 Temporal Service 指南。本指南向您展示如何自托管编排持久应用程序的开源基础设施软件。
+
+:::tip 您需要生产 Temporal Service 吗？
+
+如果您仍在本地开发和测试应用程序，则可能不需要生产 Temporal Service。使用 [Temporal CLI 开发服务器](/cli/server#start-dev)——一个没有外部依赖的单一二进制文件：
+
+`temporal server start-dev`
+
+这会在您的本地机器上启动具有 Web UI 的完整 Temporal Service。无论您计划在生产中使用 Temporal Cloud 还是自托管，我们都建议您这样做。请参阅 [Temporal CLI 服务器](/cli/server) 页面了解配置选项。
+
+:::
+
+## 规划并部署您的服务
+
+- [部署](/self-hosted-guide/deployment)：选择部署方式（Docker、Kubernetes 或手动）并设置生产就绪的 Temporal Service。
+- [嵌入式服务器](/self-hosted-guide/embedded-server)：在进程内作为 Go 库运行 Temporal，用于本地开发和测试场景。
+- [默认值](/self-hosted-guide/defaults)：查看可能影响 Workflow 和 Activity 行为的平台限制和默认设置。
+- [生产检查清单](/self-hosted-guide/production-checklist)：验证规模、可靠性、运营和长期可维护性的就绪状态。
+
+## 运营您的自托管服务
+
+- [Namespaces](/self-hosted-guide/namespaces)：创建和管理 Namespace 隔离、保留及相关配置。
+- [安全](/self-hosted-guide/security)：配置 TLS/mTLS、身份验证、授权及相关加固控制。
+- [监控](/self-hosted-guide/monitoring)：收集和可视化服务和 SDK 指标以进行故障排除和健康跟踪。
+- [可见性](/self-hosted-guide/visibility)：配置可见性存储，以便您可以列出、过滤和搜索 Workflow 执行。
+- [升级服务器](/self-hosted-guide/upgrade-server#upgrade-server)：执行安全、顺序的服务器和模式升级。
+
+## 保护数据并启用高级功能
+
+- [数据加密](/production-deployment/data-encryption)：使用 Payload Codec 和 Codec Server 模式保护敏感 Workflow 数据。
+- [归档](/self-hosted-guide/archival)：将已关闭的事件历史和可见性记录移动到 blob 存储以进行更长的保留。
+- [多集群复制](/self-hosted-guide/multi-cluster-replication)：跨集群复制 Workflow 状态以进行故障转移和灾难恢复。
+- [Temporal Nexus](/production-deployment/self-hosted-guide/nexus)：在自托管环境中启用 Nexus，以跨边界连接 Temporal 应用程序。

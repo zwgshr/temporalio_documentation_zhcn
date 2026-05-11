@@ -1,0 +1,111 @@
+---
+id: continue-as-new
+title: Continue-As-New - Java SDK
+sidebar_label: Continue-As-New
+description: 在 Java 中使用 Temporal 的 Continue-As-New，通过原子方式创建具有相同 Workflow Id 和全新参数的新 Workflow 执行来管理大型事件历史记录。
+toc_max_heading_level: 2
+keywords:
+  - continue-as-new workflow
+  - restart workflow
+  - fresh event history
+  - avoid large event histories
+  - temporal java continue-as-new
+tags:
+  - Workflows
+  - continue-as-new
+  - Java SDK
+  - Temporal SDKs
+---
+
+本页回答以下 Java 开发人员问题：
+
+- [什么是 Continue-As-New？](#what)
+- [如何使用 Continue-As-New？](#how)
+- [何时适合使用 Continue-as-New？](#when)
+- [如何测试 Continue-as-New？](#how-to-test)
+
+## 什么是 Continue-As-New？ {#what}
+
+[Continue-As-New](/workflow-execution/continue-as-new) 让 Workflow 执行成功关闭并创建一个新的 Workflow 执行。
+你可以将其视为当 Workflow 变得太长或接近某些扩展限制时的检查点。
+
+新的 Workflow 执行在同一[链](/workflow-execution#workflow-execution-chain)中，它保持相同的 Workflow Id 但获得新的 Run Id 和全新的事件历史记录。
+它还接收你 Workflow 的常规参数。
+
+## 如何使用 Java SDK 实现 Continue-As-New {#how}
+
+首先，设计你的 Workflow 参数，以便在 Continue-As-New 进入下一个 Workflow 运行时可以传入"当前状态"。
+对于 Workflow 的原始调用者，此状态通常设置为 `None`。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/safemessagepassing/ClusterManagerWorkflow.java">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+```java
+class ClusterManagerInput {
+  private final Optional<ClusterManagerState> state;
+  private final boolean testContinueAsNew;
+}
+
+@WorkflowMethod
+ClusterManagerResult run(ClusterManagerInput input);
+
+````
+上述代码片段中的测试钩子在[下文](#how-to-test)中介绍。
+
+在你的 Workflow 内部，使用相同类型调用 [`continueAsNew()`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#continueAsNew(io.temporal.workflow.ContinueAsNewOptions,java.lang.Object...)) 函数。
+这会立即停止当前 Workflow 并启动一个新的。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/safemessagepassing/ClusterManagerWorkflowImpl.java">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+```java
+Workflow.continueAsNew(
+  new ClusterManagerInput(Optional.of(state), input.isTestContinueAsNew()));
+````
+
+### 使用消息处理程序的 Workflow 的注意事项 {#with-message-handlers}
+
+如果你使用更新或 Signal，请不要从处理程序中调用 Continue-as-New。
+相反，在运行 `continueAsNew` 之前，等待处理程序在你的主 Workflow 中完成。
+
+## 何时适合使用 Java SDK 中的 Continue-as-New？ {#when}
+
+当你的 Workflow 可能达到[事件历史记录限制](/workflow-execution/event#event-history)时，请使用 Continue-as-New。
+
+Temporal 跟踪你的 Workflow 针对这些限制的进度，以在你应该 Continue-as-New 时通知你。
+调用 `Workflow.getInfo().isContinueAsNewSuggested()` 来检查是否是时候了。
+
+## 如何使用 Java SDK 测试 Continue-as-New {#how-to-test}
+
+测试自然 Continue-as-New 的 Workflow 可能非常耗时且资源密集。
+相反，添加一个测试钩子以在自动化测试中更快地检查 Workflow 的 Continue-as-New 行为。
+
+例如，当 `testContinueAsNew == true` 时，此示例创建一个名为 `maxHistoryLength` 的测试专用变量，并将其设置为一个较小的值。
+Workflow 中的一个辅助方法每次考虑使用 Continue-as-New 时都会检查它：
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/safemessagepassing/ClusterManagerWorkflowImpl.java">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```java
+private boolean shouldContinueAsNew() {
+  if (Workflow.getInfo().isContinueAsNewSuggested()) {
+    return true;
+  }
+  // This is just for ease-of-testing.  In production, we trust temporal to tell us when to
+  // continue as new.
+  if (maxHistoryLength > 0 && Workflow.getInfo().getHistoryLength() > maxHistoryLength) {
+    return true;
+  }
+  return false;
+}
+```

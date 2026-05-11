@@ -1,0 +1,59 @@
+---
+id: benign-exceptions
+title: 良性异常 -.NET SDK
+sidebar_label: 良性异常
+description: 将预期或非严重 Activity 错误标记为良性，以减少日志、指标和 OpenTelemetry 追踪中的噪音。
+toc_max_heading_level: 2
+keywords:
+  - benign exceptions
+  - application failure
+  - error handling
+  - observability
+  - dotnet
+tags:
+  - Activities
+  - Errors
+  - Failures
+  - .NET SDK
+  - Temporal SDKs
+---
+
+**如何使用 Temporal .NET SDK 将 Activity 错误标记为良性**
+
+当 Activity 抛出的错误是预期的或非严重的时，它们会在日志、指标和 OpenTelemetry 追踪中产生噪音，使识别真正的问题变得更加困难。
+通过将这些错误标记为良性，您可以将其从可观测性数据中排除，同时仍在 Workflow 逻辑中处理它们。
+
+要将错误标记为良性，请在抛出 [`ApplicationFailureException`](https://dotnet.temporal.io/api/Temporalio.Exceptions.ApplicationFailureException.html) 时将 `category` 参数设置为 `ApplicationErrorCategory.Benign`。
+
+良性错误：
+- 将 Activity 失败日志降级为 DEBUG 级别
+- 不发送 Activity 失败指标
+- 不将 OpenTelemetry 失败状态设置为 ERROR
+
+```csharp
+using Temporalio.Activities;
+using Temporalio.Api.Enums.V1;
+using Temporalio.Exceptions;
+
+public class MyActivities
+{
+    [Activity]
+    public async Task<string> MyActivityAsync()
+    {
+        try
+        {
+            return await CallExternalServiceAsync();
+        }
+        catch (Exception e)
+        {
+            // Mark this error as benign since it's expected
+            throw new ApplicationFailureException(
+                "Service is down",
+                inner: e,
+                category: ApplicationErrorCategory.Benign);
+        }
+    }
+}
+```
+
+对于在正常操作中定期发生的 Activity 错误（如轮询尚未准备好的外部服务，或处理预期会被重试的暂时性故障），请使用良性异常。

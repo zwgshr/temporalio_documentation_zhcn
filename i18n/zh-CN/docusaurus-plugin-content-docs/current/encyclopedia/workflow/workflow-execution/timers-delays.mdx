@@ -1,0 +1,58 @@
+---
+id: timers-delays
+title: 计时器和启动延迟
+sidebar_label: 计时器和启动延迟
+description: Temporal SDK 提供计时器 API，使工作流执行在处理时间值时具有确定性。
+slug: /workflow-execution/timers-delays
+keywords:
+  - timers
+  - start delay
+  - scheduling
+tags:
+  - Concepts
+  - Workflows
+---
+
+本页面讨论 [计时器](#timer) 和 [启动延迟](#delay-workflow-execution)。
+
+## 什么是计时器？ {#timer}
+
+Temporal SDK 提供计时器 API，使工作流执行在处理时间值时具有确定性。
+
+Temporal 中的计时器是持久化的，这意味着即使您的 Worker 或 Temporal Service 在时间段完成时关闭，只要您的 Worker 和 Temporal Service 可用，您工作流代码中等待计时器的调用就会解析，导致执行继续。
+计时器是可靠和高效的。
+Worker 在等待计时器触发时不消耗额外资源，因此单个 Worker 可以同时等待数百万个计时器。
+
+- [如何在 Go 中设置计时器](/develop/go/workflows/timers)
+- [如何在 Java 中设置计时器](/develop/java/workflows/timers)
+- [如何在 PHP 中设置计时器](/develop/php/workflows/timers)
+- [如何在 Python 中设置计时器](/develop/python/workflows/timers)
+- [如何在 TypeScript 中设置计时器](/develop/typescript/workflows/timers)
+- [如何在 .NET 中设置计时器](/develop/dotnet/workflows/timers)
+
+计时器的持续时间是固定的，您的工作流可以指定短至一秒或长至数年的值。
+虽然可以指定极其精确的持续时间，例如 36 毫秒或 15.072 分钟，但您的工作流不应依赖计时器的亚秒级精度。
+
+我们建议您将持续时间视为最小时间，由于调度和触发计时器涉及的延迟，该时间会略微向上取整。
+例如，将计时器设置为 11.97 秒保证至少延迟那么长时间，但实际上可能接近 12 秒。
+
+## 什么是启动延迟？ {#delay-workflow-execution}
+
+:::tip 兼容性
+
+启动延迟工作流执行与 [计划](/schedule) 和 [Cron Job](/cron-job) 都不兼容。
+
+:::
+
+启动延迟决定在启动工作流执行之前等待的时间。
+如果您有一个想要在未来安排的工作流，但只想执行一次：这与使用计划功能重复运行的工作流相比很有用。
+
+如果在延迟期间工作流收到 Signal-With-Start 或 Update-With-Start，它会调度一个工作流任务，剩余延迟被绕过。
+如果工作流在延迟期间收到不是 Signal-With-Start 的 [信号](/sending-messages#sending-signals)，信号不会中断延迟，工作流继续延迟直到延迟过期或收到 Signal-With-Start。
+
+延迟启动的工作流可以通过 [更新](/sending-messages#sending-updates) 触发。
+这是因为需要调度工作流任务才能将更新传递给 Worker。一旦调度了工作流任务，工作流就被解除阻塞。
+延迟启动的工作原理是在工作流创建时不调度第一个工作流任务。
+
+您可以通过在所选 SDK 的工作流选项字段中设置此选项来延迟初始工作流执行的调度。
+此延迟仅适用于初始工作流执行，不影响后续执行，例如当工作流 Continue-As-New 时。

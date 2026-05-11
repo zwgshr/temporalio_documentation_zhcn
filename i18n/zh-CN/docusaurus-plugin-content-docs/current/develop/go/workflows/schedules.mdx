@@ -1,0 +1,328 @@
+---
+id: schedules
+title: 调度 - Go SDK
+sidebar_label: 调度
+toc_max_heading_level: 4
+keywords:
+  - schedules
+tags:
+  - Workflows
+  - Schedules
+  - Go SDK
+  - Temporal SDKs
+description: 使用 Go SDK 调度工作流，在特定时间启动工作流或作为 Temporal Cron 作业。掌握调度、补填、暂停、删除和更新工作流。
+---
+
+本页面展示如何执行以下操作：
+
+- [调度工作流](#schedule-a-workflow)
+  - [创建调度](#create-schedule)
+  - [补填调度](#backfill-schedule)
+  - [删除调度](#delete-schedule)
+  - [描述调度](#describe-schedule)
+  - [列出调度](#list-schedules)
+  - [暂停调度](#pause-schedule)
+  - [触发调度](#trigger-schedule)
+  - [更新调度](#update-schedule)
+- [启动延迟](#start-delay)
+- [Temporal Cron 作业](#temporal-cron-jobs)
+
+## 调度工作流 {#schedule-a-workflow}
+
+调度工作流是任何自动化流程的关键方面，特别是在处理时间敏感型任务时。通过调度工作流，您可以自动化重复任务，减少人工干预的需求，并确保业务流程及时执行。
+
+使用以下任何操作来帮助调度工作流执行并控制您的自动化流程。
+
+### 创建调度 {#create-schedule}
+
+调度通过 `create` 调用启动。用户为每个新调度生成唯一的调度 ID。
+
+要在 Go 中创建调度，请在 [Client](/encyclopedia/temporal-sdks#temporal-client) 上使用 `Create()`。
+调度必须在 `client.ScheduleOptions{}` 中用调度 ID、[Spec](/schedule) 和 [Action](/schedule) 初始化。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/schedules/create/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+func main() {
+// ...
+	scheduleID := "schedule_id"
+	workflowID := "schedule_workflow_id"
+	// 创建调度。
+	scheduleHandle, err := temporalClient.ScheduleClient().Create(ctx, client.ScheduleOptions{
+		ID:   scheduleID,
+		Spec: client.ScheduleSpec{},
+		Action: &client.ScheduleWorkflowAction{
+			ID:        workflowID,
+			Workflow:  schedule.ScheduleWorkflow,
+			TaskQueue: "schedule",
+		},
+	})
+// ...
+}
+// ...
+```
+
+:::tip 调度自动删除
+
+一旦调度创建完所有工作流执行，Temporal Service 会将其删除，因为它不会再触发。
+Temporal Service 不保证何时会发生此删除。
+
+:::
+
+### 补填调度 {#backfill-schedule}
+
+补填调度会在调度的指定时间范围之前执行 [工作流任务](/tasks#workflow-task)。这对于执行错过或延迟的操作，或提前测试工作流很有用。
+
+要在 Go 中补填调度，请在 `ScheduleHandle` 上使用 `Backfill()`。指定开始和结束时间来执行工作流，以及重叠策略。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/schedules/backfill/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+func main() {
+// ...
+	err = scheduleHandle.Backfill(ctx, client.ScheduleBackfillOptions{
+		Backfill: []client.ScheduleBackfill{
+			{
+				Start:   now.Add(-4 * time.Minute),
+				End:     now.Add(-2 * time.Minute),
+				Overlap: enums.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL,
+			},
+			{
+				Start:   now.Add(-2 * time.Minute),
+				End:     now,
+				Overlap: enums.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL,
+			},
+		},
+	})
+	if err != nil {
+		log.Fatalln("Unable to Backfill Schedule", err)
+	}
+// ...
+}
+// ...
+```
+
+### 删除调度 {#delete-schedule}
+
+删除调度会擦除调度。删除不会影响调度启动的任何工作流。
+
+要删除调度，请在 `ScheduleHandle` 上使用 `Delete()`。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/schedules/delete/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+func main() {
+// ...
+	defer func() {
+		log.Println("Deleting schedule", "ScheduleID", scheduleHandle.GetID())
+		err = scheduleHandle.Delete(ctx)
+		if err != nil {
+			log.Fatalln("Unable to delete schedule", err)
+		}
+	}()
+// ...
+```
+
+### 描述调度 {#describe-schedule}
+
+`Describe` 检索有关当前调度配置的信息。这可以包括有关调度 Spec（如 Intervals）、CronExpressions 和调度 State 的详细信息。
+
+要描述调度，请在 ScheduleHandle 上使用 `Describe()`。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/schedules/describe/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+func main() {
+// ...
+	scheduleHandle.Describe(ctx)
+// ...
+```
+
+### 列出调度 {#list-schedules}
+
+`List` 操作返回所有可用的调度及其各自的调度 ID。
+
+要返回所有调度的信息，请使用 `ScheduleClient.List()`。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/schedules/list/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+func main() {
+// ...
+	listView, _ := temporalClient.ScheduleClient().List(ctx, client.ScheduleListOptions{
+		PageSize: 1,
+	})
+
+	for listView.HasNext() {
+		log.Println(listView.Next())
+	}
+// ...
+```
+
+### 暂停调度 {#pause-schedule}
+
+`Pause` 和 `Unpause` 启用或停止给定调度上所有未来工作流运行的启动。
+
+暂停调度会停止所有未来工作流运行。
+可以通过将 `State.Paused` 设置为 `true` 或在 ScheduleHandle 上使用 `Pause()` 来启用暂停。
+
+取消暂停调度允许工作流按计划执行。
+要在调度上取消暂停，请在 `ScheduleHandle` 上使用 `Unpause()`。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/schedules/pause/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+func main() {
+// ...
+	err = scheduleHandle.Pause(ctx, client.SchedulePauseOptions{
+		Note: "The Schedule has been paused.",
+	})
+// ...
+	err = scheduleHandle.Unpause(ctx, client.ScheduleUnpauseOptions{
+		Note: "The Schedule has been unpaused.",
+	})
+```
+
+### 触发调度 {#trigger-schedule}
+
+触发调度会立即执行该调度中定义的操作。默认情况下，`trigger` 受重叠策略约束。
+
+要触发调度工作流执行，请在 `ScheduleHandle` 上使用 `trigger()`。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/schedules/trigger/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+func main() {
+// ...
+	for i := 0; i < 5; i++ {
+		scheduleHandle.Trigger(ctx, client.ScheduleTriggerOptions{
+			Overlap: enums.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL,
+		})
+		time.Sleep(2 * time.Second)
+	}
+// ...
+```
+
+### 更新调度 {#update-schedule}
+
+更新调度会更改现有调度的配置。这些更改可以应用于工作流操作、操作参数、备忘录和工作流的取消策略。
+
+使用 `ScheduleHandle` 上的 `Update()` 来修改调度。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/schedules/update/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+func main() {
+// ...
+	updateSchedule := func(input client.ScheduleUpdateInput) (*client.ScheduleUpdate, error) {
+		return &client.ScheduleUpdate{
+			Schedule: &input.Description.Schedule,
+		}, nil
+	}
+
+	_ = scheduleHandle.Update(ctx, client.ScheduleUpdateOptions{
+		DoUpdate: updateSchedule,
+	})
+}
+// ...
+```
+
+## 启动延迟 {#start-delay}
+
+使用 `StartDelay` 在特定的未来时间点安排工作流执行，而不是重复调度。
+
+从 `go.temporal.io/sdk/client` 包创建 [`StartWorkflowOptions`](https://pkg.go.dev/go.temporal.io/sdk/client#StartWorkflowOptions) 的实例，设置 `StartDelay` 字段，并将实例传递给 `ExecuteWorkflow` 调用。
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  // ...
+  // 在 12 小时后启动工作流
+  StartDelay: time.Hours * 12,
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+## Temporal Cron 作业 {#temporal-cron-jobs}
+
+:::caution 不推荐使用 Cron 支持
+
+我们建议使用 [调度](https://docs.temporal.io/schedule) 而不是 Cron 作业。
+调度旨在提供更好的开发者体验，包括更多配置选项以及更新或暂停运行调度。
+
+:::
+
+[Temporal Cron 作业](/cron-job) 是当在生成工作流执行的调用中提供 Cron Schedule 时发生的一系列工作流执行。
+
+Cron Schedule 作为生成工作流执行的调用中的选项提供。
+
+从 `go.temporal.io/sdk/client` 包创建 [`StartWorkflowOptions`](https://pkg.go.dev/go.temporal.io/sdk/client#StartWorkflowOptions) 的实例，设置 `CronSchedule` 字段，并将实例传递给 `ExecuteWorkflow` 调用。
+
+- 类型：`string`
+- 默认值：无
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  CronSchedule: "15 8 * * *",
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+Temporal 工作流调度 Cron 字符串遵循此格式：
+
+```
+┌───────────── minute (0 - 59)
+│ ┌───────────── hour (0 - 23)
+│ │ ┌───────────── day of the month (1 - 31)
+│ │ │ ┌───────────── month (1 - 12)
+│ │ │ │ ┌───────────── day of the week (0 - 6) (Sunday to Saturday)
+│ │ │ │ │
+* * * * *
+```

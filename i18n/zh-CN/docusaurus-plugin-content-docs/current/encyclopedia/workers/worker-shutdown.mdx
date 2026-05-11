@@ -1,0 +1,58 @@
+# Worker 关闭行为
+
+当 Worker 关闭时，它会停止轮询新任务并开始关闭序列。
+对于正在进行的 Workflow 任务，如果在超时前未完成，关闭可能会导致它们失败（耗尽 Retry Policy 重试次数后）。
+
+有两种类型的关闭行为，取决于是否配置了"优雅关闭"。
+
+## 优雅关闭
+
+优雅关闭配置 Worker 在关闭前完成当前任务的时间。
+Activity 能够通过 Activity 上下文确定它正在运行的 Worker 正在被关闭。
+
+> Core SDKs - `graceful_shutdown_period`
+>
+> Go - `WorkerStopTimeout`
+>
+> Java - `shutdown()` 后跟 `awaitTermination(timeout, unit)`
+
+### Workflow 任务
+
+任何正在进行的 Workflow 任务都会（尝试）完成。
+它们不会立即完成的唯一原因是 Workflow 代码（不正确地）阻塞，或者由于本地活动（见下文）。
+
+### 活动
+
+在优雅关闭期间，允许 Activity 完成。
+
+### 本地活动
+
+由于本地活动在 Workflow 任务内运行，同一 Workflow 任务内的当前和未来本地活动将允许运行和完成，假设没有额外的命令让渡。
+
+如果本地活动无法在优雅关闭期间完成，本地活动尝试将收到取消信号。
+在这种情况下，不会重试或启动新的本地活动，Worker 关闭。
+Worker 仍然等待当前 Workflow 任务完成，这意味着您最终可能会遇到 Workflow 任务或执行超时，除非启动另一个 Worker。
+
+## 非优雅期限关闭
+
+此行为适用于未指定优雅期限的情况，或者如果关闭时间超过了配置的优雅期限。
+在所有情况下，Activity 上下文被取消，Worker 将在当前 Workflow 任务完成（成功或失败）时完成关闭。
+
+:::note
+当我们传递任务超时且 Activity 或本地活动仍在运行时，Go 和 Core SDK 的行为不同：
+
+**Go** - 关闭完成，但 Activity 将继续运行并占用一个槽。
+
+**Core** - 在 Activity 完成之前，Worker 关闭不会完成。
+:::
+
+### 本地活动
+
+本地活动收到取消信号，然后 Workflow 任务心跳停止，不会重试或启动新的本地活动。
+Worker 仍然等待当前 Workflow 任务完成，这意味着您最终可能会遇到 Workflow 任务或执行超时，除非启动另一个 Worker。
+
+## 通用开发者指南
+
+- 确保 Activity 和本地活动**尊重上下文取消**或其他关闭信号。
+- 期望**长时间或挂起的本地活动可能阻塞关闭**，除非您提前失败。
+  建议本地活动通常已经用于短活动。

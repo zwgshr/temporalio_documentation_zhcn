@@ -1,0 +1,46 @@
+---
+id: debugging
+title: 调试 -.NET SDK
+sidebar_label: 调试
+description: 使用 Temporal .NET SDK 在开发和生产环境中调试 Workflow。使用日志记录、调试器、Web UI、CLI、重放、追踪等进行高效故障排除。
+toc_max_heading_level: 4
+keywords:
+  - sdk
+  - dotnet
+  - debugging
+tags:
+  - .Net SDK
+  - Temporal SDKs
+  - Debugging
+  - Errors
+---
+
+## 调试 {#debug}
+
+本页面展示如何执行以下操作：
+
+- [在开发环境中调试](#debug-in-a-development-environment)
+- [在生产环境中调试](#debug-in-a-development-production)
+
+### 在开发环境中调试 {#debug-in-a-development-environment}
+
+在开发 Workflow 时，您可以使用日志记录和调试器等常规开发工具来查看 Workflow 中发生了什么。
+除了日志记录和调试器等常规开发工具外，您还可以使用 [Web UI](/web-ui) 或 [Temporal CLI](/cli) 来查看 Workflow 中发生了什么。
+Web UI 提供了对 Workflow 的深入了解，使您更容易识别问题并实时监控 Workflow 的状态。
+
+### 在生产环境中调试 {#debug-in-a-development-production}
+
+**如何使用 Temporal .NET SDK 在生产环境中调试**
+
+您可以使用以下方式调试生产 Workflow：
+
+- [Web UI](/web-ui)
+- [Temporal CLI](/cli)
+- [重放](/develop/dotnet/best-practices/testing-suite#replay)
+- [追踪](/develop/dotnet/platform/observability#tracing)
+- [日志记录](/develop/dotnet/platform/observability#logging)
+
+您可以使用指标和 [Worker 性能指南](/develop/worker-performance)来调试和调优 Worker 性能。
+有关更多信息，请参阅[可观测性 ▶️ 指标](/develop/dotnet/platform/observability#metrics)了解如何设置 SDK 指标。
+
+使用[云指标](/cloud/metrics/)或[自托管 Server 指标](/self-hosted-guide/production-checklist#scaling-and-metrics)调试 Server 性能。

@@ -1,0 +1,67 @@
+---
+id: asynchronous-activity
+title: 异步 Activity - TypeScript SDK
+sidebar_label: 异步 Activity
+slug: /develop/typescript/activities/asynchronous-activity
+toc_max_heading_level: 2
+keywords:
+  - asynchronous-activity-completion
+tags:
+  - Activities
+  - TypeScript SDK
+  - Temporal SDKs
+description: 通过允许 Activity 函数在 Activity 执行完成前返回，使用 AsyncCompletionClient 在 Temporal 中异步完成 Activity。
+---
+
+## 如何异步完成一个 Activity {#asynchronous-activity-completion}
+
+[异步 Activity 完成](/activity-execution#asynchronous-activity-completion) 允许 Activity 函数在 Activity 执行完成前返回。
+
+需要遵循以下三个步骤：
+
+1. Activity 向外部系统提供完成 Activity 执行所需的标识信息。
+   标识信息可以是 [Task Token](/activity-execution#task-token)，或者是 Namespace、Workflow Id 和 Activity Id 的组合。
+2. Activity 函数以一种标识其正在等待外部系统完成的方式完成。
+3. 使用 Temporal Client 来发送心跳并完成 Activity。
+
+要异步完成一个 Activity，请调用 [`AsyncCompletionClient.complete`](https://typescript.temporal.io/api/classes/client.AsyncCompletionClient#complete)。
+
+<!--SNIPSTART typescript-activity-complete-async -->
+[activities-examples/src/activities/async-completion.ts](https://github.com/temporalio/samples-typescript/blob/main/activities-examples/src/activities/async-completion.ts)
+```ts
+import { CompleteAsyncError, activityInfo } from '@temporalio/activity';
+import { Client } from '@temporalio/client';
+
+export async function doSomethingAsync(): Promise<string> {
+  const taskToken = activityInfo().taskToken;
+  setTimeout(() => doSomeWork(taskToken), 1000);
+  throw new CompleteAsyncError();
+}
+
+// this work could be done in a different process or on a different machine
+async function doSomeWork(taskToken: Uint8Array): Promise<void> {
+  const client = new Client();
+  // does some work...
+  await client.activity.complete(taskToken, "Job's done!");
+}
+```
+<!--SNIPEND-->
+
+## 本地 Activity {#local-activities}
+
+要在 TypeScript 中调用 [本地 Activity](/local-activity)，请使用 [`proxyLocalActivities`](https://typescript.temporal.io/api/namespaces/workflow/#proxylocalactivities)。
+
+```ts
+import * as workflow from '@temporalio/workflow';
+
+const { getEnvVar } = workflow.proxyLocalActivities({
+  startToCloseTimeout: '2 seconds',
+});
+
+export async function yourWorkflow(): Promise<void> {
+  const someSetting = await getEnvVar('SOME_SETTING');
+  // ...
+}
+```
+
+本地 Activity 必须以与非本地 Activity 相同的方式向 Worker 注册。

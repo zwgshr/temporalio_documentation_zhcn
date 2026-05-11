@@ -1,0 +1,112 @@
+---
+id: external-storage
+title: 外部存储
+sidebar_label: 外部存储
+description:
+  外部存储将大型 Payload 卸载到 S3 等外部存储，只在事件历史中保留一个小引用。
+slug: /external-storage
+toc_max_heading_level: 4
+keywords:
+  - external-storage
+  - storage-driver
+  - large-payloads
+  - claim-check
+  - data-converters
+  - payloads
+tags:
+  - Concepts
+  - Data Converters
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+:::info 发布、稳定性和依赖信息
+
+外部存储处于[预发布](/evaluate/development-production-features/release-stages#pre-release)阶段。在稳定版本之前，API 和配置可能会发生变化。加入 [#large-payloads Slack 频道](https://temporalio.slack.com/archives/C09VA2DE15Y) 提供反馈或寻求帮助。
+
+:::
+
+外部存储将 Payload 卸载到外部存储（如 Amazon S3），并通过事件历史传递一个小的引用令牌来代替。这称为 [claim check 模式](https://dataengineering.wiki/Concepts/Software+Engineering/Claim+Check+Pattern)。
+
+有关特定于 SDK 的使用指南，请参阅：
+
+- [Go SDK：大 Payload 存储](/develop/go/data-handling/external-storage)
+- [Python SDK：大 Payload 存储](/develop/python/data-handling/external-storage)
+
+## 为什么使用外部存储
+
+Temporal Service 强制执行每个 Payload 的最大大小限制。默认和建议的限制是 2 MB。自托管用户可以[配置此限制](/self-hosted-guide/defaults)，但在 Temporal Cloud 上固定为 2 MB。超过此限制的 Payload 会导致操作失败。如果没有外部存储，您必须重构代码以绕过限制，例如跨多个工作流拆分数据。
+
+即使单个 Payload 保持在硬限制之下，Payload 数据也会在事件历史中积累。每个活动输入和输出都会被持久化，因此通过许多活动传递数据的工作流可能会看到历史大小快速增长。大型历史会降低工作流任务的延迟。您可以使用 [Continue-as-New](/workflow-execution/continue-as-new) 来解决这个问题，但这会带来其他权衡。
+
+外部存储解决了几个常见场景：
+
+- **数据处理管道。** 处理文档、图像或其他大型 blob 的工作流可能会超过每个 Payload 的限制。
+- **AI 代理对话。** 长的对话历史随着每次交互而增长，累积大小可能会降低工作流性能。
+- **数据大小波动。** 有些工作流处理的数据通常很小但偶尔很大。Claim check 模式透明地处理这些峰值，只卸载超过大小阈值的 Payload。
+- **迁移到 Temporal Cloud。** 自托管部署可能配置了更高的 Payload 限制。外部存储让您无需重构超过 2 MB 限制的工作流即可迁移到 Cloud。
+- **数据治理。** 虽然 Temporal 支持端到端客户端加密，但有些组织更喜欢将 Payload 数据存储在他们控制的基础设施中。将卸载大小阈值设置为零以使所有 Payload 外部化，无论大小如何。
+
+有关特定于 SDK 的使用指南，请参阅：
+
+- [Go SDK：大 Payload 存储](/develop/go/data-handling/external-storage)
+- [Python SDK：大 Payload 存储](/develop/python/data-handling/external-storage)
+
+## 外部存储如何适应数据转换管道 {#data-pipeline}
+
+在[数据转换](/dataconversion)期间，外部存储位于管道末端，在 [Payload 转换器](/payload-converter) 和 [Payload Codec](/payload-codec) 之后：
+
+<CaptionedImage
+  src="/diagrams/data-converter-flow-with-external-storage.svg"
+  srcDark="/diagrams/data-converter-flow-dark.svg"
+  title="数据通过数据转换器的流程"
+  alt="数据通过数据转换器的流程"
+/>
+
+当 Temporal 客户端发送超过配置大小阈值的 Payload 时，存储驱动程序将 Payload 上传到您的外部存储并用一个轻量级引用替换它。低于阈值的 Payload 保持内联在事件历史中。
+
+当 Temporal Service 将任务分派给 Worker 时，过程会逆转。Worker 从外部存储并行下载引用的 Payload，然后将它们传递回 Payload Codec 和 Payload 转换器以重建原始数据。
+
+SDK 并行化上传和下载以最小化延迟。当单个工作流任务涉及多个超过阈值的 Payload 时，SDK 并发上传或下载所有 Payload，而不是一次一个。这允许外部存储操作即使在任务携带许多大 Payload 时也能良好扩展。
+
+当 Payload 被卸载到外部存储时，Temporal UI 会显示引用令牌而不是实际数据。这是预期的。您的应用程序代码会收到完全解码的结果，因为 SDK 在将其返回给您的工作流或客户端之前透明地从外部存储检索 Payload。
+
+由于外部存储在 Payload Codec 之后运行，如果您使用加密 codec，Payload 在上传到您的存储之前就已经加密了。
+
+## 存储驱动程序
+
+存储驱动程序将外部存储连接到后备存储。每个驱动程序提供两个操作：
+
+- **存储。** 上传 Payload 并返回一个 claim，这是一组键值对，驱动程序用它来定位后续的 Payload。
+- **检索。** 使用 `store` 生成的 claim 下载 Payload。
+
+Temporal SDK 包含用于常见存储系统（如 Amazon S3）的内置驱动程序。您可以配置多个存储驱动程序，并使用选择器函数根据大小、类型或其他条件（如热存储层和冷存储层）将 Payload 路由到不同的驱动程序。
+
+### 自定义存储驱动程序
+
+如果内置驱动程序不支持您的存储后端，您可以实现自定义驱动程序。有关特定于 SDK 的示例，请参阅：
+
+- [Go SDK：实现自定义存储驱动程序](/develop/go/data-handling/external-storage#implement-a-custom-storage-driver)
+- [Python SDK：实现自定义存储驱动程序](/develop/python/data-handling/external-storage#implement-a-custom-storage-driver)
+
+## 关键配置设置
+
+在数据转换器上配置外部存储。关键设置是：
+
+- **大小阈值。** 驱动程序卸载大于此值的 Payload，默认为 256 KiB。
+- **驱动程序。** 一个或多个存储驱动程序实现。
+- **驱动程序选择器。** 使用多个驱动程序时，您必须提供一个函数来选择每个 Payload 由哪个驱动程序处理。
+
+## 外部存储的生命周期管理 {#lifecycle}
+
+Temporal 不会自动从您的外部存储中删除 Payload。如果请求在上载完成后失败，Payload 也可能会成为孤立。我们建议您配置一个生命周期策略，既确保这些 Payload 最终被清理，又提供调试和恢复的宽限期。
+
+您的 TTL 必须足够长，以使 Payload 在工作流的整个生命周期及其保留窗口内保持可用：
+
+```
+TTL > 最大工作流运行超时 + 命名空间保留期
+```
+
+例如，如果您最长运行的工作流的运行超时为 14 天，而您的命名空间保留期为 30 天，请将生命周期规则配置为在至少 44 天后使对象过期。
+
+如果您的工作流无限期运行（没有运行超时），则没有可保证安全的有限 TTL。根据您的运营需求设置一个较长的 TTL。需要运行更长时间的工作流使用 [Continue-as-New](/workflow-execution/continue-as-new)。新运行会上传新的 Payload，而旧运行的 Payload 只需要在其保留期内保留即可。

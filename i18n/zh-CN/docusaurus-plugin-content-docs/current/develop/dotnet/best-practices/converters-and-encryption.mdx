@@ -1,0 +1,158 @@
+---
+id: converters-and-encryption
+title: 转换器和加密 -.NET SDK
+sidebar_label: 转换器和加密
+description: 在 .NET SDK 中使用自定义 Payload Codec 和 Converter 来修改 Temporal 数据转换行为，包括加密和驼峰命名转换的示例。
+keywords:
+  - sdk
+  - dotnet
+  - data encryption
+  - codec server
+  - converter
+tags:
+  - .Net SDK
+  - Temporal SDKs
+  - Security
+  - Codec Server
+  - Data Converters
+  - Encryption
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+Temporal 的安全模型围绕 Payload 的客户端加密设计。
+客户端可以在将 Payload 发送到服务器之前对其进行加密，并在从服务器接收后对其进行解密。
+这提供了高度保密性，因为 Temporal Server 本身对实际数据完全没有了解。
+它还赋予实现者更大的权力和自由度来控制哪个客户端能够读取哪些数据——他们可以使用密钥、算法或其他安全措施来控制访问。
+
+Temporal 开发人员通过向其 Client 提供自定义 Payload Codec 来添加 Payload 的客户端加密。
+根据业务需求，Payload 加密的完整实现可能涉及选择适当的加密算法、管理加密密钥、限制部分用户查看 Payload 输出，或这些措施的组合。
+
+服务器本身不会对 Payload 添加加密。
+因此，除非实现了客户端加密，否则 Payload 数据将以非加密形式持久化到数据存储中，任何可以向 Temporal namespace 发出请求的客户端（包括 Temporal UI 和 CLI）都将能够读取 Workflow 中包含的 Payload。
+处理敏感数据时，您应始终实现 Payload 加密。
+
+## 自定义 Payload Codec {#custom-payload-codec}
+
+自定义数据转换器可以通过添加钩子、将 Payload 发送到外部存储或执行不同的编码步骤来改变默认的 Temporal 数据转换行为。
+如果您只需要更改对 Payload 执行的编码（例如添加压缩或加密），可以覆盖默认数据转换器以使用新的 `PayloadCodec`。
+
+`IPayloadCodec` 需要实现 `EncodeAsync()` 和 `DecodeAsync()` 方法。
+这些方法应该使用 `"encoding"` 元数据字段将给定的 Payload 转换为您需要的新 Payload。
+不要改变现有 Payload。
+以下是仅在每个方向上使用 base64 的加密编解码器示例：
+
+```csharp
+public class EncryptionCodec : IPayloadCodec
+{
+    public Task<IReadOnlyCollection<Payload>> EncodeAsync(IReadOnlyCollection<Payload> payloads) =>
+        Task.FromResult<IReadOnlyCollection<Payload>>(payloads.Select(p =>
+        {
+            return new Payload()
+            {
+                // Set our specific encoding. We may also want to add a key ID in here for use by
+                // the decode side
+                Metadata = { ["encoding"] = "binary/my-payload-encoding" },
+                Data = ByteString.CopyFrom(Encrypt(p.ToByteArray())),
+            };
+        }).ToList());
+
+    public Task<IReadOnlyCollection<Payload>> DecodeAsync(IReadOnlyCollection<Payload> payloads) =>
+        Task.FromResult<IReadOnlyCollection<Payload>>(payloads.Select(p =>
+        {
+            // Ignore if it doesn't have our expected encoding
+            if (p.Metadata.GetValueOrDefault("encoding") != "binary/my-payload-encoding")
+            {
+                return p;
+            }
+            // Decrypt
+            return Payload.Parser.ParseFrom(Decrypt(p.Data.ToByteArray()));
+        }).ToList());
+
+    private byte[] Encrypt(byte[] data) => Encoding.ASCII.GetBytes(Convert.ToBase64String(data));
+
+    private byte[] Decrypt(byte[] data) => Convert.FromBase64String(Encoding.ASCII.GetString(data));
+}
+```
+
+**设置数据转换器以使用自定义 Payload Codec**
+
+创建客户端时，可以像这样用 Payload 编解码器更新默认的 `DataConverter`：
+
+```csharp
+var myClient = await TemporalClient.ConnectAsync(new("localhost:7233")
+{
+    DataConverter = DataConverter.Default with { PayloadCodec = new EncryptionCodec() },
+});
+```
+
+- 数据**编码**由客户端执行，使用 Temporal 或您的自定义实现提供的转换器和编解码器将输入传递给 Temporal Cluster。例如，纯文本输入通常序列化为 JSON 对象，然后可以压缩或加密。
+- 数据**解码**可能由您的应用程序逻辑在必要时在 Workflow 或 Activity 中执行，但解码后的 Workflow 结果永远不会持久化回 Temporal Cluster。相反，它们以编码形式存储在 Cluster 上，使用 [temporal workflow show](/cli/workflow#show) 命令或浏览 Web UI 查看输出时需要提供额外参数。
+
+有关参考，请参阅 [加密](https://github.com/temporalio/samples-dotnet/tree/main/src/Encryption) 示例。
+
+### 使用 Codec Server
+
+Codec Server 是一个 HTTP 服务器，使用您的自定义编解码器逻辑远程解码您的数据。
+Codec Server 独立于 Temporal Cluster，通过预定义端点解码您的加密 Payload。
+您在自己的环境中创建、操作和管理对 Codec Server 的访问。
+Temporal CLI 和 Web UI 提供了内置钩子来调用 Codec Server 按需解码加密 Payload。
+有关如何设计和部署 Codec Server 的信息，请参阅 [Codec Server](/production-deployment/data-encryption) 文档。
+
+## Payload 转换
+
+Temporal SDK 提供默认的 [Payload 转换器](/payload-converter)，可以自定义它将自定义数据类型转换为 [Payload](/dataconversion#payload) 和从 Payload 转换回来。
+
+### 转换序列 {#conversion-sequence}
+
+编码 Payload 转换器应用的顺序取决于传递给数据转换器的顺序。
+您可以设置多个编码 Payload 转换器来运行您的转换。
+当数据转换器收到要转换的值时，它会按顺序通过每个 Payload 转换器，直到处理该数据类型的转换器完成转换。
+
+Payload 转换器可以独立于 Payload Codec 进行自定义。
+Temporal 的转换器架构如下：
+
+<CaptionedImage
+    src="/img/info/converter-architecture.png"
+    title="Temporal converter architecture"
+/>
+
+### 自定义 Payload 转换器 {#custom-payload-converter}
+
+数据转换器用于将原始 Temporal Payload 转换为您实际的 .NET 类型。
+创建客户端时，可以通过 `DataConverter` 选项设置自定义数据转换器。数据转换器是 Payload 转换器、Payload 编解码器和失败转换器的组合。
+Payload 转换器在 .NET 值和序列化字节之间进行转换。Payload 编解码器将字节转换为字节（例如用于压缩或加密）。失败转换器在异常和序列化失败之间进行转换。
+
+数据转换器位于 `Temporalio.Converters` 命名空间中。
+默认数据转换器使用默认 Payload 转换器，支持以下类型：
+
+- `null`
+- `byte[]`
+- `Google.Protobuf.IMessage` 实例
+- `System.Text.Json` 支持的任何内容
+- `IRawValue` 作为未转换的原始 Payload
+
+可以为所有用途创建自定义转换器。例如，要创建将所有 C# 属性名称转换为驼峰命名的数据转换器，您可以：
+
+```csharp
+using System.Text.Json;
+using Temporalio.Client;
+using Temporalio.Converters;
+
+public class CamelCasePayloadConverter : DefaultPayloadConverter
+{
+    public CamelCasePayloadConverter()
+      : base(new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })
+    {
+    }
+}
+
+var client = await TemporalClient.ConnectAsync(new()
+{
+    TargetHost = "localhost:7233",
+    Namespace = "my-namespace",
+    DataConverter = DataConverter.Default with { PayloadConverter = new CamelCasePayloadConverter() },
+});
+```
+
+<!--  ### Custom Type Data Conversion TODO(cretz): Develop https://github.com/temporalio/samples-dotnet/issues/38 first -->

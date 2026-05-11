@@ -1,0 +1,118 @@
+---
+id: child-workflows
+title: 子 Workflow - Python SDK
+sidebar_label: 子 Workflow
+description: 使用 Temporal Python SDK 启动子 Workflow 执行并设置父关闭策略。确保适当的进度记录并指定父 Workflow 关闭时的行为。
+toc_max_heading_level: 2
+keywords:
+  - child workflow execution
+  - spawn child workflow
+  - child workflow events
+  - parent close policy
+  - child workflow options
+  - execute child workflow
+  - start child workflow
+tags:
+  - Workflows
+  - Child Workflows
+  - Python SDK
+  - Temporal SDKs
+---
+
+本页面展示如何执行以下操作：
+
+- [启动子 Workflow 执行](#child-workflows)
+- [设置父关闭策略](#parent-close-policy)
+
+## 启动子 Workflow 执行 {#child-workflows}
+
+**如何使用 Temporal Python SDK 启动子 Workflow 执行。**
+
+[子 Workflow 执行](/child-workflows) 是一个使用子 Workflow API 从另一个 Workflow 内部调度的 Workflow 执行。
+
+使用子 Workflow API 时，子 Workflow 相关的事件（[StartChildWorkflowExecutionInitiated](/references/events#startchildworkflowexecutioninitiated)、[ChildWorkflowExecutionStarted](/references/events#childworkflowexecutionstarted)、[ChildWorkflowExecutionCompleted](/references/events#childworkflowexecutioncompleted) 等）会记录在 Workflow 执行事件历史中。
+
+始终阻塞进度，直到 [ChildWorkflowExecutionStarted](/references/events#childworkflowexecutionstarted) 事件被记录到事件历史中，以确保子 Workflow 执行已启动。
+之后，可以使用在子 Workflow 选项中设置的 _Abandon_ [父关闭策略](/parent-close-policy)放弃子 Workflow 执行。
+
+要确保子 Workflow 执行已启动，首先在子 Workflow future 实例上调用子 Workflow 执行方法，这会返回一个不同的 future。
+
+然后获取一个对象的值，该对象作为最初未知结果的代理，这会等待直到子 Workflow 执行已生成。
+
+要在 Python 中生成子 Workflow 执行，请使用 [`execute_child_workflow()`](https://python.temporal.io/temporalio.workflow.html#execute_child_workflow) 函数启动子 Workflow 并等待完成，
+或使用 [`start_child_workflow()`](https://python.temporal.io/temporalio.workflow.html#start_child_workflow) 函数启动子 Workflow 并返回其句柄。
+如果您想在其仅启动后做些什么，或获取 Workflow/Run ID，或能够在其运行时向其发信号，这将非常有用。
+
+:::note
+
+`execute_child_workflow()` 是 `start_child_workflow()` 加上 `await handle` 的辅助函数。
+
+:::
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_child_workflow/your_child_workflow_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+@workflow.defn
+class ComposeGreetingWorkflow:
+    @workflow.run
+    async def run(self, input: ComposeGreetingInput) -> str:
+        return f"{input.greeting}, {input.name}!"
+
+
+@workflow.defn
+class GreetingWorkflow:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        return await workflow.execute_child_workflow(
+            ComposeGreetingWorkflow.run,
+            ComposeGreetingInput("Hello", name),
+            id="hello-child-workflow-workflow-child-id",
+# ...
+        )
+```
+
+### 设置父关闭策略 {#parent-close-policy}
+
+**如何设置父关闭策略**
+
+[父关闭策略](/parent-close-policy) 决定如果父 Workflow 变为关闭状态（已完成、失败或超时），子 Workflow 执行会发生什么。
+
+默认父关闭策略选项设置为终止子 Workflow 执行。
+
+在 [`start_child_workflow`](https://python.temporal.io/temporalio.workflow.html#start_child_workflow) 函数或 [`execute_child_workflow()`](https://python.temporal.io/temporalio.workflow.html#execute_child_workflow) 函数中设置 `parent_close_policy` 参数，以指定父 Workflow 关闭时子 Workflow 的行为。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_child_workflow/your_child_workflow_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from temporalio.workflow import ParentClosePolicy
+# ...
+# ...
+@workflow.defn
+class ComposeGreetingWorkflow:
+    @workflow.run
+    async def run(self, input: ComposeGreetingInput) -> str:
+        return f"{input.greeting}, {input.name}!"
+
+
+@workflow.defn
+class GreetingWorkflow:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        return await workflow.execute_child_workflow(
+            ComposeGreetingWorkflow.run,
+            ComposeGreetingInput("Hello", name),
+            id="hello-child-workflow-workflow-child-id",
+            parent_close_policy=ParentClosePolicy.ABANDON,
+        )
+```

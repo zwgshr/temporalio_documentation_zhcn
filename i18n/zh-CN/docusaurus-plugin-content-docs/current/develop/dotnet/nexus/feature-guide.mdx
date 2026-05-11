@@ -1,0 +1,586 @@
+---
+id: feature-guide
+title: Temporal Nexus -.NET SDK 功能指南
+sidebar_label: 功能指南
+description: 在 .NET SDK 中使用 Temporal Nexus，通过 Nexus Endpoint、Nexus Service 契约和 Nexus Operations 连接 Namespace 内部和跨 Namespace 的持久执行。
+toc_max_heading_level: 4
+keywords:
+  - temporal
+  - nexus
+  - dotnet
+  - sdk
+tags:
+  - Nexus
+  - .NET SDK
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+:::tip 支持、稳定性及依赖信息
+
+Temporal .NET SDK 对 Nexus 的支持处于[公开预览版](/evaluate/development-production-features/release-stages#public-preview)。
+
+:::
+
+使用 [Temporal Nexus](/evaluate/nexus) 通过 Nexus Endpoint、Nexus Service 契约和 Nexus Operations 连接 Namespace 内部和跨 Namespace 的 Temporal 应用程序。
+
+本页展示如何执行以下操作：
+
+- [运行启用 Nexus 的开发 Temporal 服务](#run-the-temporal-nexus-development-server)
+- [创建调用者和处理程序 Namespace](#create-caller-handler-namespaces)
+- [创建从调用者到处理程序的路由 Nexus Endpoint](#create-nexus-endpoint)
+- [定义 Nexus Service 契约](#define-nexus-service-contract)
+- [开发 Nexus Service 和 Operation 处理程序](#develop-nexus-service-operation-handlers)
+- [开发使用 Nexus Service 的调用者 Workflow](#develop-caller-workflow-nexus-service)
+- [使用开发服务器跨 Namespace 进行 Nexus 调用](#nexus-calls-across-namespaces-dev-server)
+- [在 Temporal Cloud 中跨 Namespace 进行 Nexus 调用](#nexus-calls-across-namespaces-temporal-cloud)
+
+:::note
+
+本文档使用来自 [.NET Nexus 示例](https://github.com/temporalio/samples-dotnet/tree/main/src/NexusSimple)的源代码。
+
+:::
+
+## 运行启用 Nexus 的 Temporal 开发服务器 {#run-the-temporal-nexus-development-server}
+
+前提条件：
+
+- [安装最新的 Temporal CLI](https://learn.temporal.io/getting_started/dotnet/dev_environment/#set-up-a-local-temporal-service-for-development-with-temporal-cli)（推荐 v1.3.0 或更高）
+- [安装最新的 Temporal .NET SDK](https://learn.temporal.io/getting_started/dotnet/dev_environment/#install-the-temporal-net-sdk)（v1.9.0 或更高）
+
+使用 Temporal Nexus 的第一步是启动启用 Nexus 的 Temporal 服务器。
+
+```
+temporal server start-dev
+```
+
+此命令自动启动带有 Web UI 的 Temporal 开发服务器，并创建 `default` Namespace。它使用内存数据库，因此不要将其用于实际用例。
+
+Temporal Web UI 现在应该在 [http://localhost:8233](http://localhost:8233) 可访问，Temporal Server 现在可以在 `localhost:7233` 上接受客户端连接。
+
+## 创建调用者和处理程序 Namespace {#create-caller-handler-namespaces}
+
+在设置 Nexus 端点之前，为调用者和处理程序创建单独的 Namespace。
+
+```
+temporal operator namespace create --namespace nexus-simple-handler-namespace
+temporal operator namespace create --namespace nexus-simple-caller-namespace
+```
+
+`nexus-simple-handler-namespace` 将包含 Nexus Operation 处理程序，我们将使用 `nexus-simple-caller-namespace` 中的 Workflow 来调用该 Operation 处理程序。
+我们使用不同的 Namespace 来演示跨 Namespace Nexus 调用。
+
+## 创建从调用者到处理程序的路由 Nexus Endpoint {#create-nexus-endpoint}
+
+建立调用者和处理程序 Namespace 后，下一步是创建 Nexus Endpoint 来路由请求。
+
+```
+temporal operator nexus endpoint create \
+  --name nexus-simple-endpoint \
+  --target-namespace nexus-simple-handler-namespace \
+  --target-task-queue nexus-simple-handler-sample
+```
+
+您也可以使用 Web UI 创建 Namespace 和 Nexus 端点。
+
+## 定义 Nexus Service 契约 {#define-nexus-service-contract}
+
+为 Nexus Service 定义清晰的契约对于顺利进行通信至关重要。
+
+在此示例中，有一个服务包描述了 Service 和 Operation 名称以及调用者 Workflow 使用 Nexus Endpoint 的输入/输出类型。
+
+每个 [Temporal SDK 都包含并使用默认数据转换器](https://docs.temporal.io/dataconversion)。
+默认数据转换器按以下顺序对 Payload 进行编码：Null、字节数组、Protobuf JSON 和 JSON。
+在多语言环境中（使用多种语言和 SDK 开发 Temporal 解决方案），Protobuf 和 JSON 是常见选择。
+此示例使用序列化为 JSON 的 .NET 类。
+
+[NexusSimple/IHelloService.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/NexusSimple/IHelloService.cs)
+```csharp
+using NexusRpc;
+
+[NexusService]
+public interface IHelloService
+{
+    static readonly string EndpointName = "nexus-simple-endpoint";
+
+    [NexusOperation]
+    EchoOutput Echo(EchoInput input);
+
+    [NexusOperation]
+    HelloOutput SayHello(HelloInput input);
+
+    public record EchoInput(string Message);
+
+    public record EchoOutput(string Message);
+
+    public record HelloInput(string Name, HelloLanguage Language);
+
+    public record HelloOutput(string Message);
+
+    public enum HelloLanguage
+    {
+        En,
+        Fr,
+        De,
+        Es,
+        Tr,
+    }
+}
+```
+
+## 开发 Nexus Service 和 Operation 处理程序 {#develop-nexus-service-operation-handlers}
+
+Nexus Operation 处理程序通常在与它们抽象的底层 Temporal 原语相同的 Worker 中定义。
+Operation 处理程序可以决定给定的 Nexus Operation 是同步还是异步。
+它们可以使用 Temporal SDK Client 调用底层 Temporal 原语（如 Query、Signal 或 Update），或运行其他可靠代码。
+处理程序应该是可靠的，因为[断路器](/nexus/operations#circuit-breaking)在 5 次连续可重试错误后跳闸，阻止从调用者到该 Endpoint 的所有 Operation。
+
+`Temporalio.Nexus` 命名空间有辅助创建 Nexus Operations 的工具：
+
+- `NexusOperationExecutionContext.Current.TemporalClient` \\- 获取 Worker 初始化时用于由 Temporal 原语（如 Signal 和 Query）支持的同步处理程序的 Temporal Client
+- `WorkflowRunOperationHandler.FromHandleFactory` \\- 将 Workflow 作为异步 Nexus Operation 运行
+
+此示例首先使用 `OperationHandler.Sync` 方法展示同步 Operation 处理程序示例，然后展示如何使用 `WorkflowRunOperationHandler.FromHandleFactory` 创建异步 Operation 处理程序，以从 Nexus Operation 启动处理程序 Workflow。
+
+### 开发同步 Nexus Operation 处理程序
+
+`OperationHandler.Sync` 方法用于公开简单的 RPC 处理程序。
+使用 `NexusOperationExecutionContext.Current.TemporalClient` 获取用于对 Workflow 进行信号、查询和列出的 Temporal Client。
+实现也可以进行其他调用，但处理程序应该是可靠的，以避免触发[断路器](/nexus/operations#circuit-breaking)。
+
+[NexusSimple/Handler/HelloService.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/NexusSimple/Handler/HelloService.cs)
+```csharp
+using NexusRpc.Handlers;
+
+[NexusServiceHandler(typeof(IHelloService))]
+public class HelloService
+{
+    [NexusOperationHandler]
+    public IOperationHandler<IHelloService.EchoInput, IHelloService.EchoOutput> Echo() =>
+        // This Nexus service operation is a simple sync handler
+        OperationHandler.Sync<IHelloService.EchoInput, IHelloService.EchoOutput>(
+            (ctx, input) => new(input.Message));
+
+    // ...
+}
+```
+
+### 使用 Temporal Client 进行 Signal、Query 和 Update
+
+一个常见的模式是从同步处理程序内使用 Temporal Client 对 Workflow 进行 Signal、Query 或 Update。
+您也可以使用 Signal-With-Start 或 Update-With-Start 来确保 Workflow 已启动并向其发送 Signal 或 Update。
+所有调用必须在 [Nexus 请求超时](/cloud/limits#nexus-operation-request-timeout) 内完成。Update 应该寿命短以保持在此截止日期内。
+
+[nexus_messaging](https://github.com/temporalio/samples-dotnet/tree/main/src/NexusMessaging) 示例展示了如何创建使用同步操作发送 Update 和 Query 的 Nexus Service：
+
+使用 `NexusOperationExecutionContext`（如下所示）获取 Worker 初始化时获得的 Client。在此示例中，Workflow Id 使用 `WorkflowIdForUser` 方法从客户端 Id 派生。这将给定的客户端 Id（在本例中，客户端传入用户 Id）转换为其生成的 Workflow Id。
+这样客户端只需要它关心的标识符。
+
+[NexusMessaging/CallerPattern/Handler/NexusGreetingService.cs](https://github.com/temporalio/samples-dotnet/tree/main/src/NexusMessaging/CallerPattern/Handler/NexusGreetingService.cs)
+
+```csharp
+private static string WorkflowIdForUser(string userId) => $"GreetingWorkflow_for_{userId}";
+
+[NexusOperationHandler]
+public IOperationHandler<INexusGreetingService.GetLanguagesInput, INexusGreetingService.GetLanguagesOutput> GetLanguages() =>
+    OperationHandler.Sync<INexusGreetingService.GetLanguagesInput, INexusGreetingService.GetLanguagesOutput>(
+        async (ctx, input) =>
+        {
+            // Access the Temporal client from the Nexus operation context
+            var client = NexusOperationExecutionContext.Current.TemporalClient;
+            var handle = client.GetWorkflowHandle<GreetingWorkflow>(WorkflowIdForUser(input.UserId));
+            return await handle.QueryAsync(wf => wf.QueryLanguages(input.IncludeUnsupported));
+        });
+    ...
+```
+
+示例代码中有两个通过 Nexus 进行消息传递的示例：[调用者模式](https://github.com/temporalio/samples-dotnet/tree/main/src/NexusMessaging/CallerPattern)和[按需模式](https://github.com/temporalio/samples-dotnet/tree/main/src/NexusMessaging/OnDemandPattern)。
+调用者模式展示如何向现有 Workflow 发送消息，而按需模式展示如何通过 Nexus 启动 Workflow 然后向其发送 Signal。
+
+### 开发异步 Nexus Operation 处理程序以启动 Workflow
+
+使用 `WorkflowRunOperationHandler.FromHandleFactory` 方法，这是将 Workflow 公开为操作的最简单方法。
+
+[NexusSimple/Handler/HelloService.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/NexusSimple/Handler/HelloService.cs)
+```csharp
+
+using NexusRpc.Handlers;
+using Temporalio.Nexus;
+
+[NexusServiceHandler(typeof(IHelloService))]
+public class HelloService
+{
+    // ...
+
+    [NexusOperationHandler]
+    public IOperationHandler<IHelloService.HelloInput, IHelloService.HelloOutput> SayHello() =>
+        // This Nexus service operation is backed by a workflow run
+        WorkflowRunOperationHandler.FromHandleFactory(
+            (WorkflowRunOperationContext context, IHelloService.HelloInput input) =>
+                context.StartWorkflowAsync(
+                    (HelloHandlerWorkflow wf) => wf.RunAsync(input),
+                    // Workflow IDs should typically be business meaningful IDs and are used to
+                    // dedupe workflow starts. For this example, we're using the request ID
+                    // allocated by Temporal when the caller workflow schedules the operation,
+                    // this ID is guaranteed to be stable across retries of this operation.
+                    new() { Id = context.HandlerContext.RequestId }));
+}
+```
+
+Workflow ID 通常应该是业务意义的 ID，用于对 Workflow 启动进行去重。通常，ID 应该作为 Nexus Service 契约的一部分在 Operation 输入中传递。
+
+:::tip 资源
+
+使用 Use-Existing 的冲突策略将[多个 Nexus 调用者附加到处理程序 Workflow](/nexus/operations#attaching-multiple-nexus-callers)。
+
+:::
+
+#### 将 Nexus Operation 输入映射到多个 Workflow 参数
+
+Nexus Operation 只能接受一个输入参数。如果您希望 Nexus Operation 启动采用多个参数的 Workflow，只需使用 `RunAsync` 传入不同的参数即可。
+
+[NexusMultiArg/Handler/HelloService.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/NexusMultiArg/Handler/HelloService.cs)
+```csharp
+[NexusServiceHandler(typeof(IHelloService))]
+public class HelloService
+{
+    [NexusOperationHandler]
+    public IOperationHandler<IHelloService.HelloInput, IHelloService.HelloOutput> SayHello() =>
+        // This Nexus service operation is backed by a workflow run. For this sample, we are
+        // altering the parameters to the workflow (in this case expanding to two parameters).
+        WorkflowRunOperationHandler.FromHandleFactory(
+            (WorkflowRunOperationContext context, IHelloService.HelloInput input) =>
+                context.StartWorkflowAsync(
+                    (HelloHandlerWorkflow wf) => wf.RunAsync(input.Language, input.Name),
+                    // Workflow IDs should typically be business meaningful IDs and are used to
+                    // dedupe workflow starts. For this example, we're using the request ID
+                    // allocated by Temporal when the caller workflow schedules the operation,
+                    // this ID is guaranteed to be stable across retries of this operation.
+                    new() { Id = context.HandlerContext.RequestId }));
+}
+```
+
+### 在 Worker 中注册 Nexus Service
+
+开发了异步 Nexus Operation 处理程序以启动 Workflow 后，下一步是在 Worker 中注册 Nexus Service。
+
+[NexusSimple/Program.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/NexusSimple/Program.cs)
+```csharp
+async Task RunHandlerWorkerAsync()
+{
+    // Run worker until cancelled
+    logger.LogInformation("Running handler worker");
+    using var worker = new TemporalWorker(
+        await ConnectClientAsync("nexus-simple-handler-namespace"),
+        new TemporalWorkerOptions(taskQueue: "nexus-simple-handler-sample").
+            AddNexusService(new HelloService()).
+            AddWorkflow<HelloHandlerWorkflow>());
+    try
+    {
+        await worker.ExecuteAsync(tokenSource.Token);
+    }
+    catch (OperationCanceledException)
+    {
+        logger.LogInformation("Handler worker cancelled");
+    }
+}
+```
+
+## 开发使用 Nexus Service 的调用者 Workflow {#develop-caller-workflow-nexus-service}
+
+导入具有必要的服务和操作名称以及输入/输出类型的 Service API 包，以从调用者 Workflow 执行 Nexus Operation：
+
+[NexusSimple/Caller/EchoCallerWorkflow.workflow.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/NexusSimple/Caller/EchoCallerWorkflow.workflow.cs)
+```csharp
+using Temporalio.Workflows;
+
+[Workflow]
+public class EchoCallerWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync(string message)
+    {
+        var output = await Workflow.CreateNexusWorkflowClient<IHelloService>(IHelloService.EndpointName).
+            ExecuteNexusOperationAsync(svc => svc.Echo(new(message)));
+        return output.Message;
+    }
+}
+```
+
+[NexusSimple/Caller/HelloCallerWorkflow.workflow.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/NexusSimple/Caller/HelloCallerWorkflow.workflow.cs)
+```csharp
+using Temporalio.Workflows;
+
+[Workflow]
+public class HelloCallerWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync(string name, IHelloService.HelloLanguage language)
+    {
+        var output = await Workflow.CreateNexusWorkflowClient<IHelloService>(IHelloService.EndpointName).
+            ExecuteNexusOperationAsync(svc => svc.SayHello(new(name, language)));
+        return output.Message;
+    }
+}
+```
+
+### 设置 Nexus Operation 超时
+
+Nexus Operations 支持[三种超时类型](/nexus/operations#timeouts)，用于控制调用者愿意在 Operation 生命周期的不同阶段等待的时间。
+在调用 `ExecuteNexusOperationAsync` 时在 `NexusWorkflowOperationOptions` 中设置这些超时。
+
+#### Schedule-to-Close 超时
+
+[Schedule-to-Close 超时](/nexus/operations#schedule-to-close-timeout) 限制从 Operation 被调度到完成的总持续时间。
+Nexus Machinery 自动重试失败的请求，直到超过此超时。
+
+```csharp
+var output = await Workflow.CreateNexusWorkflowClient<IHelloService>(IHelloService.EndpointName).
+    ExecuteNexusOperationAsync(svc => svc.SayHello(new(name, language)), new NexusWorkflowOperationOptions
+    {
+        ScheduleToCloseTimeout = TimeSpan.FromMinutes(10),
+    });
+```
+
+#### Schedule-to-Start 超时
+
+[Schedule-to-Start 超时](/nexus/operations#schedule-to-start-timeout) 限制调用者等待 Operation 被处理程序启动的时间。
+如果未设置，则不强制执行 Schedule-to-Start 超时。
+
+```csharp
+var output = await Workflow.CreateNexusWorkflowClient<IHelloService>(IHelloService.EndpointName).
+    ExecuteNexusOperationAsync(svc => svc.SayHello(new(name, language)), new NexusWorkflowOperationOptions
+    {
+        ScheduleToStartTimeout = TimeSpan.FromMinutes(2),
+    });
+```
+
+#### Start-to-Close 超时
+
+[Start-to-Close 超时](/nexus/operations#start-to-close-timeout) 限制调用者等待异步 Operation 在启动后完成的等待时间。
+此超时仅适用于异步 Operation。
+如果未设置，则不强制执行 Start-to-Close 超时。
+
+```csharp
+var output = await Workflow.CreateNexusWorkflowClient<IHelloService>(IHelloService.EndpointName).
+    ExecuteNexusOperationAsync(svc => svc.SayHello(new(name, language)), new NexusWorkflowOperationOptions
+    {
+        StartToCloseTimeout = TimeSpan.FromMinutes(5),
+    });
+```
+
+### 在 Worker 中注册调用者 Workflow
+
+开发调用者 Workflow 后，下一步是将其注册到 Worker。
+
+[NexusSimple/Program.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/NexusSimple/Program.cs)
+```csharp
+async Task RunCallerWorkerAsync()
+{
+    // Run worker until cancelled
+    logger.LogInformation("Running caller worker");
+    using var worker = new TemporalWorker(
+        await ConnectClientAsync("nexus-simple-caller-namespace"),
+        new TemporalWorkerOptions(taskQueue: "nexus-simple-caller-sample").
+            AddWorkflow<EchoCallerWorkflow>().
+            AddWorkflow<HelloCallerWorkflow>());
+    try
+    {
+        await worker.ExecuteAsync(tokenSource.Token);
+    }
+    catch (OperationCanceledException)
+    {
+        logger.LogInformation("Caller worker cancelled");
+    }
+}
+```
+
+### 开发启动器以启动调用者 Workflow
+
+要启动调用者 Workflow，请使用启动器程序。
+
+[NexusSimple/Program.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/NexusSimple/Program.cs)
+```csharp
+async Task ExecuteCallerWorkflowAsync()
+{
+    logger.LogInformation("Executing caller echo workflow");
+    var client = await ConnectClientAsync("nexus-simple-caller-namespace");
+    var result1 = await client.ExecuteWorkflowAsync(
+        (EchoCallerWorkflow wf) => wf.RunAsync("Nexus Echo 👋"),
+        new(id: "nexus-simple-echo-id", taskQueue: "nexus-simple-caller-sample"));
+    logger.LogInformation("Workflow result: {Result}", result1);
+
+    logger.LogInformation("Executing caller hello workflow");
+    var result2 = await client.ExecuteWorkflowAsync(
+        (HelloCallerWorkflow wf) => wf.RunAsync("Temporal", IHelloService.HelloLanguage.Es),
+        new(id: "nexus-simple-hello-id", taskQueue: "nexus-simple-caller-sample"));
+    logger.LogInformation("Workflow result: {Result}", result2);
+}
+```
+
+## 使用开发服务器跨 Namespace 进行 Nexus 调用 {#nexus-calls-across-namespaces-dev-server}
+
+请按照以下步骤运行 Nexus 处理程序 Worker、Nexus 调用者 Worker 和启动器应用程序。
+
+### 运行连接到本地开发服务器的 Workers
+
+运行 Nexus 处理程序 Worker：
+
+```bash
+dotnet run handler-worker
+```
+
+在另一个终端窗口中，运行 Nexus 调用者 Worker：
+
+```bash
+dotnet run caller-worker
+```
+
+### 启动调用者 Workflow
+
+在 Workers 运行后，本地开发过程的最后一步是启动调用者 Workflow。
+
+运行启动器：
+
+```bash
+dotnet run caller-workflow
+```
+
+这将显示启动的两个 Workflow 及其结果。
+
+### 取消 Nexus Operation {#canceling-a-nexus-operation}
+
+要从 Workflow 内部取消 Nexus Operation，请取消传递给操作调用的取消令牌。只有异步操作可以在 Nexus 中被取消，因为取消是使用操作令牌发送的。
+支持操作的 Workflow 或其他资源可以选择忽略取消请求。
+如果被忽略，操作可能会进入最终状态。
+
+启动 Nexus 操作时，调用者可以指定不同的取消类型来控制调用者对取消的反应：
+
+- `Abandon` - 不请求取消操作。
+- `TryCancel` - 发起取消请求并立即向调用者报告取消。注意，如果调用者在传递完成之前退出，则此类型不能保证取消会被传递到操作处理程序。
+- `WaitCancellationRequested` - 请求取消操作并等待确认请求已被接收。不等待实际取消。
+- `WaitCancellationCompleted` - 等待操作完成。操作可能会或不会作为已取消状态完成。
+
+默认值为 `WaitCancellationCompleted`。用户可以在启动操作时为 `NexusWorkflowOperationOptions` 中的 `CancellationType` 设置不同的选项。
+
+一旦调用者 Workflow 完成，调用者的 Nexus Machinery 将不会进一步尝试取消仍在运行的操作。
+在某些用例中，可以保留操作运行。
+为确保取消被传递，请在退出 Workflow 之前等待所有挂起的操作完成。
+
+请参阅 [Nexus 取消示例](https://github.com/temporalio/samples-dotnet/tree/main/src/NexusCancellation) 作为参考。
+
+## 在 Temporal Cloud 中跨 Namespace 进行 Nexus 调用 {#nexus-calls-across-namespaces-temporal-cloud}
+
+本节假设您已经熟悉如何将 Worker 连接到 Temporal Cloud。
+`tcld` CLI 用于创建 Namespace 和 Nexus Endpoint，mTLS 客户端证书将用于将调用者和处理程序 Worker 安全地连接到各自的 Temporal Cloud Namespace。
+
+### 安装最新的 `tcld` CLI 并生成证书
+
+要安装最新版本的 `tcld` CLI，请运行以下命令（在 MacOS 上）：
+
+```
+brew install temporalio/brew/tcld
+```
+
+如果您还没有证书，可以使用以下命令生成 mTLS Worker 身份验证的证书：
+
+```
+tcld gen ca --org $YOUR_ORG_NAME --validity-period 1y --ca-cert ca.pem --ca-key ca.key
+```
+
+这些证书将有效期为一年。
+
+### 创建调用者和处理程序 Namespace
+
+在部署到 Temporal Cloud 之前，请确保为调用者和处理程序创建了适当的 Namespace。
+如果您已经有这些 Namespace，则不需要执行此操作。
+
+```
+tcld login
+
+tcld namespace create \
+  --namespace <your-caller-namespace> \
+  --region us-west-2 \
+  --ca-certificate-file 'path/to/your/ca.pem' \
+  --retention-days 1
+
+tcld namespace create \
+  --namespace <your-target-namespace> \
+  --region us-west-2 \
+  --ca-certificate-file 'path/to/your/ca.pem' \
+  --retention-days 1
+```
+
+或者，您可以通过 UI 创建 Namespace：[https://cloud.temporal.io/Namespaces](https://cloud.temporal.io/Namespaces)。
+
+### 创建从调用者到处理程序的路由 Nexus Endpoint
+
+要创建 Nexus Endpoint，您必须具有 Developer 账户角色或更高角色，并在 `--target-namespace` 上具有 NamespaceAdmin 权限。
+
+```
+tcld nexus endpoint create \
+  --name nexus-simple-endpoint \
+  --target-task-queue nexus-simple-handler-sample \
+  --target-namespace <your-handler-namespace.account> \
+  --allow-namespace <your-caller-namespace.account> \
+  --description-file endpoint_description.md
+```
+
+`--allow-namespace` 用于构建 Nexus Endpoint 的调用者 Namespace 允许列表，如运行时访问控制中所述。
+
+或者，您可以通过 UI 创建 Nexus Endpoint：[https://cloud.temporal.io/nexus](https://cloud.temporal.io/nexus)。
+
+## 可观测性
+
+### Web UI
+
+同步 Nexus Operation 将在调用者 Workflow 中显示如下，仅在调用者的 Workflow 历史记录中显示 `NexusOperationScheduled` 和 `NexusOperationCompleted` 事件：
+
+<CaptionedImage
+    src="/img/cloud/nexus/go-sdk-observability-sync.png"
+    title="Observability Sync"
+/>
+
+异步 Nexus Operation 将在调用者 Workflow 中显示如下，在调用者的 Workflow 历史记录中显示 `NexusOperationScheduled`、`NexusOperationStarted` 和 `NexusOperationCompleted`：
+
+<CaptionedImage
+    src="/img/cloud/nexus/go-sdk-observability-async.png"
+    title="Observability Async"
+/>
+
+### Temporal CLI
+
+使用 `workflow describe` 命令显示调用者 Workflow 中的挂起 Nexus Operation 以及处理程序 Workflow 上的任何附加回调：
+
+```
+temporal workflow describe -w <ID>
+```
+
+Nexus 事件包含在调用者的 Workflow 历史记录中：
+
+```
+temporal workflow show -w <ID>
+```
+
+对于**异步 Nexus Operations**，以下内容在调用者的历史记录中报告：
+
+- `NexusOperationScheduled`
+- `NexusOperationStarted`
+- `NexusOperationCompleted`
+
+对于**同步 Nexus Operations**，以下内容在调用者的历史记录中报告：
+
+- `NexusOperationScheduled`
+- `NexusOperationCompleted`
+
+:::note
+
+同步操作的调用者历史记录中不报告 `NexusOperationStarted`。
+
+:::
+
+## 了解更多
+
+- 阅读 [Temporal Nexus 功能](/evaluate/nexus)的高级描述并观看 [Nexus 主题演讲和演示](https://youtu.be/qqc2vsv1mrU?feature=shared&t=2082)。
+- 在 [Nexus 深度探讨讲座](https://www.youtube.com/watch?v=izR9dQ_eIe4)和[百科全书](/nexus)中了解 Nexus 的工作原理。
+- 使用 [Temporal Cloud](/cloud/nexus)在生产环境中部署 Nexus Endpoints。

@@ -1,0 +1,138 @@
+---
+id: execution
+title: Activity execution - PHP SDK
+description: Shows how to perform Activity execution with the PHP SDK
+sidebar_label: Activity 执行
+slug: /develop/php/activities/execution
+toc_max_heading_level: 3
+tags:
+  - PHP SDK
+  - Temporal SDKs
+  - Activity
+---
+
+## 如何启动 Activity 执行 {#activity-execution}
+
+生成 [Activity 执行](/activity-execution) 的调用在 [Workflow 定义](/workflow-definition) 内编写。
+调用生成 Activity 执行会产生 [ScheduleActivityTask](/references/commands#scheduleactivitytask) 命令。
+这会导致在您的 Workflow 执行事件历史记录中生成三个与 Activity Task 相关的事件（[ActivityTaskScheduled](/references/events#activitytaskscheduled)、[ActivityTaskStarted](/references/events#activitytaskstarted) 和 ActivityTask[Closed]）。
+
+Activity 实现的单个实例在多个同时进行的 Activity 调用中共享。
+Activity 实现代码应该是_幂等的_。
+
+通过调用参数传入或通过返回值传出的值记录在执行历史记录中。
+整个执行历史记录在 Workflow 状态需要恢复时从 Temporal service 传输到 Workflow Worker。
+因此，大的执行历史记录可能会影响 Workflow 的性能。
+
+因此，请注意通过 Activity 调用参数或返回值传输的数据量。
+否则，Activity 实现没有其他限制。
+
+Activity 实现是 Activity 接口的实现。
+以下代码示例使用接受 Amazon S3 客户端和本地目录的构造函数，并将文件上传到 S3 存储桶。
+然后，代码使用一个函数从 S3 存储桶下载文件，传入存储桶名称、远程名称和本地名称作为参数。
+最后，它使用一个接受本地文件名作为参数并返回字符串的函数。
+
+```php
+// Activity 接口的实现。
+class FileProcessingActivitiesImpl implements FileProcessingActivities {
+
+    private S3Client $s3Client;
+
+    private string $localDirectory;
+
+    public function __construct(S3Client $s3Client, string $localDirectory) {
+        $this->s3Client = $s3Client;
+        $this->localDirectory = $localDirectory;
+    }
+
+    // 将文件上传到 S3。
+    public function upload(string $bucketName, string $localName, string $targetName): void
+    {
+        $this->s3Client->putObject(
+            $bucketName,
+            $targetName,
+            fopen($this->localDirectory . $localName, 'rb+')
+        );
+    }
+
+// 从 S3 下载文件。
+    public function download(
+        string $bucketName,
+        string $remoteName,
+        string $localName
+    ): void
+    {
+        $this->s3Client->downloadObject(
+            $bucketName,
+            $remoteName,
+            fopen($this->localDirectory .$localName, 'wb+')
+        );
+    }
+
+// 一个接受本地文件名作为参数并返回字符串的函数。
+    public function processFile(string $localName): string
+    {
+        // 为简洁起见，实现省略。
+        return compressFile($this->localDirectory . $localName);
+    }
+
+    public function deleteLocalFile(string $fileName): void
+    {
+        unlink($this->localDirectory . $fileName);
+    }
+}
+```
+
+### 如何设置所需的 Activity 超时 {#required-timeout}
+
+Activity 执行语义依赖几个参数。
+唯一需要设置的是 [Schedule-To-Close 超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout) 或 [Start-To-Close 超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)。
+这些值在 Activity Options 中设置。
+
+### 如何获取 Activity 执行的结果 {#get-activity-results}
+
+生成 [Activity 执行](/activity-execution) 的调用会产生 [ScheduleActivityTask](/references/commands#scheduleactivitytask) 命令，并使 Workflow 获得一个 Awaitable。
+Workflow 执行可以阻塞进度直到结果通过 Awaitable 可用，或者继续推进，在结果可用时使用结果。
+
+`Workflow::newActivityStub` 返回一个客户端存根并实现 Activity 接口。客户端存根可以在 Workflow 代码中使用。它接受 Activity 的类型和 `ActivityOptions` 作为参数。
+
+调用（通过 `yield`）此接口上的方法会调用实现此方法的 Activity。
+Activity 调用同步阻塞，直到 Activity 完成、失败或超时。
+即使 Activity 执行需要几个月，Workflow 代码仍然将其视为单个同步调用。
+托管 Workflow 的进程发生什么并不重要。
+业务逻辑代码只看到单个方法调用。
+
+```php
+class GreetingWorkflow implements GreetingWorkflowInterface
+{
+    private $greetingActivity;
+
+    public function __construct()
+    {
+        $this->greetingActivity = Workflow::newActivityStub(
+            GreetingActivityInterface::class,
+            ActivityOptions::new()->withStartToCloseTimeout(\DateInterval::createFromDateString('30 seconds'))
+        );
+    }
+
+    public function greet(string $name): \Generator
+    {
+        // 这是一个阻塞调用，只在 activity 完成后返回。
+        return yield $this->greetingActivity->composeGreeting('Hello', $name);
+    }
+}
+```
+
+如果不同的 Activity 需要不同的选项（如超时或任务队列），可以创建具有不同选项的多个客户端存根。
+
+```php
+$greetingActivity = Workflow::newActivityStub(
+    GreetingActivityInterface::class,
+    ActivityOptions::new()->withStartToCloseTimeout(\DateInterval::createFromDateString('30 seconds'))
+);
+
+$greetingActivity = Workflow::newActivityStub(
+    GreetingActivityInterface::class,
+    ActivityOptions::new()->withStartToCloseTimeout(\DateInterval::createFromDateString('30 minutes'))
+);
+```

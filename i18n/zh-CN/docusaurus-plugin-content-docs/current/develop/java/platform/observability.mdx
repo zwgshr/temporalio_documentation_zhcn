@@ -1,0 +1,269 @@
+---
+id: observability
+title: Observability - Java SDK
+sidebar_label: Observability
+description: 探索 Temporal 的可观测性功能，包括指标、追踪、日志和可见性。使用 Java SDK 发出指标、设置追踪，以及使用搜索属性。
+toc_max_heading_level: 4
+keywords:
+  - context propagators
+  - java sdk
+  - interceptor
+  - list filter
+  - list filters
+  - logging and metrics
+  - observability
+  - search attributes
+  - temporal client
+  - tracing
+  - visibility
+  - workflow definition
+  - workflow execution
+  - workflow executions
+  - workflows
+tags:
+  - Observability
+  - Workflows
+  - Search Attributes
+  - Java SDK
+  - Temporal SDKs
+---
+
+Temporal 开发指南的可观测性部分涵盖了许多查看 [Temporal 应用程序](/temporal#temporal-application)当前状态的方法——即查看由 [Temporal Platform](/temporal#temporal-platform) 追踪的 [Workflow 执行](/workflow-execution) 以及任何指定 Workflow 执行的状态，无论是当前还是执行过程中某个时间点的状态。
+
+本节涵盖与查看应用程序状态相关的功能，包括：
+
+- [发出指标](#metrics)
+- [设置追踪](#tracing)
+- [从 Workflow 日志记录](#logging)
+- [可见性 API](#visibility)
+
+## 发出指标 {#metrics}
+
+每个 Temporal SDK都能够从 Client 或 Worker 进程发出可选的一组指标。
+有关可以发出的指标的完整列表，请参阅 [SDK 指标参考](/references/sdk-metrics)。
+
+- 有关 Prometheus 和 Grafana 集成的概述，请参阅[监控](/self-hosted-guide/monitoring)指南。
+- 有关指标列表，请参阅 [SDK 指标参考](/references/sdk-metrics)。
+- 有关使用 Java SDK 公开指标的端到端示例，请参阅 [samples-java](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/metrics) 仓库。
+
+要使用 Java SDK 发出指标，请使用 [`MicrometerClientStatsReporter`](https://github.com/temporalio/sdk-java/blob/55ee7894aec427d7e384c3519732bdd61119961a/src/main/java/io/temporal/common/reporter/MicrometerClientStatsReporter.java#L34) 类集成到为您的指标后端配置的 Micrometer MeterRegistry。
+[Micrometer](https://micrometer.io/docs) 是一个流行的 Java 框架，提供与 Prometheus 和其他后端的集成。
+
+以下示例显示如何使用 `MicrometerClientStatsReporter` 定义指标范围并使用 `WorkflowServiceStubsOptions` 设置它。
+
+```java
+//...
+   // see the Micrometer documentation for configuration details on other supported monitoring systems.
+   // in this example shows how to set up Prometheus registry and stats reported.
+   PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+   StatsReporter reporter = new MicrometerClientStatsReporter(registry);
+    // set up a new scope, report every 10 seconds
+     Scope scope = new RootScopeBuilder()
+             .reporter(reporter)
+             .reportEvery(com.uber.m3.util.Duration.ofSeconds(10));
+   // for Prometheus collection, expose a scrape endpoint.
+   //...
+   // add metrics scope to WorkflowServiceStub options
+   WorkflowServiceStubsOptions stubOptions =
+       WorkflowServiceStubsOptions.newBuilder().setMetricsScope(scope).build();
+//...
+```
+
+更多详情，请参阅 [Java SDK 示例](https://github.com/temporalio/samples-java/tree/637c2e66fd2dab43d9f3f39e5fd9c55e4f3884f0/core/src/main/java/io/temporal/samples/metrics)。
+有关使用 Micrometer 配置 Prometheus 抓取端点的详情，请参阅 [Micrometer Prometheus 配置](https://docs.micrometer.io/micrometer/reference/implementations/prometheus.html#_configuring)文档。
+
+## 设置追踪 {#tracing}
+
+追踪允许您查看 Workflow 及其 Activity、Nexus Operations 和任何子 Workflow 的调用图。
+
+Temporal Web 的追踪功能主要在 Temporal 上下文中追踪 Activity 执行。如果您需要针对您的特定用例进行自定义追踪，您应该利用上下文传播来添加追踪逻辑。
+
+要在 Java 中配置追踪，请注册 `OpenTracingClientInterceptor()` 拦截器。
+您可以在 Temporal Client 端和 Worker 端都注册拦截器，或者如果您正在构建可重用库，通过[插件](/develop/plugins-guide#interceptors)。
+
+以下代码示例演示了在 Temporal Client 上使用 `OpenTracingClientInterceptor()`。
+
+```java
+WorkflowClientOptions.newBuilder()
+   //...
+   .setInterceptors(new OpenTracingClientInterceptor())
+   .build();
+```
+
+```java
+WorkflowClientOptions clientOptions =
+    WorkflowClientOptions.newBuilder()
+        .setInterceptors(new OpenTracingClientInterceptor(JaegerUtils.getJaegerOptions(type)))
+        .build();
+WorkflowClient client = WorkflowClient.newInstance(service, clientOptions);
+```
+
+以下代码示例演示了在 Worker 上使用 `OpenTracingClientInterceptor()`。
+
+```java
+WorkerFactoryOptions.newBuilder()
+   //...
+   .setWorkerInterceptors(new OpenTracingWorkerInterceptor())
+   .build();
+```
+
+```java
+WorkerFactoryOptions factoryOptions =
+    WorkerFactoryOptions.newBuilder()
+        .setWorkerInterceptors(
+            new OpenTracingWorkerInterceptor(JaegerUtils.getJaegerOptions(type)))
+        .build();
+WorkerFactory factory = WorkerFactory.newInstance(client, factoryOptions);
+```
+
+更多信息，请参阅 Temporal [OpenTracing 模块](https://github.com/temporalio/sdk-java/blob/master/temporal-opentracing/README.md)。
+
+### 跨 Nexus Operation 调用的上下文传播
+
+Nexus 不使用标准上下文传播器 header 结构。
+相反，它依赖于一种 Temporal 无关的协议来连接任意系统。
+要跨 Nexus Operation 调用传播上下文，上下文被序列化为 `Map<String, String>`。
+此 map 很特殊，因为它会将所有键规范化为小写。
+
+因为 Nexus 使用这种自定义格式，而且因为 Nexus 调用可能涉及外部系统，所以 `ContextPropagator` 接口不适用于 Nexus header。
+上下文必须通过拦截器显式传播，如 [Nexus 上下文传播示例](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/nexuscontextpropagation)中所示。
+
+## 从 Workflow 日志记录 {#logging}
+
+日志记录使您能够在代码执行期间记录关键信息。
+Logger 创建审计跟踪并捕获有关 Workflow 操作的信息。
+适当的日志级别取决于您的具体需求。
+在开发或故障排除期间，您可能使用 debug 甚至 trace。
+在生产中，您可能使用 info 或 warn 以避免过多的日志量。
+
+Logger 支持以下日志级别：
+
+| 级别 | 用途 |
+| ------- | --------------------------------------------------------------------------------------------------------- |
+| `TRACE` | 最详细的日志级别，用于非常细粒度的信息。 |
+| `DEBUG` | 详细信息，通常用于调试目的。 |
+| `INFO` | 有关应用程序操作的一般信息。 |
+| `WARN` | 表示可能有害的情况或不影响应用程序运行的小问题。 |
+| `ERROR` | 表示可能允许应用程序继续运行的错误条件。 |
+
+Temporal SDK 内核通常使用 `WARN` 作为其默认日志级别。
+
+要在 Workflow 代码中获取标准 `slf4j` logger，请使用 [`Workflow.getLogger`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html) 方法。
+
+```java
+private static final Logger logger = Workflow.getLogger(DynamicDslWorkflow.class);
+```
+
+除非将 [`WorkerFactoryOptions.Builder.setEnableLoggingInReplay(boolean)`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/worker/WorkerFactoryOptions.Builder.html#setEnableLoggingInReplay(boolean)) 方法设置为 true，否则重放模式下的日志会被省略。
+
+### 如何提供自定义 logger {#custom-logger}
+
+使用自定义 logger 进行日志记录。
+
+要设置自定义 logger，以与任何其他 Java 应用程序相同的方式提供您自己的日志记录实现和配置详情。
+
+## 可见性 API {#visibility}
+
+在 Temporal Platform 中，可见性一词指的是使操作员能够查看 Temporal Service 中当前存在的 Workflow 执行的子系统和 API。
+
+### 如何使用搜索属性 {#search-attributes}
+
+检索 Workflow 执行的典型方法是按其 Workflow Id。
+
+但是，有时您可能希望根据另一个属性检索一个或多个 Workflow 执行。例如，假设您想获取在一定时间范围内失败的所有特定类型的 Workflow 执行，以便您可以使用相同的参数启动新的执行。
+
+您可以使用[搜索属性](/search-attribute)执行此操作。
+
+- [默认搜索属性](/search-attribute#default-search-attribute)（如 `WorkflowType`、`StartTime` 和 `ExecutionStatus`）会自动添加到 Workflow 执行。
+- [自定义搜索属性](/search-attribute#custom-search-attribute)可以包含您自己的领域特定数据（如 `customerId` 或 `numItems`）。
+
+使用自定义搜索属性的步骤如下：
+
+- 使用 `temporal operator search-attribute create` 或 Cloud UI 在 Temporal Service 中创建新的搜索属性。
+- 设置 Workflow 执行的搜索属性值：
+  - 在 Client 端，通过在启动执行时将其包含在选项中来设置。
+  - 在 Workflow 中，通过调用 `upsertTypedSearchAttributes` 来设置。
+- 读取搜索属性的值：
+  - 在 Client 端，通过调用 `DescribeWorkflow` 来读取。
+  - 在 Workflow 中，通过查看 `WorkflowInfo` 来读取。
+- 使用[列表过滤器](/list-filter)按搜索属性查询 Workflow 执行：
+  - [在 Temporal CLI 中](/cli/workflow#list)。
+  - 在代码中通过调用 `ListWorkflowExecutions`。
+
+### 如何设置自定义搜索属性 {#custom-search-attributes}
+
+在 Temporal Service 中创建自定义搜索属性后（使用 `temporal operator search-attribute create` 或 Cloud UI），您可以在启动 Workflow 时设置自定义搜索属性的值。
+
+使用 `WorkflowOptions.newBuilder().setTypedSearchAttributes()` 在选项中包含自定义搜索属性来启动 Workflow 执行：
+
+```java
+    // In a shared constants file, so all files have access
+
+    public static final SearchAttributeKey<Boolean> IS_ORDER_FAILED = SearchAttributeKey.forBoolean("isOrderFailed");
+...
+    // In main
+    WorkflowOptions options = WorkflowOptions.newBuilder()
+        .setWorkflowId(workflowID)
+        .setTaskQueue(Constants.TASK_QUEUE_NAME)
+        .setTypedSearchAttributes(generateSearchAttributes())
+        .build();
+
+    PizzaWorkflow workflow = client.newWorkflowStub(PizzaWorkflow.class, options);
+...
+
+    // Further down in the file
+    private static Map<String, Object> generateSearchAttributes(){
+        return SearchAttributes.newBuilder().set(Constants.IS_ORDER_FAILED, false).build();
+    }
+```
+
+每个 `SearchAttribute` 对象代表一个自定义属性名，值是一个代表特定类型的 [`SearchAttributeKey`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/common/SearchAttributeKey.html#forBoolean(java.lang.String))。目前支持以下类型：
+
+- Boolean
+- Double
+- Long
+- KeyWord
+- KeyWordList
+- Text
+
+在此示例中，`isOrderFailed` 被设置为搜索属性。此属性对于根据客户订单的成功/失败查询 Workflow 很有用。
+
+### 如何更新搜索属性 {#upsert-search-attributes}
+
+在 Workflow 代码中，您可以使用 [`upsertTypedSearchAttributes`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#upsertTypedSearchAttributes(io.temporal.common.SearchAttributeUpdate...)) 动态添加或更新搜索属性。
+此方法对于需要根据内部逻辑或外部事件更改其属性的 Workflow 特别有用。
+
+```java
+  import io.temporal.workflow.Workflow;
+
+  ...
+
+  // Existing Workflow Logic
+
+  Map<String, Object> searchAttribute = new HashMap<>();
+
+  Distance distance;
+  try {
+    distance = activities.getDistance(address);
+    searchAttribute.put("isOrderFailed", false);
+    Workflow.upsertTypedSearchAttributes(Constants.IS_ORDER_FAILED.valueSet(false));
+  } catch (NullPointerException e) {
+    searchAttribute.put("isOrderFailed", true);
+    Workflow.upsertTypedSearchAttributes(Constants.IS_ORDER_FAILED.valueSet(true));
+    throw new NullPointerException("Unable to get distance");
+  }
+```
+
+### 如何从 Workflow 中移除搜索属性 {#remove-search-attribute}
+
+要移除先前设置的搜索属性，请将其设置为空 Map。
+
+```java
+    // In a shared constants file, so all files have access
+
+    public static final SearchAttributeKey<Boolean> IS_ORDER_FAILED = SearchAttributeKey.forBoolean("isOrderFailed");
+
+    ...
+
+    Workflow.upsertTypedSearchAttributes(Constants.IS_ORDER_FAILED.valueUnset());
+```

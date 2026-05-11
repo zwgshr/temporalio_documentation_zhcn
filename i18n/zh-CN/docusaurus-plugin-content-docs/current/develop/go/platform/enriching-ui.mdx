@@ -1,0 +1,161 @@
+---
+id: enriching-ui
+title: 丰富用户界面 - Go SDK
+sidebar_label: 丰富 UI
+description: 使用 Go SDK 向 Temporal UI 中的工作流和事件添加上下文信息。
+toc_max_heading_level: 3
+keywords:
+  - ui enrichment
+  - workflow context
+  - static summary
+  - static details
+  - activity summary
+  - timer summary
+tags:
+  - UI Enrichment
+  - Go SDK
+  - Temporal SDKs
+---
+
+Temporal 支持使用元数据向 Workflow 和事件添加上下文。
+这有助于用户识别和理解 Workflow 及其操作。
+
+## 向 Workflow 添加摘要和详情
+
+### 启动 Workflow
+
+启动 Workflow 时，您可以提供静态摘要和详情以帮助在 UI 中识别 Workflow：
+
+```go
+import (
+    "context"
+    "go.temporal.io/sdk/client"
+)
+
+func main() {
+    // 创建客户端
+    c, err := client.Dial(client.Options{})
+    if err != nil {
+        // 处理错误
+    }
+    defer c.Close()
+
+    // 启动带有静态摘要和详情的 workflow 选项
+    workflowOptions := client.StartWorkflowOptions{
+        ID:        "your-workflow-id",
+        TaskQueue: "your-task-queue",
+        StaticSummary: "Order processing for customer #12345",
+        StaticDetails: "Processing premium order with expedited shipping",
+    }
+
+    // 启动 workflow
+    we, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflow, "workflow input")
+    if err != nil {
+        // 处理错误
+    }
+}
+```
+
+`StaticSummary` 是一行描述，出现在 Workflow 列表视图中，限制为 200 字节。
+`StaticDetails` 可以是多行的，提供更全面的信息，出现在 Workflow 详情视图中，限制为 20K 字节。
+
+输入格式是标准 Markdown，不包括图像、HTML 和脚本。
+
+### 在 Workflow 内部
+
+在 Workflow 内部，您可以获取和设置_当前 workflow 详情_。
+与在 Workflow 启动时设置的静态摘要/详情不同，此值可以在 Workflow 生命周期内更新。
+当前 Workflow 详情也采用 Markdown 格式（不包括图像、HTML 和脚本），可以跨越多行。
+
+```go
+import (
+    "go.temporal.io/sdk/workflow"
+)
+
+func YourWorkflow(ctx workflow.Context, input string) (string, error) {
+    // 获取当前详情
+    currentDetails := workflow.GetCurrentDetails(ctx)
+    workflow.GetLogger(ctx).Info("Current details", "details", currentDetails)
+    
+    // 设置/更新当前详情
+    workflow.SetCurrentDetails(ctx, "Updated workflow details with new status")
+    
+    return "Workflow completed", nil
+}
+```
+
+### 向 Activity 和 Timer 添加摘要
+
+您可以在从 Workflow 启动 Activity 时附加元数据参数 `Summary`：
+
+```go
+import (
+    "time"
+    "go.temporal.io/sdk/workflow"
+)
+
+func YourWorkflow(ctx workflow.Context, input string) (string, error) {
+    // 带摘要的 Activity 选项
+    ao := workflow.ActivityOptions{
+        StartToCloseTimeout: 10 * time.Second,
+        Summary: "Processing user data",
+    }
+    ctx = workflow.WithActivityOptions(ctx, ao)
+
+    // 执行 Activity
+    var result string
+    err := workflow.ExecuteActivity(ctx, YourActivity, input).Get(ctx, &result)
+    if err != nil {
+        return "", err
+    }
+    
+    return result, nil
+}
+```
+
+同样，您可以向 Workflow 中的 timer 附加 `Summary`：
+
+```go
+import (
+    "time"
+    "go.temporal.io/sdk/workflow"
+)
+
+func YourWorkflow(ctx workflow.Context, input string) (string, error) {
+    // 创建带选项的 timer，包括摘要
+    timerFuture := workflow.NewTimerWithOptions(ctx, 5*time.Minute, workflow.TimerOptions{
+        Summary: "Waiting for payment confirmation",
+    })
+    
+    // 等待 timer
+    err := timerFuture.Get(ctx, nil)
+    if err != nil {
+        return "", err
+    }
+    
+    return "Timer completed", nil
+}
+```
+
+`Summary` 的输入格式是字符串，限制为 200 字节。
+
+## 在 UI 中查看摘要和详情
+
+一旦您向 workflow、activity 和 timer 添加了摘要和详情，您可以在 Temporal Web UI 中查看这些丰富的信息。
+导航到 Workflow 的详情页面以查看显示在两个关键位置的元数据：
+
+### Workflow 概览部分
+
+在 workflow 详情页面顶部，您可以找到 workflow 级别的元数据：
+
+- **Summary & Details** - 显示启动 workflow 时设置的静态摘要和静态详情
+- **Current Details** - 显示可在 workflow 执行期间更新的动态详情
+
+所有 Workflow 详情都支持标准 Markdown 格式（不包括图像、HTML 和脚本），允许您创建丰富的结构化信息显示。
+
+### 事件历史
+
+当可用时，Workflow 事件历史中的各个事件会显示其关联的摘要。
+
+Workflow、Activity 和 Timer 摘要以紫色文本显示在其对应事件旁边，提供即时上下文，无需您展开事件详情。
+当您确实展开事件时，摘要也会突出显示在详情视图中。

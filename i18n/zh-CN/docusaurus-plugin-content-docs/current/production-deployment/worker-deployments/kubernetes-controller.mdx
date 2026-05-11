@@ -1,0 +1,129 @@
+---
+id: kubernetes-controller
+title: Temporal Worker Controller
+sidebar_label: Worker Controller
+description: 使用 Temporal 提供的 Kubernetes Controller 以编程方式扩展 Worker 部署。
+slug: /production-deployment/worker-deployments/kubernetes-controller
+toc_max_heading_level: 4
+keywords:
+  - kubernetes
+  - scaling
+  - helm
+  - workers
+  - scaling
+  - versioning
+tags:
+  - Temporal Service
+  - Durable Execution
+---
+
+[Temporal Worker Controller](https://github.com/temporalio/temporal-worker-controller) 提供了自动化功能，使 Worker 的彩虹部署变得简单：通过简化对仍有活动 Workflow 的版本的跟踪，管理版本化 Worker 部署的生命周期，以及调用 Temporal API 来更新 Temporal Worker 部署的路由配置。Temporal Worker Controller 使在 Kubernetes 上部署 Temporal Worker 变得简单安全。
+
+如果您在 Kubernetes 上运行版本化 Worker，Worker Controller 是管理 rollout 和自动扩展的推荐方式。
+
+### 为什么采用 Worker Controller？
+
+修订 Temporal Workflow 的传统方法是使用 [Versioning APIs](/workflow-definition#workflow-versioning) 添加分支。
+随着时间的推移，这些检查可能成为技术债务的来源，因为安全地从代码库中移除它们是一个谨慎的过程，通常涉及查询所有正在运行的 Workflow。
+
+[Worker 版本控制](/production-deployment/worker-deployments/worker-versioning) 是 Temporal 的一个特性，允许您将 Workflow 固定到单个版本的 Worker，这些版本被称为 Worker Deployment Version。
+使用固定功能，您无需向 Workflow 添加分支以避免非确定性错误。
+这使您可以绕过其他 Versioning API。
+
+Worker Controller 让您直接以编程方式控制 Worker 部署，并与 [Temporal CLI](/production-deployment/worker-deployments/worker-versioning#rolling-out-changes-with-the-cli) 集成。
+使用 Worker Versioning 不一定需要 Worker Controller，但当两者结合使用时，Worker Versioning 和 Worker Controller 可以提供更优雅的部署和升级，减少手动调整 Worker 的需求。
+
+请注意，在 Temporal 中，**Worker Deployment** 有时称为 **Deployment**，但由于 Worker Controller 对 Kubernetes Deployment 资源有大量引用，在本页中我们将坚持使用以下术语：
+
+- [**Worker Deployment**](/worker-versioning#deployments)：Worker Deployment 是一个逻辑服务，将相似的 Worker 分组在一起进行统一管理。每个 Deployment 有一个名称（如您的服务名称），并通过一系列 Worker Deployment Version 支持版本控制。
+- [**Worker Deployment Version**](/worker-versioning#deployment-versions)：Worker Deployment Version 代表 Worker Deployment 的迭代。每个 Deployment Version 由共享相同代码构建和环境的 Worker 组成。当 Worker 开始轮询 Workflow 和 Activity 任务时，它会向 Temporal Server 报告其 Deployment Version。
+- **Deployment**：Kubernetes Deployment 资源。如果运行版本化的 Temporal workers/pollers，则 Deployment 是"版本化的"。
+
+### 功能
+
+- 注册新的 Temporal Worker Deployment Version
+- 创建版本化 Deployment 资源（管理运行 Temporal pollers 的 Pod）
+- 删除与已排空 Worker Deployment Version 关联的资源
+- `Manual`、`AllAtOnce` 和 `Progressive` 方式 rollout 新版本
+- 能够指定一个"gate" Workflow，该 Workflow 必须在新版本上成功才能将真实流量路由到该版本
+- 使用 Kubernetes Horizontal Pod Autoscaler (HPA) 对版本化 Deployment 进行自动扩展
+
+详情请参阅 [Temporal Worker Controller 仓库](https://github.com/temporalio/temporal-worker-controller/)。
+
+## 对版本化 Worker 进行自动扩展
+
+Worker Controller 可以管理版本化 Worker Deployments 的自动扩展，无需强迫您在安全的 rollout 行为和弹性容量之间做出选择。
+
+当您需要以下所有功能时，请使用 Worker Controller：
+
+- [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)，用于安全的 Workflow 代码更改
+- Kubernetes 原生 rollout 自动化
+- 自动扩展跟随每个活动 Worker Deployment Version
+
+因为 Worker Controller 使用 Kubernetes HPA，您可以基于 HPA 管道可用的任何指标进行扩展，包括：
+
+- CPU 和内存利用率
+- 通过指标管道暴露的任务队列积压指标
+- 槽位利用率和其他 Worker 特定指标
+- 通过 Prometheus 或其他 Kubernetes 指标适配器暴露的自定义指标
+
+### TemporalWorkerOwnedResource
+
+要将自动扩展或其他 Kubernetes 资源附加到每个 Worker Deployment Version，请使用 `TemporalWorkerOwnedResource` (TWOR)。
+
+TWOR 让您只需定义一次资源模板，Worker Controller 会为每个活动的 Worker Deployment Version 创建一个版本特定的副本。这对于以下资源很有用：
+
+- `HorizontalPodAutoscaler`
+- `PodDisruptionBudget`
+- 其他应跟踪版本化 Deployment 生命周期的 Kubernetes 资源
+
+Worker Controller 与其创建的版本化 Deployment 一起管理这些资源，因此它们会在版本前滚和排空时更新和清理。
+
+### 为什么要用这个而不是 KEDA？
+
+如果您已经在使用 Worker Controller 进行 Worker 版本控制，也可以使用 Worker Controller 进行自动扩展。这样可以使 rollout 管理和扩展绑定到相同的版本化 Kubernetes Deployment。
+
+KEDA 仍然可以是非版本化或旧版 Worker 部署的有效选项。但是，对于版本化 Worker，Worker Controller 是首选方案，因为它使自动扩展与 Worker Deployment Version 保持一致。
+
+## 配置 Worker 生命周期
+
+要使用 Temporal Worker Controller，请按照使用 [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)的指导为您的 Worker 添加标签。
+
+以下是使用 `HelloWorld` Workflow 成功作为 gate 的 progressive rollout 策略示例：
+
+```
+rollout:
+  strategy: Progressive
+  steps:
+    - rampPercentage: 1
+      pauseDuration: 30s
+    - rampPercentage: 10
+      pauseDuration: 1m
+  gate:
+    workflowType: "HelloWorld"
+```
+
+当您发布新部署版本时，Worker Controller 会自动检测到它们，并逐步使其成为所属 Worker 部署的新 **Current Version**。随着旧固定 Workflow 执行完成且已弃用的部署版本被排空，Worker Controller 还会通过停止轮询这些版本的 `Deployment` 资源来释放资源。
+
+当您使用 Worker Controller 进行自动扩展时，每个活动的 Worker Deployment Version 都可以独立扩展，同时为流量提供服务。这允许旧版本安全地排空，而新版本根据实际需求进行扩展。
+
+## 运行 Temporal Worker Controller
+
+您可以使用我们的 Helm chart 安装 Temporal Worker Controller：
+
+```bash
+RELEASE=temporal-worker-controller
+NAMESPACE=temporal-system
+VERSION=1.0.0
+
+helm install $RELEASE oci://docker.io/temporalio/helm-charts/temporal-worker-controller \
+  --version $VERSION \
+  --namespace $NAMESPACE \
+  --create-namespace
+  
+helm install temporal-worker-controller ./helm/temporal-worker-controller \
+  --namespace $NAMESPACE \
+  --create-namespace 
+```
+
+请参阅 [GitHub](https://github.com/temporalio/temporal-worker-controller/tree/main/helm/temporal-worker-controller/templates) 获取其他 Worker Controller 部署模板。

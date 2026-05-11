@@ -1,0 +1,169 @@
+---
+id: interceptors
+title: 管理拦截器 - TypeScript SDK
+sidebar_label: 拦截器
+toc_max_heading_level: 2
+keywords:
+  - interceptors
+tags:
+  - Interceptors
+  - TypeScript SDK
+  - Temporal SDKs
+description:
+  使用 Temporal TypeScript SDK 实现拦截器来管理入站和出站 SDK 调用、增强追踪以及为工作流和活动添加授权。
+---
+
+拦截器是 SDK 钩子，让您可以拦截入站和出站 Temporal 调用。您使用它们在调用到达应用程序代码之前和返回之后应用跨多个调用的共享行为，例如追踪和授权。
+这类似于其他框架中的中间件。
+
+有两种主要类型的拦截器——入站和出站。
+
+* 出站拦截器包装网络调用，在它们到达网络之前和返回之后运行。
+* 入站拦截器在网络跳跃之后运行，包装应用程序代码，在其开始之前和返回之后运行。
+
+这些又进一步细分为具体的拦截器类型——见下文。
+
+## 如何在 TypeScript 中实现拦截器 {#interceptors}
+
+拦截器作为链运行。每个拦截器包装整个内部调用：您的代码在调用之前运行，调用 `next` 执行链的其余部分，然后在调用完成后运行。这意味着您可以检查或修改 `input` 和结果，处理错误，并在任一阶段执行副作用。
+
+TypeScript SDK 带有一个可选的拦截器包，通过 [OpenTelemetry](https://www.npmjs.com/package/@temporalio/interceptors-opentelemetry) 添加追踪。请参阅 [interceptors-opentelemetry](https://github.com/temporalio/samples-typescript/tree/main/interceptors-opentelemetry) 代码示例中的使用方法。
+
+- [WorkflowInboundCallsInterceptor](https://typescript.temporal.io/api/interfaces/workflow.WorkflowInboundCallsInterceptor/):
+  拦截工作流入站调用，如执行、信号和查询。
+- [WorkflowOutboundCallsInterceptor](https://typescript.temporal.io/api/interfaces/workflow.WorkflowOutboundCallsInterceptor/):
+  拦截对 Temporal API 的出站工作流调用，如调度活动和启动计时器。
+- [ActivityInboundCallsInterceptor](https://typescript.temporal.io/api/interfaces/worker.ActivityInboundCallsInterceptor):
+  拦截对活动的入站调用（如 `execute`）。
+- [WorkflowClientInterceptor](https://typescript.temporal.io/api/interfaces/client.WorkflowClientInterceptor/):
+  拦截 [`Client`](https://typescript.temporal.io/api/classes/client.Client/) 和
+  [`WorkflowHandle`](https://typescript.temporal.io/api/interfaces/client.WorkflowHandle) 的工作流相关方法，如启动或发信号通知工作流。
+- [NexusInboundCallsInterceptor](https://typescript.temporal.io/api/interfaces/worker.NexusInboundCallsInterceptor):
+  拦截入站 Nexus 操作调用，如 `startOperation` 和 `cancelOperation`。
+- [NexusOutboundCallsInterceptor](https://typescript.temporal.io/api/interfaces/worker.NexusOutboundCallsInterceptor):
+  拦截来自 Nexus 操作的出站调用，如丰富日志属性和指标标签。
+
+所有拦截器方法都是可选的——由实现者选择要拦截哪些方法。
+
+## 拦截器示例
+
+**记录活动开始和完成**
+
+```ts
+import { ActivityInput, Next, WorkflowOutboundCallsInterceptor } from '@temporalio/workflow';
+
+export class ActivityLogInterceptor implements WorkflowOutboundCallsInterceptor {
+  constructor(public readonly workflowType: string) {}
+
+  async scheduleActivity(
+    input: ActivityInput,
+    next: Next<WorkflowOutboundCallsInterceptor, 'scheduleActivity'>
+  ): Promise<unknown> {
+    console.log('Starting activity', { activityType: input.activityType });
+    try {
+      return await next(input);
+    } finally {
+      console.log('Completed activity', {
+        workflow: this.workflowType,
+        activityType: input.activityType,
+      });
+    }
+  }
+}
+```
+
+**记录 Nexus 操作**
+
+```ts
+import type {
+  NexusInboundCallsInterceptor,
+  NexusStartOperationInput,
+  NexusStartOperationOutput,
+  Next,
+} from '@temporalio/worker';
+
+export class NexusOperationLogInterceptor implements NexusInboundCallsInterceptor {
+  async startOperation(
+    input: NexusStartOperationInput,
+    next: Next<NexusInboundCallsInterceptor, 'startOperation'>
+  ): Promise<NexusStartOperationOutput> {
+    console.log('Starting Nexus operation', {
+      service: input.ctx.service,
+      operation: input.ctx.operation,
+    });
+    const output = await next(input);
+    console.log('Nexus operation started', {
+      service: input.ctx.service,
+      operation: input.ctx.operation,
+      async: output.result.isAsync,
+    });
+    return output;
+  }
+}
+```
+
+## 注册拦截器 {#register-interceptor}
+
+注册拦截器意味着将其提供给 SDK，以便 Temporal 在发生匹配的 Client 或 Worker 调用时可以调用它。注册后，它在调用路径中运行，可以观察或修改请求和响应数据。
+
+### 通过插件注册
+
+如果您正在构建可重用库或想将拦截器与其他原语捆绑在一起，您可以通过[插件](/develop/plugins-guide#interceptors)注册它们。
+
+### 活动和客户端拦截器注册
+
+- 活动拦截器在创建 Worker 时注册，方法是通过 [WorkerOptions](https://typescript.temporal.io/api/interfaces/worker.WorkerOptions#interceptors) 传递 [ActivityInboundCallsInterceptor 工厂函数](https://typescript.temporal.io/api/interfaces/worker.ActivityInboundCallsInterceptorFactory) 数组。
+
+- 客户端拦截器在构造 `Client` 时注册，方法是通过 [ClientOptions.interceptors](https://typescript.temporal.io/api/interfaces/client.ClientOptions#interceptors) 传递 [WorkflowClientInterceptor](https://typescript.temporal.io/api/interfaces/client.WorkflowClientInterceptor) 数组。
+
+### 工作流拦截器注册
+
+工作流拦截器注册与其他拦截器不同，因为它们在工作流隔离区中运行。要注册工作流拦截器，请从位于 `workflows` 目录中的文件导出 `interceptors` 函数，并通过 [WorkerOptions](https://typescript.temporal.io/api/interfaces/worker.WorkerOptions#interceptors) 在创建 Worker 时提供该文件的名称。
+
+在构造时，工作流上下文已为当前工作流初始化。您可以调用 [`workflowInfo()`](https://typescript.temporal.io/api/namespaces/workflow#workflowinfo) 函数来从拦截器访问工作流特定信息。
+
+`src/workflows/your-interceptors.ts`
+
+```ts
+import { workflowInfo } from '@temporalio/workflow';
+
+export const interceptors = () => ({
+  outbound: [new ActivityLogInterceptor(workflowInfo().workflowType)],
+  inbound: [],
+});
+```
+
+`src/worker/index.ts`
+
+```ts
+const worker = await Worker.create({
+  workflowsPath: require.resolve('./workflows'),
+  interceptors: {
+    workflowModules: [require.resolve('./workflows/your-interceptors')],
+  },
+});
+```
+
+### Nexus 拦截器注册
+
+Nexus 拦截器在创建 Worker 时通过 [WorkerOptions](https://typescript.temporal.io/api/interfaces/worker.WorkerOptions#interceptors) 注册。
+将工厂函数数组传递给 `interceptors.nexus`。
+每个工厂接收一个 [`OperationContext`](https://typescript.temporal.io/api/classes/nexus.OperationContext) 并返回一个包含可选 `inbound` 和 `outbound` 拦截器的对象。
+
+`src/worker/index.ts`
+
+```ts
+import { NexusOperationLogInterceptor } from './nexus-interceptors';
+
+const worker = await Worker.create({
+  // ...
+  nexusServices: [/* your Nexus services */],
+  interceptors: {
+    nexus: [
+      (_ctx) => ({
+        inbound: new NexusOperationLogInterceptor(),
+      }),
+    ],
+  },
+});
+```

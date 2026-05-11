@@ -1,0 +1,212 @@
+---
+id: sessions
+title: Worker Sessions - Go SDK
+sidebar_label: Sessions
+toc_max_heading_level: 4
+keywords:
+  - sessions
+tags:
+  - Workers
+  - Go SDK
+  - Temporal SDKs
+description: 使用 Go SDK 启用 Worker Sessions、更改并发 Sessions 数量，以及创建 Session Workers，以实现精确的 Task 路由，确保高效的 Activity Task 执行。
+---
+
+本页面展示如何执行以下操作：
+
+- [启用 Worker Sessions](#enable-sessions)
+- [更改 Worker 的最大并发 Sessions 数量](#max-concurrent-sessions)
+- [创建 Worker Session](#create-a-session)
+
+:::tip 支持、稳定性和依赖信息
+
+- 此功能目前仅在 Go SDK 中可用。
+
+:::
+
+Worker Session 是一个功能，它提供了直接的 API 用于 [Task 路由](/task-routing)，以确保 Activity Task 在同一 Worker 上执行，而无需您手动指定 Task Queue 名称。
+
+## 启用 Worker Sessions {#enable-sessions}
+
+在 Worker 选项中将 `EnableSessionWorker` 设置为 `true`。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/sessions/worker/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+// ...
+func main() {
+// ...
+	// 启用此 Worker 的 Sessions。
+	workerOptions := worker.Options{
+		EnableSessionWorker: true,
+// ...
+	}
+	w := worker.New(temporalClient, "fileprocessing", workerOptions)
+	w.RegisterWorkflow(sessions.SomeFileProcessingWorkflow)
+	w.RegisterActivity(&sessions.FileActivities{})
+	err = w.Run(worker.InterruptCh())
+// ...
+}
+```
+
+### 更改 Worker 的最大并发 Sessions 数量 {#max-concurrent-sessions}
+
+您可以调整 Worker 的最大并发 Sessions 数量。
+
+要限制 Worker 上运行的并发 Sessions 数量，请将 `worker.Options` 的 `MaxConcurrentSessionExecutionSize` 字段设置为所需值。
+默认情况下，此字段设置为一个非常大的值，因此如果不需要限制，则无需手动设置。
+
+如果 Worker 达到此限制，它将不会接受任何新的 `CreateSession()` 请求，直到现有 session 完成。
+如果 session 无法在 `CreationTimeout` 内创建，`CreateSession()` 会返回错误。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/sessions/worker/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+func main() {
+// ...
+	workerOptions := worker.Options{
+// ...
+		// 配置最大允许的并发 sessions。
+		// 仅在需要时自定义此值。
+		MaxConcurrentSessionExecutionSize: 1000,
+// ...
+	}
+// ...
+}
+```
+
+## 创建 Worker Session {#create-a-session}
+
+在 Workflow 代码中，使用 Workflow API 创建一个 Session，由拾取第一个 Activity Task 的 Worker 处理。
+
+使用 [`CreateSession`](https://pkg.go.dev/go.temporal.io/sdk/workflow#CreateSession) API 创建一个 Context 对象，可以将其传递给调用以生成 Activity 执行。
+
+将 `workflow.Context` 的实例和 [`SessionOptions`](https://pkg.go.dev/go.temporal.io/sdk/workflow#SessionOptions) 传递给 `CreateSession` API 调用，获取包含 Session 元数据信息的 Session Context。
+
+使用 Session Context 生成所有应属于该 Session 的 Activity 执行。
+所有相关的 Activity Task 然后由同一 Worker 实例处理。
+当调用 `CreateSession` API 时，将使用 `ActivityOptions` 中指定的 Task Queue 名称（或如果 `ActivityOptions` 中未指定 Task Queue 名称，则使用 `StartWorkflowOptions` 中的名称），并使用轮询该 Task Queue 的 Worker 之一创建一个 Session。
+
+如果执行此 Session 的 Worker 死亡或调用了 `CompleteSession()`，则 Session Context 会被取消。
+当使用返回的 Session Context 生成 Activity 执行时，如果 Session 框架检测到执行该 Session 的 Worker 已死亡，则返回 `workflow.ErrSessionFailed` 错误。
+Activity 执行的失败不会影响 Session 的状态，因此您仍需处理从 Activities 返回的错误，并在需要时调用 `CompleteSession()`。
+
+如果传入的 context 已包含一个开放的 Session，`CreateSession()` 会返回错误。
+如果所有 Worker 当前都繁忙且无法处理新 Session，框架会持续重试，直到超过您在 `SessionOptions` 中指定的 `CreationTimeout` 期限，然后才返回错误。
+（有关详细信息，请参阅"并发 Session 限制"部分。）
+
+`CompleteSession()` 释放保留在 Worker 上的资源，因此尽快在不再需要 Session 时调用它非常重要。
+它会取消 session context，从而取消使用该 Session Context 的所有 Activity 执行。
+在失败的 Session 上调用 `CompleteSession()` 是安全的，这意味着您可以在 Session 成功创建后从 `defer` 函数中调用它。
+
+如果 Worker 在 Activities 之间关闭，则为 Session Worker 安排的所有 Activities 都会被取消。
+如果没有，您会在从该 Workflow 调用 `workflow.ExecuteActivity()` 时收到 `workflow.ErrSessionFailed` 错误。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/sessions/workflow.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+package sessions
+
+import (
+	"time"
+
+	"go.temporal.io/sdk/workflow"
+)
+
+// ...
+// SomeFileProcessingWorkflow 是一个 Workflow 定义。
+func SomeFileProcessingWorkflow(ctx workflow.Context, param FileProcessingWFParam) error {
+	activityOptions := workflow.ActivityOptions{
+		StartToCloseTimeout: time.Minute,
+	}
+	ctx = workflow.WithActivityOptions(ctx, activityOptions)
+// ...
+	sessionOptions := &workflow.SessionOptions{
+		CreationTimeout:  time.Minute,
+		ExecutionTimeout: time.Minute,
+	}
+	// 创建一个 Session，以便所有 Activities 在同一 Worker 上执行。
+	sessionCtx, err := workflow.CreateSession(ctx, sessionOptions)
+	if err != nil {
+		return err
+	}
+	defer workflow.CompleteSession(sessionCtx)
+// ...
+	err = workflow.ExecuteActivity(sessionCtx, a.DownloadFile, param).Get(sessionCtx, &downloadResult)
+// ...
+	err = workflow.ExecuteActivity(sessionCtx, a.ProcessFile, processParam).Get(sessionCtx, &processResult)
+// ...
+	err = workflow.ExecuteActivity(sessionCtx, a.UploadFile, uploadParam).Get(sessionCtx, nil)
+// ...
+}
+```
+
+## 额外的 Session 使用信息 {#session-metadata}
+
+```go
+type SessionInfo struct {
+ // Session 的唯一 Id
+ SessionID         string
+ // 执行 session 的 worker 的主机名
+ HostName          string
+ // ... 其他未导出字段
+}
+
+func GetSessionInfo(ctx Context) *SessionInfo
+```
+
+Session Context 还存储一些 Session 元数据，可以通过 `GetSessionInfo()` API 检索。
+如果传入的 Context 不包含任何 Session 元数据，此 API 将返回 `nil` 指针。
+
+### 重新创建 Session
+
+对于长时间运行的 Sessions，当所有 Activities 需要由同一 Worker 执行时，您可能希望使用 `ContinueAsNew` 功能将 Workflow 分成多个 runs。
+`RecreateSession()` API 就是为此用例设计的。
+
+```go
+func RecreateSession(ctx Context, recreateToken []byte, sessionOptions *SessionOptions) (Context, error)
+```
+
+它的用法与 `CreateSession()` 相同，只是它还接收一个 `recreateToken`，这是在与前一个相同的 Worker 上创建新 Session 所必需的。
+您可以通过调用 `SessionInfo` 对象的 `GetRecreateToken()` 方法来获取该 token。
+
+```go
+token := workflow.GetSessionInfo(sessionCtx).GetRecreateToken()
+```
+
+**有完整的示例吗？**
+
+有，[file processing 示例](https://github.com/temporalio/samples-go/tree/master/fileprocessing) 在 [temporalio/samples-go](https://github.com/temporalio/samples-go) 仓库中已更新为使用 session 框架。
+
+**如果 Worker 死亡，我的 Activity 会怎样？**
+
+如果您的 Activity 已被安排，它将被取消。
+如果没有，在您调用 `workflow.ExecuteActivity()` 时会收到 `workflow.ErrSessionFailed` 错误。
+
+**并发 session 限制是按进程还是按主机？**
+
+它是按 Worker 进程计算的，因此如果您计划使用此功能，请确保只有一台 Worker 进程在主机上运行。
+
+**未来的工作**
+
+- 目前，如果 Worker 进程死亡，Session 被视为失败。
+  但是，对于某些用例，您可能只关心 Worker 主机是否存活。
+  对于这些用例，如果 Worker 进程重新启动，Session 应该自动重新建立。
+
+- 当前实现假设所有 Sessions 消耗相同类型的资源，并且只有一个全局限制。
+  我们计划允许您指定 Session 将消耗的资源类型，并对不同类型的资源实施不同的限制。

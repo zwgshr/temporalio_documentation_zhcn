@@ -1,0 +1,102 @@
+---
+id: nexus
+title: Temporal Nexus - Temporal feature
+description: Temporal Nexus 支持跨团队和命名空间边界的持久执行，并促进模块化架构，使每个团队能够拥有自己的命名空间，以提高安全性、故障排查和爆炸半径隔离。
+sidebar_label: Temporal Nexus
+slug: /evaluate/nexus
+tags:
+- Nexus
+keywords:
+  - temporal multi-team collaboration
+  - modular temporal architecture
+  - namespace boundary workflows
+  - temporal nexus api registry
+  - temporal nexus services
+  - secure temporal workflows
+  - multi-team integration temporal
+  - temporal cloud nexus
+  - connect
+  - connect application
+  - share workflows
+  - multi-region
+  - cross namespace
+  - inter namespace
+  - multi namespace
+  - multiple namespaces
+  - teams
+  - communication
+  - contract
+  - service contract
+  - API contract
+  - microservice contract
+---
+
+import { RelatedReadContainer, RelatedReadItem } from '@site/src/components';
+import { CaptionedImage } from '@site/src/components';
+
+:::tip 支持、稳定性和依赖信息
+
+Temporal Nexus 现在已针对 [Temporal Cloud](/cloud/nexus) 和[自托管部署](/production-deployment/self-hosted-guide/nexus)正式可用。
+
+:::
+
+随着 Temporal 在团队中的采用增长，组织将应用程序划分为隔离的命名空间以实现安全性和故障隔离。
+Nexus 桥接这些边界，通过内置的持久执行、可观测性和访问控制连接跨命名空间、跨区域和跨云 Temporal 应用程序。
+每个团队保留对自己命名空间的所有权，同时通过清晰的服务契约共享能力。
+观看 [Nexus 概述](https://www.youtube.com/watch?v=tJ1OwSFokOg&t=117s) 获取演示。
+
+## 在 Nexus 之前
+连接命名空间是可能的，但很痛苦。它需要大量配置，增加运营开销，并且通常依赖额外的基础设施
+
+- **子工作流** - 限于同一命名空间。跨命名空间使用会泄露底层实现细节，要求调用者管理目标命名空间、任务队列和工作流选项。
+- **Activity 包装器** - 需要每个目标的 mTLS 客户端，增加配置和证书管理开销。通常权限过度，缺乏内置可观测性，需要容易出错的样板代码来处理异步结果。
+- **额外的网关基础设施** - 不持久，难以跨服务调试，并且增加了需要管理和修补的另一个服务。
+
+Nexus 用调用方和处理程序之间的清晰服务契约取代了所有这些，减少了代码，并提供了一流的可观测性。
+
+## 优势
+
+通过以下方式跨团队、跨域、跨区域和跨云连接 Temporal 应用程序：
+
+- **更强的安全态势** - 内置服务契约访问控制，而不是广泛的命名空间访问。每个团队控制自己的命名空间、Worker 和部署生命周期。
+- **更高的可靠性** - 持久、原子交接消除丢失请求。故障被隔离，因此行为不端的 Worker 不会影响其他团队。
+- **更容易构建和维护** - 更少的样板代码、自定义重试和去重逻辑以及持续维护。团队专注于业务逻辑而不是基础设施。
+- **可扩展的平台模式** - 实现跨团队和跨区域编排，而不集中所有权。
+- **降低跨团队用例的门槛** - 使增量构建和采用共享服务变得容易，内置可发现性。
+- **合规和数据隔离** - 隔离的命名空间支持审计、数据驻留要求以及敏感数据（PCI、PII）的专用加密和访问控制。
+
+## 客户使用 Nexus 的场景
+
+- **Duolingo** - 自助基础设施（[案例研究](https://temporal.io/resources/case-studies/duolingo-temporal-nexus) | [网络研讨会](https://www.youtube.com/watch?v=tJ1OwSFokOg&t=524s)）
+- **Netflix** - 基础设施编排（[Replay 演讲](https://www.youtube.com/watch?v=izR9dQ_eIe4&t=470s) | [网络研讨会](https://www.youtube.com/watch?v=At1FfqGQiu0&t=1295s)）
+- **Miro** - 跨区域数据迁移（[Replay 演讲](https://youtu.be/YLmFR-IAC3M?feature=shared&t=1488)）
+
+
+## 我应该使用 Nexus 吗？
+
+使用以下决策树来帮助确定 Nexus 是否适合您的用例：
+
+<div style={{textAlign: 'center', margin: '2rem 0'}}>
+  <a href="/diagrams/nexusadoptionlight.svg" target="_blank" rel="noopener noreferrer">
+    <CaptionedImage
+      src="/diagrams/nexusadoptionlight.svg"
+      srcDark="/diagrams/nexusadoptiondark.svg"
+      alt="Should I use Nexus? Decision tree"
+    />
+  </a>
+</div>
+
+## 开始使用 {#learn-more}
+
+加入 [Temporal Slack](https://t.mp/slack) 中的 [#nexus](https://temporalio.slack.com/archives/C07LQN0JK9B) 频道，与 Nexus 社区联系。
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/nexus" text="Nexus 概念和架构" archetype="encyclopedia" />
+  <RelatedReadItem path="/develop/go/nexus" text="Go SDK - Nexus 快速入门" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/java/nexus" text="Java SDK - Nexus 快速入门" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/python/nexus" text="Python SDK - Nexus 快速入门" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/typescript/nexus" text="TypeScript SDK - Nexus 快速入门" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/dotnet/nexus" text=".NET SDK - Nexus 快速入门" archetype="feature-guide" />
+  <RelatedReadItem path="/cloud/nexus" text="Temporal Cloud" archetype="feature-guide" />
+  <RelatedReadItem path="/production-deployment/self-hosted-guide/nexus" text="自托管部署" archetype="feature-guide" />
+</RelatedReadContainer>

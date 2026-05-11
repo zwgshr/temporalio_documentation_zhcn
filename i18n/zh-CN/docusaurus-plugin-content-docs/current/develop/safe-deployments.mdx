@@ -1,0 +1,111 @@
+---
+id: safe-deployments
+title: 安全部署工作流代码变更
+description: 通过在部署到生产环境之前验证确定性错误来安全地部署现有工作流代码变更。
+sidebar_label: 安全部署
+toc_max_heading_level: 3
+tags:
+  - Workflows
+  - Deployment
+  - Replay
+---
+
+对现有 Workflow 代码进行安全变更需要小心处理。您的工作流代码（与活动代码相反）必须是[确定性的](/workflow-definition#deterministic-constraints)。这意味着您对代码的变更也必须如此。更改您的工作流代码（如果属于非确定性的）需要通过使用 [Worker Versioning](/production-deployment/worker-deployments/worker-versioning) 将您的工作流绑定到特定代码版本，或通过在工作流代码中使用[补丁 API](/workflow-definition#workflow-versioning) 来保护。
+
+:::note
+我们强烈建议使用 Worker Versioning，因为用户在采用它时会看到错误率改善。
+:::
+
+在本文中，我们将提供一些关于如何安全验证您的工作流代码变更的建议，确保您在推出它们时不会在生产中遇到意外的确定性错误。
+
+:::caution
+eager start 不遵守 Worker versioning。eager 启动的工作流可以在任何可用的本地 Worker 上运行，即使该 Worker 不是其 Worker 部署的 Current 或 Ramping 版本。
+:::
+
+## 在部署之前和部署期间使用 Replay 测试
+
+验证您的代码在部署后不会导致确定性错误的最佳方法是使用 [replay 测试](/workflow-execution#replay)。
+
+Replay 测试需要一个或多个针对先前版本的工作流代码运行的现有[工作流历史记录](/workflow-execution/event#event-history)，并针对您_当前_的工作流代码运行它们，验证它与提供的历史记录兼容。
+
+在 Worker Versioning 的情况下，您可能有一个要切换到[当前 Worker 部署版本](/worker-versioning#versioning-definitions)的[绑定工作流](/worker-versioning#pinned)，并且您想确保更改不会引入确定性错误。或者您可能有一个 [Auto-Upgrade 工作流](/worker-versioning#auto-upgrade)，您想在其上运行自动化测试以确保部署不会触发错误。
+
+在您的开发生命周期中有多个运行 replay 测试有意义的点。它们存在于一个频谱上，一端是最短的反馈时间，另一端是最具生产部署代表性的。
+
+- 在开发期间，replay 测试让您尽早获得反馈，了解您的更改是否兼容。例如，您可能包含一些集成测试，使用 Temporal Test Server 运行您的工作流以生成历史记录，然后检查它们。您可以使用这些已检查的历史记录进行 replay 测试，以验证您没有进行破坏性更改。
+- 在部署前验证期间（如某些自动化部署验证），您可以在更具代表性的环境中获得反馈。例如，您可以从实时 Temporal 环境（无论是生产环境还是某种预生产环境）获取历史记录，并将其用于 replay 测试。
+- 在部署时，您的环境_是_生产环境，但您使用新代码重放最近的真实工作流历史记录。
+
+当您编写工作流代码变更时，您可以从预生产或生产 Temporal 环境中获取一些有代表性的历史记录，并验证它们与您的更改配合使用。您可以在预合并 CI 管道中执行相同的操作。但是，如果您使用加密的有效载荷，这是生产中的典型推荐设置，您可能无法解密获取的历史记录。
+
+此外，如果您的工作流包含任何 PII（应该被加密），请确保为此目的清理这些信息，或谨慎行事，不要使用此方法。
+考虑到这个限制，我们将重点介绍如何在使用新工作流代码的生产部署中执行 replay 测试。replay 测试的核心方法无论您选择何时执行都是相同的，因此您可以将此处的一些经验教训应用到您开发过程的早期阶段。
+
+## 实现部署时 replay 测试
+
+成功安全部署的关键是将其分为两个阶段：一个验证阶段，您将在其中运行 replay 测试，然后是实际部署新 Worker 代码的阶段。
+
+您可以通过包装您的 Worker 应用程序来实现这一点，使用一些代码来选择是运行验证模式还是生产模式。如果您不将 Worker 与其他应用程序代码并排部署，这是最容易做到的，这是一种推荐的最佳实践。如果您将 Worker 作为其他应用程序的一部分进行部署，您可能需要专门为验证分离出一个不同的入口点。
+
+### 使用相同的代码运行 replay 和 real Worker
+
+以下代码演示了如何使用相同的入口点验证新代码（使用 replay 测试），或实际运行 Worker。
+
+```python
+import argparse
+import asyncio
+from datetime import datetime, timedelta
+
+from temporalio.client import Client
+from temporalio.worker import Worker, Replayer
+
+async def main():
+    parser = argparse.ArgumentParser(prog='MyTemporalWorker')
+    parser.add_argument('mode', choices=['verify', 'run'])
+    args = parser.parse_args()
+
+    temporal_url = "localhost:7233"
+    task_queue = "your-task-queue"
+    my_workflows = [YourWorkflow]
+    my_activities = [your_activity]
+
+    client = await Client.connect(temporal_url)
+```
+
+到目前为止，一切都符合标准。您导入工作流和活动代码，实例化一个具有两种模式的解析器，并创建您的任务队列、工作流和活动。
+
+您可以从代码中的任何适当位置传入 `args.mode`。如果模式设置为 `verify`，您可以通过指定要测试的时间段并传入对应于该时间段的工作流来进行 replay 测试。请注意，工作流作为历史记录消耗，使用[ `map_histories()` 函数](https://python.temporal.io/temporalio.client.WorkflowExecutionAsyncIterator.html#map_histories)。
+
+```python
+if args.mode == 'verify':
+    start_time = (datetime.now() - timedelta(hours=10)).isoformat(timespec='seconds')
+    workflows = client.list_workflows(
+     f"TaskQueue={task_queue} and StartTime > '{start_time}'",
+    limit = 100)
+    histories = workflows.map_histories()
+    replayer = Replayer(
+        workflows=my_workflows,
+    )
+    await replayer.replay_workflows(histories)
+    return
+```
+
+如果任何工作流重放失败，将抛出错误。如果没有发生错误，您可以成功返回以在此处指示成功，或与您定义的端点通信以指示验证的成功或失败。您可以切换到 `run` 模式，并让这个 Worker 转换为一个真正的 Worker，该 Worker 将开始从任务队列中拉取并处理工作流：
+
+```python
+    else:
+        worker = Worker(
+            client,
+            task_queue=task_queue,
+            workflows=my_workflows,
+            activities=my_activities,
+        )
+        await worker.run()
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+### 使用多模式 Worker
+
+使用此双模 Worker 最直接的方法是在部署过程开始时以验证模式部署它的一个实例，看到它通过，然后继续以运行模式部署其余的新 worker。

@@ -1,0 +1,473 @@
+---
+id: feature-guide
+slug: /develop/python/nexus/feature-guide
+title: Temporal Nexus - Python SDK 功能指南
+sidebar_label: 功能指南
+description: 在 Python SDK 中使用 Temporal Nexus，通过 Nexus 端点、Nexus Service 契约和 Nexus 操作连接within和跨 Namespace 的持久执行。
+toc_max_heading_level: 4
+keywords:
+  - temporal
+  - nexus
+  - Python
+  - sdk
+tags:
+  - Nexus
+  - Python SDK
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+:::tip 支持、稳定性和依赖信息
+
+Temporal Python SDK 对 Nexus 的支持处于[正式发布](/evaluate/development-production-features/release-stages#general-availability)阶段。
+
+:::
+
+使用 [Temporal Nexus](/evaluate/nexus) 通过 Nexus 端点、Nexus Service 契约和 Nexus 操作连接within和跨 Namespace 的 Temporal 应用程序。
+
+本页面展示如何执行以下操作：
+
+- [运行启用 Nexus 的开发 Temporal Service](#run-the-temporal-nexus-development-server)
+- [创建调用者和处理程序 Namespace](#create-caller-handler-namespaces)
+- [创建将请求从调用者路由到处理程序的 Nexus 端点](#create-nexus-endpoint)
+- [定义 Nexus Service 契约](#define-nexus-service-contract)
+- [开发 Nexus Service 和操作处理程序](#develop-nexus-service-operation-handlers)
+- [开发使用 Nexus Service 的调用者 Workflow](#develop-caller-workflow-nexus-service)
+- [了解 Nexus 操作中的异常](#exceptions-in-nexus-operations)
+- [取消 Nexus 操作](#canceling-a-nexus-operation)
+- [在 Temporal Cloud 中跨 Namespace 进行 Nexus 调用](#nexus-calls-across-namespaces-temporal-cloud)
+
+<br />
+
+:::note
+
+本文档使用源自 [Python Nexus 示例](https://github.com/temporalio/samples-python/tree/main/hello_nexus)的源代码。
+
+:::
+
+## 运行启用 Nexus 的 Temporal 开发服务器 {#run-the-temporal-nexus-development-server}
+
+前提条件：
+
+- [安装最新 Temporal CLI](https://learn.temporal.io/getting_started/python/dev_environment/#set-up-a-local-temporal-service-for-development-with-temporal-cli)（建议使用 `v1.3.0` 或更高版本）
+- [安装最新 Temporal Python SDK](https://learn.temporal.io/getting_started/python/dev_environment/#add-temporal-python-sdk-dependencies)（建议使用 `v1.14.1` 或更高版本）
+
+使用 Temporal Nexus 的第一步是启动启用了 Nexus 的 Temporal Server。
+
+```
+temporal server start-dev
+```
+
+此命令自动启动带有 Web UI 的 Temporal 开发服务器，并创建 `default` Namespace。它使用内存数据库，因此不要将其用于实际用例。
+
+Temporal Web UI 现在应该可以在 [http://localhost:8233](http://localhost:8233) 访问，Temporal Server 应该可以在 `localhost:7233` 上接受客户端连接。
+
+## 创建调用者和处理程序 Namespace {#create-caller-handler-namespaces}
+
+在设置 Nexus 端点之前，为调用者和处理程序创建单独的 Namespace。
+
+```
+temporal operator namespace create --namespace my-target-namespace
+temporal operator namespace create --namespace my-caller-namespace
+```
+
+在此示例中，`my-target-namespace` 将包含 Nexus 操作处理程序，你将使用 `my-caller-namespace` 中的 Workflow 调用该操作处理程序。
+我们使用不同的 Namespace 来演示跨 Namespace Nexus 调用。
+
+## 创建将请求从调用者路由到处理程序的 Nexus 端点 {#create-nexus-endpoint}
+
+建立调用者和处理程序 Namespace 后，下一步是创建一个 Nexus 端点来路由请求。
+
+```
+temporal operator nexus endpoint create \
+  --name my-nexus-endpoint-name \
+  --target-namespace my-target-namespace \
+  --target-task-queue my-handler-task-queue
+```
+
+你也可以使用 Web UI 创建 Namespace 和 Nexus 端点。
+
+## 定义 Nexus Service 契约 {#define-nexus-service-contract}
+
+为 Nexus Service 定义清晰的契约对于顺利通信至关重要。
+
+在此示例中，有一个服务包描述了调用者 Workflow 使用 Nexus 端点所需的 Service 和操作名称以及输入/输出类型。
+
+每个 [Temporal SDK 都包含并使用默认数据转换器](https://docs.temporal.io/dataconversion)。
+默认数据转换器按以下顺序编码有效载荷：Null、Byte array、Protobuf JSON 和 JSON。
+在多语言环境中（超过一种语言和 SDK 用于开发 Temporal 解决方案），Protobuf 和 JSON 是常见选择。
+此示例使用序列化为 JSON 的 Python 数据类。
+
+[hello_nexus/service.py](https://github.com/temporalio/samples-python/blob/main/hello_nexus/service.py)
+
+```python
+from dataclasses import dataclass
+
+import nexusrpc
+
+
+@dataclass
+class MyInput:
+    name: str
+
+
+@dataclass
+class MyOutput:
+    message: str
+
+
+@nexusrpc.service
+class MyNexusService:
+    my_sync_operation: nexusrpc.Operation[MyInput, MyOutput]
+    my_workflow_run_operation: nexusrpc.Operation[MyInput, MyOutput]
+```
+
+## 开发 Nexus Service 处理程序和操作处理程序 {#develop-nexus-service-operation-handlers}
+
+Nexus 操作处理程序通常在与它们抽象的底层 Temporal 原语相同的 Worker 中定义。
+操作处理程序可以决定给定的 Nexus 操作是同步还是异步。
+它们可以使用 Temporal SDK Client 调用底层 Temporal 原语（如 Query、Signal 或 Update），或运行其他可靠代码。
+处理程序应该是可靠的，因为[断路器](/nexus/operations#circuit-breaking)在 5 次连续可重试错误后跳闸（例如：worker 超时），阻止从调用者到该端点的所有操作。
+
+`nexusrpc.handler` 和 `temporalio.nexus` 模块有用于创建 Nexus 操作的实用工具：
+
+- `nexusrpc.handler.sync_operation` - 创建同步操作处理程序
+- `nexus.workflow_run_operation` - 创建启动 Workflow 的异步操作处理程序
+
+### 开发同步 Nexus 操作处理程序
+
+`@nexusrpc.handler.sync_operation` 装饰器用于暴露简单的 RPC 处理程序。
+
+[hello_nexus/handler/service_handler.py](https://github.com/temporalio/samples-python/blob/main/hello_nexus/handler/service_handler.py)
+
+```python
+import nexusrpc
+
+@nexusrpc.handler.service_handler(service=MyNexusService)
+class MyNexusServiceHandler:
+    @nexusrpc.handler.sync_operation
+    async def my_sync_operation(
+        self, ctx: nexusrpc.handler.StartOperationContext, input: MyInput
+    ) -> MyOutput:
+        return MyOutput(message=f"Hello {input.name} from sync operation!")
+```
+
+同步操作处理程序必须快速返回（少于 `10s`）。
+实现也可以进行其他调用，但处理程序应该是可靠的，以避免触发[断路器](/nexus/operations#circuit-breaking)。
+
+### 使用 Temporal Client 进行 Signal、Query 和 Update
+
+一种常见模式是从同步处理程序内部使用 Temporal Client 对 Workflow 进行 Signal、Query 或 Update。
+你也可以使用 Signal-With-Start 或 Update-With-Start 来确保 Workflow 已启动并向其发送 Signal 或 Update。
+所有调用必须在 [Nexus 请求超时](/cloud/limits#nexus-operation-request-timeout)内完成。Update 应该保持短命以在此截止时间内完成。
+
+[nexus_messaging](https://github.com/temporalio/samples-python/tree/main/nexus_messaging) 示例展示了如何创建使用同步操作发送 Update 和 Query 的 Nexus Service。
+
+使用 `nexus.client()` 获取 Worker 初始化时使用的 Client。在此示例中，Workflow Id 源自客户端 Id，带有 "get_workflow_id" 方法。这需要一个给定的客户端 Id（在本例中，客户端传入用户 ID）从中生成 Workflow Id。
+这样客户端只需要它关心的标识符。
+
+[nexus_messaging/callerpattern/handler/service_handler.py](https://github.com/temporalio/samples-python/blob/main/nexus_messaging/callerpattern/handler/service_handler.py)
+
+```python
+from temporalio import nexus
+
+def get_workflow_id(user_id: str) -> str:
+    return f"{WORKFLOW_ID_PREFIX}{user_id}"
+
+@nexusrpc.handler.service_handler(service=NexusGreetingService)
+class NexusGreetingServiceHandler:
+
+    def _get_workflow_handle(
+        self, user_id: str
+    ) -> WorkflowHandle[GreetingWorkflow, str]:
+        return nexus.client().get_workflow_handle_for(
+            GreetingWorkflow.run, get_workflow_id(user_id)
+        )
+
+    ...
+```
+
+示例代码中有两个通过 Nexus 发送消息的示例，[调用者模式](https://github.com/temporalio/samples-python/blob/main/nexus_messaging/callerpattern/)和[按需模式](https://github.com/temporalio/samples-python/blob/main/nexus_messaging/ondemandpattern/)。
+调用者模式展示如何向现有 Workflow 发送消息，而按需模式展示如何通过 Nexus 启动 Workflow 然后向其发送 Signal。
+
+除了 `nexus.client()`，你还可以使用 `nexus.info()` 访问当前正在执行的 Nexus 操作的信息，包括其任务队列。
+
+### 开发异步 Nexus 操作处理程序以启动 Workflow
+
+使用 `@nexus.workflow_run_operation` 装饰器，这是将 Workflow 作为操作暴露的最简单方法。
+
+[hello_nexus/handler/service_handler.py](https://github.com/temporalio/samples-python/blob/main/hello_nexus/handler/service_handler.py)
+
+```python
+import nexusrpc
+from temporalio import nexus
+
+@nexusrpc.handler.service_handler(service=MyNexusService)
+class MyNexusServiceHandler:
+    @nexus.workflow_run_operation
+    async def my_workflow_run_operation(
+        self, ctx: nexus.WorkflowRunOperationContext, input: MyInput
+    ) -> nexus.WorkflowHandle[MyOutput]:
+        return await ctx.start_workflow(
+            WorkflowStartedByNexusOperation.run,
+            input,
+            id=str(uuid.uuid4()),
+        )
+```
+
+Workflow Id 通常应该是业务相关的 Id，用于对 Workflow 启动进行去重。一般来说，Id 应该作为 Nexus Service 契约中操作输入的一部分传入。
+
+:::tip 资源
+
+使用冲突策略 Use-Existing 将[多个 Nexus 调用者附加到处理程序 Workflow](/nexus/operations#attaching-multiple-nexus-callers)。
+
+:::
+
+#### 将 Nexus 操作输入映射到多个 Workflow 参数
+
+Nexus 操作只能接受一个输入参数。如果你希望 Nexus 操作启动一个带有多个参数的 Workflow，请使用 `ctx.start_workflow` 方法。
+
+<!--SNIPSTART samples-python-nexus-handler-multiargs-->
+[nexus_multiple_args/handler/service_handler.py](https://github.com/temporalio/samples-python/blob/lambda-worker/nexus_multiple_args/handler/service_handler.py)
+```py
+@nexusrpc.handler.service_handler(service=MyNexusService)
+class MyNexusServiceHandler:
+    """
+    Service handler that demonstrates multiple argument handling in Nexus operations.
+    """
+
+    # This is a nexus operation that is backed by a Temporal workflow.
+    # The key feature here is that it demonstrates how to map a single input object
+    # (HelloInput) to a workflow that takes multiple individual arguments.
+    @nexus.workflow_run_operation
+    async def hello(
+        self, ctx: nexus.WorkflowRunOperationContext, input: HelloInput
+    ) -> nexus.WorkflowHandle[HelloOutput]:
+        """
+        Start a workflow with multiple arguments unpacked from the input object.
+        """
+        return await ctx.start_workflow(
+            HelloHandlerWorkflow.run,
+            args=[
+                input.name,  # First argument: name
+                input.language,  # Second argument: language
+            ],
+            id=f"hello-multi-args-{input.name}-{input.language}",
+        )
+
+
+```
+<!--SNIPEND-->
+
+### 在 Worker 中注册你的 Nexus Service 处理程序
+
+开发异步 Nexus 操作处理程序以启动 Workflow 后，下一步是在 Worker 中注册你的 Nexus Service 处理程序。
+在此阶段，你可以将任何需要的参数传递给服务处理程序的 `__init__` 方法。
+
+[hello_nexus/handler/worker.py](https://github.com/temporalio/samples-python/blob/main/hello_nexus/handler/worker.py)
+
+```python
+async def main():
+    client = await Client.connect("localhost:7233", namespace=NAMESPACE)
+    worker = Worker(
+        client,
+        task_queue=TASK_QUEUE,
+        workflows=[WorkflowStartedByNexusOperation],
+        nexus_service_handlers=[MyNexusServiceHandler()],
+    )
+    await worker.run()
+```
+
+## 开发使用 Nexus Service 的调用者 Workflow {#develop-caller-workflow-nexus-service}
+
+要从调用者 Workflow 执行 Nexus 操作，导入必要的服务定义和操作输入/输出类型：
+
+[hello_nexus/caller/workflows.py](https://github.com/temporalio/samples-python/blob/main/hello_nexus/caller/workflows.py)
+
+```python
+from temporalio import workflow
+
+with workflow.unsafe.imports_passed_through():
+    from hello_nexus.service import MyInput, MyNexusService, MyOutput
+
+@workflow.defn
+
+class CallerWorkflow:
+    @workflow.run
+    async def run(self, name: str) -> tuple[MyOutput, MyOutput]:
+        nexus_client = workflow.create_nexus_client(
+            service=MyNexusService,
+            endpoint=NEXUS_ENDPOINT,
+        )
+        # Start the nexus operation and wait for the result in one go, using execute_operation.
+        wf_result = await nexus_client.execute_operation(
+            MyNexusService.my_workflow_run_operation,
+            MyInput(name),
+        )
+        # Alternatively, you can use start_operation to obtain the operation handle and
+        # then `await` the handle to obtain the result.
+        sync_operation_handle = await nexus_client.start_operation(
+            MyNexusService.my_sync_operation,
+            MyInput(name),
+        )
+        sync_result = await sync_operation_handle
+        return sync_result, wf_result
+```
+
+### 在 Worker 中注册调用者 Workflow 并启动调用者 Workflow
+
+开发调用者 Workflow 后，下一步是在 Worker 中注册它。
+
+最后，必须使用 `client.start_workflow()` 或 `client.execute_workflow()` 启动调用者 Workflow
+
+这些步骤与任何普通 Workflow 相同。
+Python 示例将它们组合在一个应用程序中。
+请参考 [hello_nexus/caller/app.py](https://github.com/temporalio/samples-python/blob/main/hello_nexus/caller/app.py)。
+
+## Nexus 操作中的异常 {#exceptions-in-nexus-operations}
+
+Temporal 提供了关于 [Nexus 操作中的错误](https://docs.temporal.io/references/failures#errors-in-nexus-operations)的一般指导。
+在 Python 中，有三个 Nexus 特定的异常类：
+
+- [`nexusrpc.OperationError`](https://nexus-rpc.github.io/sdk-python/nexusrpc.OperationError.html)：这是你应该在 Nexus 操作中引发的异常类型，表示操作已根据其自己的应用程序逻辑失败，不应重试。
+- [`nexusrpc.HandlerError`](https://nexus-rpc.github.io/sdk-python/nexusrpc.HandlerError.html)：你可以在 Nexus 操作中引发此异常类型，并带有特定的 [HandlerErrorType](https://nexus-rpc.github.io/sdk-python/nexusrpc.HandlerErrorType.html)。错误将根据类型被标记为可重试或不可重试，遵循 [Nexus 规范](https://github.com/nexus-rpc/api/blob/main/SPEC.md#predefined-handler-errors)。不可重试的处理程序错误类型是 `BAD_REQUEST`、`UNAUTHENTICATED`、`UNAUTHORIZED`、`NOT_FOUND`、`NOT_IMPLEMENTED`；可重试的类型是 `RESOURCE_EXHAUSTED`、`INTERNAL`、`UNAVAILABLE`、`UPSTREAM_TIMEOUT`。
+- [`temporalio.exceptions.NexusOperationError`](https://python.temporal.io/temporalio.exceptions.NexusOperationError.html)：这是当 Nexus 操作因任何原因在 Workflow 中失败时引发的错误。使用异常上的 `__cause__` 属性访问原因链。
+
+## 取消 Nexus 操作 {#canceling-a-nexus-operation}
+
+要从 Workflow 内部取消 Nexus 操作，请在操作句柄上调用 `handle.cancel()`。只有异步操作可以在 Nexus 中取消，因为取消是使用操作令牌发送的。
+支持该操作的工作流或其他资源可能会选择忽略取消请求。
+如果被忽略，操作可能会进入终端状态。
+
+启动 Nexus 操作时，调用者可以指定不同的取消类型来控制调用者对取消的反应：
+
+- `ABANDON` - 不请求取消操作。
+- `TRY_CANCEL` - 发起取消请求并立即向调用者报告取消。请注意，如果调用者在传递完成之前退出，则此类型不能保证取消被传送到操作处理程序。
+- `WAIT_REQUESTED` 请求取消操作并等待确认请求已被接收。不等待实际取消。
+- `WAIT_COMPLETED` - 等待操作完成。操作可能会或不会以已取消状态完成。
+
+默认是 `WAIT_COMPLETED`。用户可以在启动或执行操作时为 `cancellation_type` 设置不同的选项。
+
+调用者 Workflow 完成后，调用者的 Nexus 机制不会对仍在运行的操作进行任何进一步的取消尝试。
+在某些用例中，让操作继续运行是可以的。
+要确保取消被传递，请在退出 Workflow 之前等待所有待处理操作完成。
+
+有关参考，请参阅 [Nexus 取消示例](https://github.com/temporalio/samples-python/tree/main/nexus_cancel)。
+
+## 在 Temporal Cloud 中跨 Namespace 进行 Nexus 调用 {#nexus-calls-across-namespaces-temporal-cloud}
+
+本节假设你已熟悉如何将 Worker 连接到 Temporal Cloud。
+`tcld` CLI 用于创建 Namespace 和 Nexus 端点，mTLS 客户端证书将用于安全地将调用者和处理程序 Worker 连接到各自的 Temporal Cloud Namespace。
+
+### 安装最新 `tcld` CLI 并生成证书
+
+要安装最新版本的 `tcld` CLI，请运行以下命令（在 macOS 上）：
+
+```
+brew install temporalio/brew/tcld
+```
+
+如果你还没有证书，可以使用以下命令生成用于 mTLS Worker 身份验证的证书：
+
+```
+tcld gen ca --org $YOUR_ORG_NAME --validity-period 1y --ca-cert ca.pem --ca-key ca.key
+```
+
+这些证书有效期为一年。
+
+### 创建调用者和处理程序 Namespace
+
+在部署到 Temporal Cloud 之前，确保为调用者和处理程序创建了适当的 Namespace。
+如果你已经有这些 Namespace，则不需要执行此操作。
+
+```
+tcld login
+
+tcld namespace create \
+	--namespace <your-caller-namespace> \
+    --cloud-provider aws \
+	--region us-west-2 \
+	--ca-certificate-file 'path/to/your/ca.pem' \
+	--retention-days 1
+
+tcld namespace create \
+	--namespace <your-target-namespace> \
+    --cloud-provider aws \
+	--region us-west-2 \
+	--ca-certificate-file 'path/to/your/ca.pem' \
+	--retention-days 1
+```
+
+或者，你可以通过 UI 创建 Namespace：[https://cloud.temporal.io/Namespaces](https://cloud.temporal.io/Namespaces)。
+
+### 创建将请求从调用者路由到处理程序的 Nexus 端点
+
+创建 Nexus 端点，你必须具有 Developer 账户角色或更高角色，并在 `--target-namespace` 上具有 NamespaceAdmin 权限。
+
+```
+tcld nexus endpoint create \
+  --name <my-nexus-endpoint-name> \
+  --target-task-queue my-handler-task-queue \
+  --target-namespace <my-target-namespace.account> \
+  --allow-namespace <my-caller-namespace.account> \
+  --description-file hello_nexus/endpoint_description.md
+```
+
+`--allow-namespace` 用于构建 Nexus 端点的调用者 Namespace 允许列表，如运行时访问控制中所述。
+
+或者，你可以通过 UI 创建 Nexus 端点：[https://cloud.temporal.io/nexus](https://cloud.temporal.io/nexus)。
+
+## 可观测性
+
+### Web UI
+
+同步 Nexus 操作将在调用者 Workflow 中显示如下，在调用者 Workflow 历史中仅包含 `NexusOperationScheduled` 和 `NexusOperationCompleted` 事件：
+
+<CaptionedImage
+    src="/img/cloud/nexus/go-sdk-observability-sync.png"
+    title="Observability Sync"
+/>
+
+异步 Nexus 操作将在调用者 Workflow 中显示如下，在调用者 Workflow 历史中包含 `NexusOperationScheduled`、`NexusOperationStarted` 和 `NexusOperationCompleted`：
+
+<CaptionedImage
+    src="/img/cloud/nexus/go-sdk-observability-async.png"
+    title="Observability Async"
+/>
+
+### Temporal CLI
+
+使用 `workflow describe` 命令显示调用者 Workflow 中的待处理 Nexus 操作以及处理程序 Workflow 上的任何附加回调：
+
+```
+temporal workflow describe -w <ID>
+```
+
+Nexus 事件包含在调用者的 Workflow 历史中：
+
+```
+temporal workflow show -w <ID>
+```
+
+对于**异步 Nexus 操作**，以下内容会在调用者历史中报告：
+
+- `NexusOperationScheduled`
+- `NexusOperationStarted`
+- `NexusOperationCompleted`
+
+对于**同步 Nexus 操作**，以下内容会在调用者历史中报告：
+
+- `NexusOperationScheduled`
+- `NexusOperationCompleted`
+
+:::note
+
+`NexusOperationStarted` 不会在同步操作的调用者历史中报告。
+
+:::
+
+## 了解更多
+
+- 阅读 [Temporal Nexus 功能](/evaluate/nexus)的高级描述并观看 [Nexus 主题演讲和演示](https://youtu.be/qqc2vsv1mrU?feature=shared&t=2082)。
+- 在 [Nexus 深度探讨讲座](https://www.youtube.com/watch?v=izR9dQ_eIe4)和[百科全书](/nexus)中了解 Nexus 的工作原理。
+- 使用 [Temporal Cloud](/cloud/nexus) 在生产中部署 Nexus 端点。

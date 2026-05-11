@@ -1,0 +1,93 @@
+---
+id: side-effects
+title: Side Effects - Go SDK
+sidebar_label: 副作用
+toc_max_heading_level: 4
+keywords:
+  - side-effects
+tags:
+  - Side-effects
+  - Go SDK
+  - Temporal SDKs
+description: 工作流中的副作用用于执行非确定性代码，将结果存储在工作流事件历史中以保持确定性。使用 Go 的 SideEffect 函数进行集成。
+---
+
+副作用用于执行非确定性代码，例如生成 UUID 或随机数，而不会影响工作流的确定性。
+这是通过将副作用的非确定性结果存储到工作流[事件历史](/workflow-execution/event#event-history)中来实现的。
+
+副作用在重放期间不会重新执行。相反，它从工作流执行事件历史中返回记录的结果。
+
+副作用不应该失败。从副作用抛出的异常会导致当前工作流任务失败并重试。
+
+也可以使用活动或本地活动来代替副作用，因为它们的结果也会持久化在工作流执行历史中。
+
+:::note
+
+你不应该在副作用函数内部修改工作流状态，因为它在重放时不会重新执行。副作用函数应该用于返回值。
+
+:::
+
+使用 `go.temporal.io/sdk/workflow` 包中的 [`SideEffect`](https://pkg.go.dev/go.temporal.io/sdk/workflow#SideEffect) 函数直接在您的工作流中执行[副作用](/workflow-execution/event#side-effect)。
+
+向其传递一个 `context.Context` 实例和要执行的函数。
+
+`SideEffect` API 返回一个 Future，即 [`converter.EncodedValue`](https://pkg.go.dev/go.temporal.io/sdk/workflow#SideEffect) 的实例。
+
+使用 Future 上的 `Get` 方法检索副作用的结果。
+
+**正确的实现**
+
+以下示例演示了正确使用 `SideEffect` 的方式：
+
+```go
+encodedRandom := workflow.SideEffect(ctx, func(ctx workflow.Context) interface{} {
+ return rand.Intn(100)
+})
+
+var random int
+encodedRandom.Get(&random)
+// ...
+}
+```
+
+**错误的实现**
+
+以下示例演示了如何错误地使用 `SideEffect`：
+
+```go
+// 警告：这是一个错误的示例。
+// 此代码是非确定性的。
+var random int
+workflow.SideEffect(func(ctx workflow.Context) interface{} {
+      random = rand.Intn(100)
+      return nil
+})
+// 在重放时 random 始终为 0，因此此代码是非确定性的。
+```
+
+在重放时提供的函数不会执行，随机数将始终为 0，工作流执行可能会采取不同的路径，从而破坏确定性。
+
+## 可变副作用 {#mutable-side-effects}
+
+可变副作用执行提供的函数一次，然后使用给定的工作流 ID 查找该值的历史记录。
+
+- 如果没有现有值，则将函数结果记录为历史记录上具有给定工作流 Id 的值。
+- 如果有现有值，则通过调用 equals 函数比较历史记录中的现有值是否与新函数结果不同。
+  - 如果值相等，则返回该值而不记录新的标记事件
+  - 如果值不相等，则使用相同的 ID 在历史记录上记录新值。
+
+:::note
+
+在工作流执行期间，每次新的副作用调用都会在工作流历史记录上记录一个新的标记；而可变副作用仅在该副作用 ID 的值发生变化或首次设置时才会在工作流历史记录上记录新的标记。
+
+在重放期间，可变副作用不会再次执行函数。相反，它返回在工作流执行期间返回的完全相同的值。
+
+:::
+
+要使用 Go 中的 [`MutableSideEffect()`](https://pkg.go.dev/go.temporal.io/sdk/workflow#MutableSideEffect)，请在工作流范围内提供一个唯一的名称。
+
+```go
+if err := workflow.MutableSideEffect(ctx, "configureNumber", get, eq).Get(&number); err != nil {
+    panic("can't decode number:" + err.Error())
+  }
+```

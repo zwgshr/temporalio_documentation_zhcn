@@ -1,0 +1,92 @@
+---
+id: schedules
+title: 定时器 - PHP SDK
+sidebar_label: 定时器
+slug: /develop/php/workflows/schedules
+toc_max_heading_level: 2
+keywords:
+  - schedules
+tags:
+  - Workflows
+  - 定时器
+  - PHP SDK
+  - Temporal SDKs
+description: 在 PHP 中使用 Workflow 启动延迟和 Temporal Cron 作业。使用 Temporal Client 延迟 Workflow 执行或使用 Cron 计划设置定期任务。
+---
+
+本页面展示如何执行以下操作：
+
+- [如何使用启动延迟](#start-delay)
+- [如何使用 Temporal Cron 作业](#temporal-cron-jobs)
+
+## 如何使用启动延迟 {#start-delay}
+
+如果您需要延迟 Workflow 的执行而无需常规启动，请使用 Workflow [启动延迟](/workflow-execution/timers-delays) 功能。
+在这里，您只需指定在调度第一个 Workflow 任务之前等待的时间。
+
+```php
+$workflow = $workflowClient->newWorkflowStub(
+    GreeterWorkflowInterface::class,
+    WorkflowOptions::new()
+        ->withWorkflowStartDelay(CarbonInterval::minutes(10)),
+);
+$workflowClient->start($workflow, 'Hello world!');
+```
+
+## 如何使用 Temporal Cron 作业 {#temporal-cron-jobs}
+
+:::caution 不推荐使用 Cron 支持
+
+我们建议使用 [定时器 (Schedules)](https://docs.temporal.io/schedule) 而不是 Cron 作业。
+定时器旨在提供更好的开发者体验，包括更多配置选项以及更新或暂停运行中的定时器的能力。
+
+:::
+
+[Temporal Cron 作业](/cron-job)是指当在调用生成 Workflow 执行时提供了 Cron 计划时发生的一系列 Workflow 执行。
+
+Cron 计划作为在生成 Workflow 执行的调用时提供的选项设置。
+
+使用 `CronSchedule('* * * * *')` 设置您的 Cron 计划。
+Temporal Workflow 计划 Cron 字符串遵循以下格式：
+
+```
+┌───────────── 分钟 (0 - 59)
+│ ┌───────────── 小时 (0 - 23)
+│ │ ┌───────────── 月份中的某天 (1 - 31)
+│ │ │ ┌───────────── 月份 (1 - 12)
+│ │ │ │ ┌───────────── 星期几 (0 - 6) (星期日至星期六)
+│ │ │ │ │
+* * * * *
+```
+
+以下示例在 PHP 中设置 Cron 计划：
+
+```php
+  $workflow = $this->workflowClient->newWorkflowStub(
+      CronWorkflowInterface::class,
+      WorkflowOptions::new()
+          ->withWorkflowId(CronWorkflowInterface::WORKFLOW_ID)
+          ->withCronSchedule('* * * * *')
+          // 执行超时限制总时间。Cron 将在此超时后停止执行。
+          ->withWorkflowExecutionTimeout(CarbonInterval::minutes(10))
+          // 运行超时限制单个工作流调用的持续时间。
+          ->withWorkflowRunTimeout(CarbonInterval::minute(1))
+  );
+
+  $output->writeln("Starting <comment>CronWorkflow</comment>... ");
+
+  try {
+      $run = $this->workflowClient->start($workflow, 'Antony');
+      // ...
+  }
+```
+
+设置 `withCronSchedule` 会将 Workflow 执行转换为 Temporal Cron 作业。
+更多信息，请参阅 [PHP 示例](https://github.com/temporalio/samples-php/tree/master/app/src/Cron) 中的示例代码或 PHP SDK `WorkflowOptions` [源代码](https://github.com/temporalio/sdk-php/blob/master/src/Client/WorkflowOptions.php)。
+
+:::tip 定时器自动删除
+
+一旦定时器完成了创建所有 Workflow 执行，Temporal Service 会将其删除，因为它不会再触发。
+Temporal Service 不保证此删除何时发生。
+
+:::

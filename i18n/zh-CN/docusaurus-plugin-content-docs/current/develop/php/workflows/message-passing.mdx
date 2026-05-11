@@ -1,0 +1,923 @@
+---
+id: message-passing
+title: Workflow message passing - PHP SDK
+sidebar_label: 消息
+toc_max_heading_level: 3
+keywords:
+  - message passing
+  - signals
+  - queries
+  - updates
+  - dynamic signals
+  - dynamic queries
+  - dynamic updates
+tags:
+  - Workflows
+  - Messages
+  - Signals
+  - Queries
+  - Updates
+  - PHP SDK
+  - Temporal SDKs
+description: Develop with Signals, Queries, and Updates in Temporal Workflows. Define, handle, and send Signals or Queries, and validate updates from a Temporal Client.
+---
+
+## 如何使用 Signals 进行开发 {#signals}
+
+[Signal](/sending-messages#sending-signals) 是发送给正在运行的 Workflow 执行的消息。
+
+Signal 在您的代码中定义并在您的 Workflow 定义中处理。
+Signal 可以从 Temporal Client 或从另一个 Workflow 执行发送。
+
+### 如何定义 Signal {#define-signal}
+
+Signal 有名称，也可以有参数。
+
+- 名称，也称为 Signal 类型，是一个字符串。
+- 参数必须是[可序列化的](/dataconversion)。
+
+Workflow 可以回答同步 [Queries](/sending-messages#sending-queries) 并接收 [Signals](/sending-messages#sending-signals)。
+
+所有接口方法必须具有以下属性之一：
+
+- **#[WorkflowMethod]** 表示 Workflow 的入口点。
+  它包含指定超时和 Task Queue 名称的参数。
+  未通过属性指定的必需参数（如 `executionStartToCloseTimeoutSeconds`）必须在运行时提供。
+- **#[SignalMethod]** 表示响应外部信号的方法。它必须具有 `void` 返回类型。
+- **#[QueryMethod]** 表示响应同步查询请求的方法。它必须具有非 `void` 返回类型。
+
+> 虽然不推荐出于可用性原因，但可以注解具体类实现。
+
+您可以拥有多个具有相同属性的方法（#[WorkflowMethod] 除外）。
+
+例如：
+
+```php
+use Temporal\Workflow\WorkflowInterface;
+use Temporal\Workflow\WorkflowMethod;
+use Temporal\Workflow\SignalMethod;
+use Temporal\Workflow\QueryMethod;
+
+#[WorkflowInterface]
+interface FileProcessingWorkflow
+{
+    #[WorkflowMethod]
+    public function processFile(Argument $args);
+
+    #[QueryMethod("history")]
+    public function getHistory(): array;
+
+    #[QueryMethod("status")]
+    public function getStatus(): string;
+
+    #[SignalMethod]
+    public function retryNow(): void;
+
+    #[SignalMethod]
+    public function abandon(): void;
+}
+```
+
+请注意，Workflow 方法属性的 name 参数可用于指定 Workflow、Signal 和 Query 类型的名称。
+如果未指定名称，则使用 Workflow 接口的短名称。
+
+在上述代码中，`#[WorkflowMethod(name)]` 未指定，因此 Workflow 类型默认为 `"FileProcessingWorkflow"`。
+
+### 如何处理 Signal {#handle-signal}
+
+Workflow 通过 Signal 的名称监听 Signal。
+
+使用 `#[SignalMethod]` 属性在 Workflow 接口中处理 Signal：
+
+```php
+use Temporal\Workflow;
+
+#[Workflow\WorkflowInterface]
+class YourWorkflow
+{
+    private bool $value;
+
+    #[Workflow\WorkflowMethod]
+    public function run()
+    {
+        yield Workflow::await(fn()=> $this->value);
+        return 'OK';
+    }
+
+    #[Workflow\SignalMethod]
+    public function setValue(bool $value)
+    {
+        $this->value = $value;
+    }
+}
+```
+
+在上面的示例中，Workflow 更新受保护的值。
+主 Workflow 协程使用 `Workflow::await()` 函数等待值改变。
+
+### 如何从 Temporal Client 发送 Signal {#send-signal-from-client}
+
+当 Signal 从 Temporal Client 成功发送时，[WorkflowExecutionSignaled](/references/events#workflowexecutionsignaled) 事件会出现在接收 Signal 的 Workflow 的事件历史记录中。
+
+要从 Client 向 Workflow 执行发送 Signal，请从 Client 代码调用 Workflow 接口中使用 `#[SignalMethod]` 注解的 Signal 方法。
+
+要向 Workflow 发送 Signal，请使用 `WorkflowClient->newWorkflowStub` 或 `WorkflowClient->newUntypedWorkflowStub`：
+
+```php
+$workflow = $workflowClient->newWorkflowStub(YourWorkflow::class);
+
+$run = $workflowClient->start($workflow);
+
+// 做些事情
+
+$workflow->setValue(true);
+
+assert($run->getValue() === true);
+```
+
+使用 `WorkflowClient->newRunningWorkflowStub` 或 `WorkflowClient->newUntypedRunningWorkflowStub` 以及 Workflow Id 向已运行的 Workflow 发送 Signal。
+
+```php
+$workflow = $workflowClient->newRunningWorkflowStub(YourWorkflow::class, 'workflowID');
+$workflow->setValue(true);
+```
+
+有关在 Workflow 中处理 Signal 的详细信息，请参阅[处理 Signal](#handle-signal)。
+
+### 如何从 Workflow 发送 Signal {#send-signal-from-workflow}
+
+Workflow 可以向另一个 Workflow 发送 Signal，在这种情况下称为_外部 Signal_。
+
+当发送外部 Signal 时：
+
+- [SignalExternalWorkflowExecutionInitiated](/references/events#signalexternalworkflowexecutioninitiated) 事件出现在发送者的事件历史记录中。
+- [WorkflowExecutionSignaled](/references/events#workflowexecutionsignaled) 事件出现在接收者的事件历史记录中。
+
+要向 Workflow 发送 Signal，请使用 `WorkflowClient`->`newWorkflowStub` 或 `WorkflowClient`->`newUntypedWorkflowStub`：
+
+```php
+$workflow = $workflowClient->newWorkflowStub(YourWorkflow::class);
+
+$run = $workflowClient->start($workflow);
+
+// 做些事情
+
+$workflow->setValue(true);
+
+assert($run->getValue() === true);
+```
+
+使用 `WorkflowClient`->`newRunningWorkflowStub` 或 `WorkflowClient->newUntypedRunningWorkflowStub` 以及 Workflow Id 向正在运行的 Workflow 发送 Signal。
+
+```php
+$workflow = $workflowClient->newRunningWorkflowStub(YourWorkflow::class, 'workflowID');
+$workflow->setValue(true);
+```
+
+### 如何使用 Signal-With-Start {#signal-with-start}
+
+Signal-With-Start 从 Client 使用。
+它需要 Workflow Id、Workflow 参数、Signal 名称和 Signal 参数。
+
+如果有使用给定 Workflow Id 的 Workflow 正在运行，它将被发送 Signal。如果没有，具有给定 Id 的新 Workflow 将被启动并立即发送 Signal。
+
+在您可能不知道 Workflow 是否正在运行但想要向其发送 Signal 的情况下，请使用 `startwithSignal`。
+如果存在正在运行的 Workflow，`startwithSignal` API 会发送 Signal。
+如果没有正在运行的 Workflow，API 会启动一个新的 Workflow Run 并将 Signal 传递给它。
+
+```php
+$workflow = $workflowClient->newWorkflowStub(YourWorkflow::class);
+
+$run = $workflowClient->startWithSignal(
+    $workflow,
+    'setValue',
+    [true], // signal arguments
+    [] // start arguments
+);
+```
+
+## 如何使用 Queries 进行开发 {#queries}
+
+[Query](/sending-messages#sending-queries) 是用于获取 Workflow 执行状态的同步操作。
+
+### 如何定义 Query {#define-query}
+
+Query 有名称，也可以有参数。
+
+- 名称，也称为 Query 类型，是一个字符串。
+- 参数必须是[可序列化的](/dataconversion)。
+
+Workflow 可以回答同步 [Queries](/sending-messages#sending-queries) 并接收 [Signals](/sending-messages#sending-signals)。
+
+所有接口方法必须具有以下属性之一：
+
+- **#[WorkflowMethod]** 表示 Workflow 的入口点。
+  它包含指定超时和 Task Queue 名称的参数。
+  未通过属性指定的必需参数（如 `executionStartToCloseTimeoutSeconds`）必须在运行时提供。
+- **#[SignalMethod]** 表示响应外部信号的方法。它必须具有 `void` 返回类型。
+- **#[QueryMethod]** 表示响应同步查询请求的方法。它必须具有非 `void` 返回类型。
+
+> 虽然不推荐出于可用性原因，但可以注解具体类实现。
+
+您可以拥有多个具有相同属性的方法（#[WorkflowMethod] 除外）。
+
+例如：
+
+```php
+use Temporal\Workflow\WorkflowInterface;
+use Temporal\Workflow\WorkflowMethod;
+use Temporal\Workflow\SignalMethod;
+use Temporal\Workflow\QueryMethod;
+
+#[WorkflowInterface]
+interface FileProcessingWorkflow
+{
+    #[WorkflowMethod]
+    public function processFile(Argument $args);
+
+    #[QueryMethod("history")]
+    public function getHistory(): array;
+
+    #[QueryMethod("status")]
+    public function getStatus(): string;
+
+    #[SignalMethod]
+    public function retryNow(): void;
+
+    #[SignalMethod]
+    public function abandon(): void;
+}
+```
+
+请注意，Workflow 方法属性的 name 参数可用于指定 Workflow、Signal 和 Query 类型的名称。
+如果未指定名称，则使用 Workflow 接口的短名称。
+
+在上述代码中，`#[WorkflowMethod(name)]` 未指定，因此 Workflow 类型默认为 `"FileProcessingWorkflow"`。
+
+### 如何处理 Query {#handle-query}
+
+Query 由您的 Workflow 处理。
+
+不要在 Query 处理程序中包含任何导致[命令](/workflow-execution#command)生成的逻辑（例如执行 Activity）。
+包含此类逻辑会导致意外行为。
+
+您可以添加自定义 Query 类型来处理 Query，例如查询 Workflow 的当前状态，或查询 Workflow 完成了多少个 Activity。
+为此，您需要使用 `QueryMethod` 属性或 `Workflow::registerQuery` 设置 Query 处理程序。
+
+```php
+#[Workflow\WorkflowInterface]
+class YourWorkflow
+{
+    #[Workflow\QueryMethod]
+    public function getValue()
+    {
+        return 42;
+    }
+
+    #[Workflow\WorkflowMethod]
+    public function run()
+    {
+        // workflow code
+    }
+}
+```
+
+处理函数可以接受任意数量的输入参数，但所有输入参数必须是可序列化的。
+以下示例代码设置了一个处理 `currentState` Query 类型的 Query 处理程序：
+
+```php
+#[Workflow\WorkflowInterface]
+class YourWorkflow
+{
+    private string $currentState;
+
+    #[Workflow\QueryMethod('current_state')]
+    public function getCurrentState(): string
+    {
+        return $this->currentState;
+    }
+
+    #[Workflow\WorkflowMethod]
+    public function run()
+    {
+        // 您正常的 Workflow 代码从这里开始，当代码取得进展时，您会更新 currentState。
+        $this->currentState = 'waiting timer';
+        try{
+            yield Workflow::timer(DateInterval::createFromDateString('1 hour'));
+        } catch (\Throwable $e) {
+            $this->currentState = 'timer failed';
+            throw $e;
+        }
+
+        $yourActivity = Workflow::newActivityStub(
+            YourActivityInterface::class,
+            ActivityOptions::new()->withScheduleToStartTimeout(60)
+        );
+
+        $this->currentState = 'waiting activity';
+        try{
+            yield $yourActivity->doSomething('some input');
+        } catch (\Throwable $e) {
+            $this->currentState = 'activity failed';
+            throw $e;
+        }
+
+        $this->currentState = 'done';
+
+        return null;
+    }
+}
+```
+
+您也可以使用 Temporal Client 对象上的 `QueryWorkflow()` API 发送 Query。
+
+使用 `WorkflowStub` 从您的 Client 代码查询 Workflow 实例（可应用于正在运行和已关闭的 Workflow）：
+
+```php
+$workflow = $workflowClient->newWorkflowStub(
+    YourWorkflow::class,
+    WorkflowOptions::new()
+);
+
+$workflowClient->start($workflow);
+
+var_dump($workflow->getCurrentState());
+sleep(60);
+var_dump($workflow->getCurrentState());
+```
+
+### 如何发送 Query {#send-query}
+
+Query 从 Temporal Client 发送。
+
+## 如何使用 Updates 进行开发 {#updates}
+
+[Update](/sending-messages#sending-updates) 是可以改变 Workflow 执行状态并返回响应的操作。
+
+### 定义 Update {#define-update}
+
+**如何使用 PHP SDK 定义 Update。**
+
+Workflow Update 处理程序是您 Workflow 定义中旨在处理更新的方法。
+这些更新可以在 Workflow 执行的生命周期内触发。
+
+Update 处理程序有名称、参数、响应和可选的验证器。
+
+- 名称，也称为 Update 类型，是一个字符串。
+- 参数和响应必须是[可序列化的](/dataconversion)。
+
+[`#[UpdateMethod]`](https://php.temporal.io/classes/Temporal-Workflow-UpdateMethod.html) 属性表示该方法用于处理和响应更新请求。
+
+```php
+#[UpdateMethod]
+public function myUpdate(string $value);
+```
+
+### 处理 Update {#handle-updates}
+
+**如何使用 PHP SDK 在 Workflow 中处理 Updates。**
+
+Workflow 通过 Update 的名称监听 Update。
+
+使用 `#[UpdateMethod]` 属性在 Workflow 接口中处理 Update。
+处理程序方法可以接受多个可序列化的输入参数，但建议只使用一个参数。
+函数可以返回[可序列化的](/dataconversion)值或 `void`。
+
+```php
+#[WorkflowInterface]
+interface FileProcessingWorkflow {
+    #[WorkflowMethod]
+    #[ReturnType(ProcessResult::class)]
+    public function processFile(File $file);
+
+    #[UpdateMethod]
+    public function pauseProcessing(): void;
+}
+```
+
+与 Query 处理程序不同，Update 处理程序可以改变 Workflow 状态。
+
+Update 类型默认为方法名称。
+要覆盖此默认命名并分配自定义 Update 类型，请使用带有 `name` 参数的 `#[UpdateMethod]` 属性。
+
+```php
+#[WorkflowInterface]
+interface FileProcessingWorkflow {
+    #[WorkflowMethod]
+    public function processFiles(FileList $files);
+
+    #[UpdateMethod(name: 'pause')]
+    public function pauseProcessing(): void;
+}
+```
+
+**动态注册 Update 处理程序**
+
+您可以使用 `Workflow::registerUpdate()` 方法动态注册 Update 处理程序。
+第三个参数是可选的 Update 验证器。验证器函数必须具有与处理程序相同的参数，如果验证失败则抛出异常。
+
+```php
+Workflow::registerUpdate(
+    name: 'pause',
+    handler: fn() => $this->paused = true,
+    validator: fn() => $this->paused === false or throw new \Exception('Workflow is already paused'),
+);
+```
+
+### 验证 Update {#validate-an-update}
+
+**如何使用 PHP SDK 在 Workflow 中验证 Updates。**
+
+使用 Update 验证器方法验证发送到 Workflow 的数据的某些方面。
+例如，计数器 Workflow 可能永远不会接受非正数。
+使用 [`#[UpdateValidatorMethod]`](https://php.temporal.io/classes/Temporal-Workflow-UpdateValidatorMethod.html) 属性并将 `forUpdate` 参数设置为您的 Update 处理程序的名称。
+您的 Update 验证器应接受与 Update 处理程序相同的输入参数并返回 `void`。
+
+```php
+#[WorkflowInterface]
+interface GreetingWorkflow {
+    #[WorkflowMethod]
+    public function getGreetings(): array;
+
+    #[UpdateMethod]
+    public function addGreeting(string $name): int;
+
+    #[UpdateValidatorMethod(forUpdate: 'addGreeting')]
+    public function addGreetingValidator(string $name): void;
+}
+```
+
+### 从 Client 发送 Update {#send-update-from-client}
+
+**如何使用 PHP SDK 从 Temporal Client 向 Workflow 执行发送 Update。**
+
+要从 Client 向 Workflow 执行发送 Update，请从 Client 代码调用 Workflow 接口中使用 `#[UpdateMethod]` 注解的 Update 方法。
+
+在以下 Client 代码示例中，启动 `getGreetings` Workflow 并调用在 Workflow 中处理的 `addGreeting` Update 方法。
+
+```php
+// 为 GreetingsWorkflow 创建一个类型化的 Workflow 存根
+$workflow = $workflowClient->newWorkflowStub(GreetingWorkflow::class, $workflowOptions);
+
+// 启动 Workflow
+$run = $workflowClient->start($workflow);
+
+// 向 Workflow 发送更新。addGreeting 返回
+// 我们的 workflow 收到的问候语数量。
+$count = $workflow->addGreeting("World");
+```
+
+**异步接受**
+
+在 Workflow Update 方法中，所有 Workflow 功能都可用，例如执行 Activity 和子 Workflow，以及等待 timer/条件。
+如果已知更新需要很长时间才能执行，或者您对执行结果不感兴趣，您可以使用存根方法 [`startUpdate`](https://php.temporal.io/classes/Temporal-Client-WorkflowStubInterface.html#method_startUpdate) 并在收到验证结果后立即继续。
+请注意，处理 Workflow Worker 必须可用。
+否则，请求可能会无限期阻塞或因超时而失败。
+
+```php
+use Ramsey\Uuid\UuidInterface;
+use Temporal\Client\Update\UpdateOptions;
+use Temporal\Client\Update\WaitPolicy;
+use Temporal\Client\Update\LifecycleStage;
+
+// 为 GreetingsWorkflow 创建一个非类型化的 Workflow 存根
+$stub = $client->newUntypedWorkflowStub('GreetingWorkflow', $workflowOptions);
+
+// 启动 Workflow
+$run = $client->start($stub);
+
+// 向 Workflow 发送 Update。UpdateHandle 返回
+$handle = $stub->startUpdate('addGreeting', 'World');
+
+// 使用 UpdateHandle 通过 2.5 秒超时获取 Update 结果
+$result = $handle->getResult(timeout: 2.5);
+
+// 您可以使用 UpdateOptions 获得更多控制
+$resultUuid = $stub->startUpdate(
+    UpdateOptions::new('storeGreetings', LifecycleStage::StageCompleted)
+        ->withResultType(UuidInterface::class)
+ )->getResult();
+
+#### Update-With-Start {#update-with-start}
+
+[Update-with-Start](/sending-messages#update-with-start) 让您[发送一个 Update](#send-update-from-client)，它检查是否已存在具有该 ID 的正在运行的 Workflow：
+
+- 如果 Workflow 存在，则处理 Update。
+- 如果 Workflow 不存在，则使用给定 ID 启动新的 Workflow 执行，并在主 Workflow 方法开始执行之前处理 Update。
+
+您可以：
+
+- 使用 [`updateWithStart`](https://php.temporal.io/classes/Temporal-Client-WorkflowClientInterface.html#method_updateWithStart) WorkflowClient API。
+  它在请求的 Update 等待阶段达到时返回；或者当请求超时时。
+- 使用 [`UpdateHandle`](https://php.temporal.io/classes/Temporal-Client-Update-UpdateHandle.html) 检索 Update 的结果。
+
+您提供：
+
+- 从 [`WorkflowOptions`](https://php.temporal.io/classes/Temporal-Client-WorkflowOptions.html) 创建的 WorkflowStub。
+  - `WorkflowOptions` 需要指定 [Workflow Id 冲突策略](/workflow-execution/workflowid-runid#workflow-id-conflict-policy)。
+  - 选择["使用现有"](https://php.temporal.io/classes/Temporal-Common-WorkflowIdConflictPolicy.html#enumcase_UseExisting) 并使用幂等 Update 处理程序以确保在 Client 失败时可以重新执行代码。
+    并非所有 `WorkflowOptions` 都允许。
+    例如，指定 Cron Schedule 将导致错误。
+
+- Update 名称或 [`UpdateOptions`](https://php.temporal.io/classes/Temporal-Client-Update-UpdateOptions.html)。
+  这与 [Update Workflow](#send-update-from-client) 使用的方法相同。
+  - 对于 Update-with-Start，Workflow Id 是可选的。
+  - 指定时，Id 必须与 `WorkflowOptions` 中使用的 Id 匹配。
+  - 由于可能不存在正在运行的 Workflow 执行，因此您不能设置 Run Id。
+
+例如：
+
+```php
+$stub = $workflowClient->newUntypedWorkflowStub(
+    ShoppingCartWorkflow::class,
+    WorkflowOptions::new()
+        ->withTaskQueue('service-queue')
+        ->withWorkflowId($cartId)
+        ->withWorkflowIdConflictPolicy(WorkflowIdConflictPolicy::UseExisting),
+);
+$handle = $workflowClient->updateWithStart(
+    workflow: $stub,
+    update: 'addItem',
+    updateArgs: [$itemId, $quantity],
+);
+
+$price = $handle->getResult();
+```
+
+要等待 Update 结果，请将等待阶段设置为 [`LifecycleStage::StageCompleted`](https://php.temporal.io/classes/Temporal-Client-Update-LifecycleStage.html#enumcase_StageCompleted) 运行 Update。
+这会在 Update 结果可用时返回；或者当 API 调用超时时。
+
+例如：
+
+```php
+$handle = $workflowClient->updateWithStart(
+    workflow: $stub,
+    update: UpdateOptions::new('addItem', LifecycleStage::StageCompleted),
+    updateArgs: [$itemId, $quantity],
+);
+
+assert($handle->hasResult() === true);
+$price = $handle->getResult();
+```
+
+## 消息处理程序模式 {#message-handler-patterns}
+
+本节介绍常见的写操作，例如 Signal 和 Update 处理程序。
+它不适用于纯读操作，如 Query 或 Update 验证器。
+
+:::tip
+
+有关其他信息，请参阅[将工作注入主 Workflow](/handling-messages#injecting-work-into-main-workflow)、[确保您的消息恰好处理一次](/handling-messages#exactly-once-message-processing)以及[演示安全 `async` 消息处理的示例](https://github.com/temporalio/samples-php/tree/master/app/src/SafeMessageHandlers)。
+:::
+
+### 添加等待条件以进行阻塞
+
+有时，异步 Signal 或 Update 处理程序需要满足某些条件才能继续。
+您可以使用等待条件（[`Workflow::await()`](https://php.temporal.io/classes/Temporal-Workflow.html#method_await)）设置一个函数，防止代码继续执行直到条件返回 `true`。
+这是一个重要的功能，帮助您控制处理程序逻辑。
+
+`Workflow::await()` 有两个重要的用例：
+
+- 在处理程序中等待直到适合继续。
+- 在主 Workflow 中等待直到所有活动处理程序都已完成。
+
+您等待的条件状态可以由 Workflow 代码的任何部分更新和反映。
+这包括主 Workflow 方法、其他处理程序或主 Workflow 方法生成的子协程（请参阅 [`Workflow::async()`](https://php.temporal.io/classes/Temporal-Workflow.html#method_async)。
+
+### 在处理程序中使用等待条件
+
+使用 Workflow 等待条件等待处理程序应该开始是很常见的。
+您也可以在处理程序中的任何其他地方使用等待条件，等待特定条件变为 `true`。
+这允许您编写在多个点暂停的处理程序，每次都等待所需条件变为 `true`。
+
+考虑一个 `readyForUpdateToExecute` 方法，它在您的 Update 处理程序执行之前运行。
+`Workflow::await` 方法等待直到您的条件满足：
+
+```php
+    #[UpdateMethod]
+    public function myUpdate(UpdateInput $input)
+    {
+        yield Workflow::await(
+            fn() => $this->readyForUpdateToExecute($input),
+        );
+
+        // ...
+    }
+```
+
+请记住：处理程序可以在主 Workflow 方法开始之前执行。
+
+### 确保您的处理程序在 Workflow 完成之前完成 {#wait-for-message-handlers}
+
+Workflow 等待条件可以确保您的处理程序在 Workflow 完成之前完成。
+当您的 Workflow 使用异步 Signal 或 Update 处理程序时，您的主 Workflow 方法可以返回或 continue-as-new，而处理程序仍在等待异步任务（如 Activity 结果）。
+Workflow 完成可能会中断处理程序完成其关键工作，并在尝试检索 Update 结果时导致客户端错误。
+使用 [`Workflow::await()`](https://php.temporal.io/classes/Temporal-Workflow.html#method_await) 和 [`Workflow::allHandlersFinished()`](https://php.temporal.io/classes/Temporal-Workflow.html#method_allHandlersFinished) 解决这个问题，让您的 Workflow 顺利结束：
+
+```php
+#[WorkflowInterface]
+class MyWorkflow
+{
+    #[WorkflowMethod]
+    public function run()
+    {
+        // ...
+        yield Workflow::await(fn() => Workflow::allHandlersFinished());
+        return "workflow-result";
+    }
+}
+```
+
+默认情况下，当您允许 Workflow 执行在未完成的处理程序执行的情况下完成时，您的 Worker 会记录警告。
+您可以通过将 `unfinishedPolicy` 参数传递给 [`UpdateMethod`](https://php.temporal.io/classes/Temporal-Workflow-UpdateMethod.html) / [`SignalMethod`](https://php.temporal.io/classes/Temporal-Workflow-SignalMethod.html) 属性来抑制这些警告：
+
+```php
+#[UpdateMethod(unfinishedPolicy: HandlerUnfinishedPolicy::Abandon)]
+public function myUpdate()
+{
+    // ...
+}
+```
+
+有关更多信息，请参阅[在 Workflow 完成之前完成处理程序](/handling-messages#finishing-message-handlers)。
+
+### 使用 `#[WorkflowInit]` 在任何处理程序执行之前对 Workflow 输入进行操作
+
+通常，您的 Workflow 构造函数不会有任何参数。
+但是，如果您在构造函数上使用 `#[WorkflowInit]` 属性，您可以为其提供与您的 `#[WorkflowMethod]` 相同的 [Workflow 参数](/develop/php/workflows/basics#workflow-parameters)。
+然后 SDK 将确保您的构造函数接收 [Client 发送](/develop/php/client/temporal-client#start-workflow-execution)的 Workflow 输入参数。
+Workflow 输入参数也会传递到您的 `#[WorkflowMethod]` 方法——无论您是否使用 `#[WorkflowInit]` 属性，这总是会发生。
+如果您有需要访问 Workflow 输入的消息处理程序，这很有用：请参阅[首先初始化 Workflow](/sending-messages)。
+
+这是一个示例。
+请注意，构造函数和 `getGreeting` 必须具有相同的参数：
+
+```php
+use Temporal\Workflow;
+
+#[Workflow\WorkflowInterface]
+class GreetingExample
+{
+    private readonly string $nameWithTitle;
+    private bool $titleHasBeenChecked;
+
+    // 注意属性在公共构造函数上
+    #[Workflow\WorkflowInit]
+    public function __construct(string $input)
+    {
+        $this->nameWithTitle = 'Sir ' . $input;
+        $this->titleHasBeenChecked = false;
+    }
+
+    #[Workflow\WorkflowMethod]
+    public function getGreeting(string $input)
+    {
+        yield Workflow::await(fn() => $this->titleHasBeenChecked);
+        return "Hello " . $this->nameWithTitle;
+    }
+
+    #[Workflow\UpdateMethod]
+    public function checkTitleValidity()
+    {
+        // 👉 处理程序现在保证在构造函数处理完输入后看到 workflow 输入。
+        $isValid = yield Workflow::executeActivity('activity.checkTitleValidity', [$this->nameWithTitle]);
+        $this->titleHasBeenChecked = true;
+        return $isValid;
+    }
+}
+```
+
+:::note
+
+默认情况下，Workflow 处理程序在 PHP SDK v2 中在 Signal 和 Update 之前运行。此行为是不正确的。
+为避免破坏已编写的 Workflow，自 PHP SDK v2.11.0 起，添加了[功能标志](https://php.temporal.io/classes/Temporal-Worker-FeatureFlags.html#property_workflowDeferredHandlerStart)以增强 Workflow 处理程序的行为。
+请确保将此标志设置为 `true` 以启用正确的行为。
+
+:::
+
+### 使用 `Mutex` 防止并发处理程序执行 {#control-handler-concurrency}
+
+并发进程可以以不可预测的方式交互。
+错误编写的[并发消息传递](/handling-messages#message-handler-concurrency)代码在多个处理程序实例同时运行时可能无法正常工作。
+以下是一个异常情况的示例：
+
+```php
+use Temporal\Workflow;
+
+#[Workflow\WorkflowInterface]
+class MyWorkflow
+{
+    // ...
+
+    #[Workflow\SignalMethod]
+    public function badAsyncHandler()
+    {
+        $data = yield Workflow::executeActivity(
+            type: 'fetch_data',
+            args: ['url' => 'http://example.com'],
+            options: ActivityOptions::new()->withStartToCloseTimeout('10 seconds'),
+        );
+        $this->x = $data->x;
+        # 🐛🐛 Bug!! 如果此处理程序的多个实例同时执行，那么
+        # 有时 Workflow 可能有一个 Activity 执行产生的 $this->x 和另一个产生的 $this->y。
+        yield Workflow::timer(1);  # 或等待任何其他内容
+        $this->y = $data->y;
+    }
+}
+```
+
+使用 `Mutex` 协调访问可以纠正此代码。
+锁定确保在任何给定时间只有一个处理程序实例可以执行代码的特定部分：
+
+```php
+use Temporal\Workflow;
+
+#[Workflow\WorkflowInterface]
+class MyWorkflow
+{
+    // ...
+
+    private Workflow\Mutex $mutex;
+
+    public function __construct()
+    {
+        $this->mutex = new Workflow\Mutex();
+    }
+
+    #[Workflow\SignalMethod]
+    public function safeAsyncHandler()
+    {
+        $data = yield Workflow::executeActivity(
+            type: 'fetch_data',
+            args: ['url' => 'http://example.com'],
+            options: ActivityOptions::new()->withStartToCloseTimeout('10 seconds'),
+        );
+        yield Workflow::runLocked($this->mutex, function () use ($data) {
+            $this->x = $data->x;
+            # ✅ OK：调度器现在可能切换到不同的处理程序执行，或主 workflow
+            # 方法，但在此次执行完成之前，没有其他此处理程序的执行可以运行。
+            yield Workflow::timer(1); # 或等待任何其他内容
+            $this->y = $data->y;
+        });
+    }
+}
+```
+
+## 消息处理程序故障排除 {#message-handler-troubleshooting}
+
+当向 Workflow 发送 Signal、Update 或 Query 时，您的 Client 可能会遇到以下错误：
+
+- **客户端无法联系服务器**：
+  在服务器连接错误的情况下，您将收到 [`ServiceClientException`](https://php.temporal.io/classes/Temporal-Exception-Client-ServiceClientException)。
+  [如何配置 RPC 重试策略](/develop/php/client/temporal-client#configure-rpc-retry-policy)
+
+- **RPC 超时**：
+  在 RPC 超时的情况下，您将收到 [`TimeoutException`](https://php.temporal.io/classes/Temporal-Exception-Client-TimeoutException)。
+  [如何配置 RPC 超时](/develop/php/client/temporal-client#configure-rpc-timeout)
+
+- **Workflow 不存在**：
+  您将收到 [`WorkflowNotFoundException`](https://php.temporal.io/classes/Temporal-Exception-Client-WorkflowNotFoundException) 异常。
+
+有关此主题的非 PHP 特定讨论，请参阅[消息处理程序中的异常](/handling-messages#exceptions)。
+
+### 发送 Signal 时的问题 {#signal-problems}
+
+使用 Signal 时，在其执行过程中，唯一会导致请求异常的异常是 `ServiceClientException`。
+所有处理程序可能在处理程序请求生命周期的初始（预 Worker）部分遇到其他异常。
+
+对于 Query 和 Update，客户端等待 Worker 的响应。
+如果在处理程序执行期间发生问题，客户端可能会收到异常。
+
+### 发送 Update 时的问题 {#update-problems}
+
+使用 Updates 时，您可能会遇到这些错误：
+
+- **没有 Workflow Worker 正在轮询 Task Queue**：
+  您的请求将由 SDK Client 无限重试。
+  您可以[配置 RPC 超时](/develop/php/client/temporal-client#configure-rpc-timeout) 来施加超时。
+  这会引发 [`WorkflowUpdateRPCTimeoutOrCanceledException`](https://php.temporal.io/classes/Temporal-Exception-Client-WorkflowUpdateRPCTimeoutOrCanceledException)。
+
+- **Update 失败**：您将收到 [`WorkflowUpdateException`](https://php.temporal.io/classes/Temporal-Exception-Client-WorkflowUpdateException) 异常。
+  发生这种情况有两种方式：
+
+  - Update 被在 Workflow 中与 Update 处理程序一起定义的 Update 验证器拒绝。
+
+  - Update 在被接受后失败。
+
+  Update 失败类似于 [Workflow 失败](/references/failures#errors-in-workflows)。
+  在主方法中导致 Workflow 失败的问题也会在 Update 处理程序中导致 Update 失败。
+  这些可能包括：
+
+      - 子 Workflow 失败
+      - Activity 失败（如果 Activity 重试次数设置为有限次数）
+      - Workflow 作者抛出 `ApplicationFailure`
+
+- **处理程序导致 Workflow Task 失败**：
+  [Workflow Task 失败](/references/failures#errors-in-workflows) 导致服务器无限重试 Workflow Task。
+  您的 Update 请求会发生什么取决于其阶段：
+  - 如果请求尚未被服务器接受，您会收到 [`WorkflowUpdateException`](https://php.temporal.io/classes/Temporal-Exception-Client-WorkflowUpdateException)。
+  - 如果请求已被接受，它是持久化的。
+    在代码部署后 Workflow 恢复健康后，使用 [`UpdateHandle`](https://php.temporal.io/classes/Temporal-Client-Update-UpdateHandle.html) 获取 Update 结果。
+
+- **Update 处理程序执行期间 Workflow 完成**：
+  您将收到 [`WorkflowUpdateException`](https://php.temporal.io/classes/Temporal-Exception-Client-WorkflowUpdateException)。
+  这发生在 Update 处理程序执行期间 Workflow 完成时，例如因为
+
+  - Workflow 被取消或失败。
+
+  - Workflow 正常完成或继续为新状态，而 Workflow 作者没有[等待处理程序完成](/handling-messages#finishing-message-handlers)。
+
+### 发送 Query 时的问题 {#query-problems}
+
+使用 Query 时，您可能会遇到这些错误：
+
+- **没有 Workflow Worker 正在轮询 Task Queue**：
+  您将收到 [`WorkflowNotFoundException`](https://php.temporal.io/classes/Temporal-Exception-Client-WorkflowNotFoundException)。
+
+- **Query 失败**：
+  如果在 Query 期间出现问题，您将收到 [`WorkflowQueryException`](https://php.temporal.io/classes/Temporal-Exception-Client-WorkflowQueryException)。
+  Query 处理程序中的任何异常都会触发此错误。
+  这与 Signal 和 Update 请求不同，在 Signal 和 Update 请求中，异常可能导致 Workflow Task 失败而不是。
+
+- **处理程序导致 Workflow Task 失败。**
+  例如，如果 Query 处理程序阻塞线程太久而不产生，则会发生这种情况。
+
+## 动态组件 {#dynamic-handler}
+
+Temporal 支持动态 Query、Signal 和 Update。
+这些是无名处理程序，如果不存在具有给定名称的其他静态定义处理程序，则会调用它们。
+
+动态处理程序提供灵活性来处理在运行时不知道的 Query、Signal 或 Update 名称的情况。
+
+:::caution
+
+动态处理程序应谨慎用作后备机制，而不是主要方法。
+过度使用它们可能会导致长期的可维护性和调试问题。
+
+相反，应尽可能静态定义 Signal 或 Query，并使用明确表明其目的的名称。
+将静态定义作为构建 Workflow 的主要方式。
+
+将动态处理程序保留用于在开发时不知道处理程序名称且需要在运行时动态查找的情况。
+它们旨在处理边缘情况并充当后备，而不是调用逻辑的主要方式。
+
+:::
+
+### 如何设置动态 Query {#set-a-dynamic-query}
+
+Temporal 中的动态 Query 是一种 Query 方法，如果不存在具有相同名称的其他 Query，则在运行时动态调用。
+使用 [`Workflow::registerDynamicQuery()`](https://php.temporal.io/classes/Temporal-Workflow.html#method_registerDynamicQuery) 设置动态 Query 处理程序。
+
+Query 处理程序参数必须接受 `string` 名称和 [`ValuesInterface`](https://php.temporal.io/classes/Temporal-DataConverter-ValuesInterface.html) 作为参数。
+
+```php
+Workflow::registerDynamicQuery(function (string $name, ValuesInterface $arguments): string {
+    return \sprintf(
+        'Got query `%s` with %d arguments',
+        $name,
+        $arguments->count(),
+    );
+});
+```
+
+### 如何设置动态 Signal {#set-a-dynamic-signal}
+
+Temporal 中的动态 Signal 是一种 Signal，如果不存在具有相同输入的其他 Signal，则在运行时动态调用。
+使用 [`Workflow::registerDynamicSignal()`](https://php.temporal.io/classes/Temporal-Workflow.html#method_registerDynamicSignal) 设置动态 Signal 处理程序。
+
+Signal 处理程序参数必须接受 `string` 名称和 [`ValuesInterface`](https://php.temporal.io/classes/Temporal-DataConverter-ValuesInterface.html) 作为参数。
+
+```php
+Workflow::registerDynamicSignal(function (string $name, ValuesInterface $arguments): void {
+     Workflow::getLogger()->info(\sprintf(
+         'Executed signal `%s` with %d arguments',
+         $name,
+         $arguments->count(),
+     ));
+ });
+```
+
+### 如何设置动态 Update {#set-a-dynamic-update}
+
+Temporal 中的动态 Update 是一种 Update，如果不存在具有相同输入的其他 Update，则在运行时动态调用。
+使用 [`Workflow::registerDynamicUpdate()`](https://php.temporal.io/classes/Temporal-Workflow.html#method_registerDynamicUpdate) 设置动态 Update 处理程序。
+
+该方法接受两个参数：
+
+- Update 处理程序
+- Update 验证器（可选），如果验证失败应抛出异常
+
+处理程序和验证器都必须接受 `string` 名称和 [`ValuesInterface`](https://php.temporal.io/classes/Temporal-DataConverter-ValuesInterface.html) 作为参数。
+
+```php
+Workflow::registerDynamicUpdate(
+    static fn(string $name, ValuesInterface $arguments): string => \sprintf(
+        'Got update `%s` with %d arguments',
+        $name,
+        $arguments->count(),
+    ),
+    static fn(string $name, ValuesInterface $arguments) => \str_starts_with(
+        $name,
+        'update_',
+    ) or throw new \InvalidArgumentException('Invalid update name'),
+);
+```

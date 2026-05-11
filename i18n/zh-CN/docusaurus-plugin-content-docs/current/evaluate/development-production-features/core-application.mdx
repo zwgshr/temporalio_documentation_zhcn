@@ -1,0 +1,61 @@
+---
+id: core-application
+title: 核心应用 - Temporal 特性
+description: 了解 Temporal 的工作流、活动和 Worker 框架；使用您喜欢的编程语言的 Temporal SDK 编排步骤、封装业务逻辑并高效执行代码。
+sidebar_label: 核心应用
+tags:
+  - Workflows
+  - Activities
+  - Workers
+  - Temporal SDKs
+keywords:
+  - temporal application
+  - workflow design
+  - business logic activities
+  - temporal workers
+  - temporal SDK tutorial
+  - go sdk temporal guide
+  - java sdk temporal guide
+  - php sdk temporal guide
+  - python sdk temporal guide
+  - typescript sdk temporal guide
+  - learning temporal workflows
+  - developing with temporal
+  - temporal workflow execution
+  - temporal activity management
+  - worker process execution
+---
+
+import { RelatedReadContainer, RelatedReadItem } from '@site/src/components';
+
+**工作流**、**活动**和 **Worker** 构成了 Temporal 应用的核心部分。
+
+**工作流**：工作流定义了应用的整体流程。
+您可以使用 Temporal SDK 以您选择的编程语言编写它。
+从概念上讲，工作流指定了一系列步骤并编排活动的执行。
+
+**活动**：活动是封装易失败业务逻辑的方法或函数（例如，调用可能宕机的服务）。
+系统可以在某些失败时自动重试这些活动。
+活动执行单一、定义良好的操作，例如调用另一个服务、转码媒体文件或发送电子邮件。
+
+**Worker**：Worker 执行您的工作流和活动代码。
+
+**跟随我们的教程之一，学习如何[入门](https://learn.temporal.io/getting_started/)开发工作流和活动并在 Worker 进程中运行它们。**
+
+或者直接进入 Temporal SDK 特性指南：
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/develop/go" text="Go SDK 核心应用特性指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/java" text="Java SDK 指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/php" text="PHP SDK 核心应用特性指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/python" text="Python SDK 核心应用特性指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/typescript" text="TypeScript SDK 核心应用特性指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/dotnet" text=".NET SDK 核心应用特性指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/ruby" text="Ruby SDK 核心应用特性指南" archetype="feature-guide" />
+</RelatedReadContainer>
+
+要深入了解 Temporal 工作流、活动和 Worker，请访问以下 Temporal 百科全书页面或注册我们的[课程](https://learn.temporal.io/courses/)。
+
+- [Temporal 工作流](/workflows)
+- [Temporal 活动](/activities)
+- [Temporal Worker](/workers)

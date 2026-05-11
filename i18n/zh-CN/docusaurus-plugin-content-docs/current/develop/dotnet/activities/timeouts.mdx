@@ -1,0 +1,129 @@
+---
+id: timeouts
+title: Activity 超时 -.NET SDK
+sidebar_label: 超时
+description: 使用 Temporal .NET SDK 优化 Workflow 执行——高效设置 Activity 超时和重试策略。
+toc_max_heading_level: 4
+keywords:
+  - .NET
+  - failure detection
+  - timeouts
+tags:
+  - Activities
+  - Workflows
+  - Errors
+  - Failures
+  - .NET SDK
+  - Temporal SDKs
+---
+
+## Activity 超时 {#activity-timeouts}
+
+每个 Activity 超时控制 Activity 执行不同方面的最大持续时间。
+
+Activity Options 中提供以下超时。
+
+- **[Schedule-To-Close 超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout):** 是允许整个 [Activity 执行](/activity-execution) 的最大时间。
+- **[Start-To-Close 超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout):** 是允许单个 [Activity Task 执行](/tasks#activity-task-execution) 的最大时间。
+- **[Schedule-To-Start 超时](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout):** 是允许从 [Activity Task](/tasks#activity-task) 被调度到 [Worker](/workers#worker) 开始执行该 Activity Task 的最大时间。
+
+Activity 执行必须设置 Start-To-Close 或 Schedule-To-Close 超时之一。
+
+这些值可以在调用 `ExecuteActivityAsync` 时在 `ActivityOptions` 中设置。
+
+可用的超时：
+
+- ScheduleToCloseTimeout
+- ScheduleToStartTimeout
+- StartToCloseTimeout
+
+```csharp
+return await Workflow.ExecuteActivityAsync(
+    (MyActivities a) => a.MyActivity(param),
+    new() { StartToCloseTimeout = TimeSpan.FromMinutes(5) });
+```
+
+### 设置 Activity 重试策略 {#activity-retries}
+
+重试策略与超时协同工作，提供精细控制以优化执行体验。
+
+如果未提供自定义重试策略，Activity 执行会自动关联默认的[重试策略](/encyclopedia/retry-policies)。
+
+要在 .NET 中创建 Activity 重试策略，请在调用 `ExecuteActivityAsync` 时在 `ActivityOptions` 上设置 `RetryPolicy`。
+
+```csharp
+return await Workflow.ExecuteActivityAsync(
+    (MyActivities a) => a.MyActivity(param),
+    new()
+    {
+        StartToCloseTimeout = TimeSpan.FromMinutes(5),
+        RetryPolicy = new() { MaximumInterval = TimeSpan.FromSeconds(10) },
+    });
+```
+
+### 使用 `nextRetryDelay` 覆盖重试间隔 {#next-retry-delay}
+
+当您抛出[应用程序失败](/references/failures#application-failure)并分配 `nextRetryDelay` 字段时，其值将替换并覆盖活动重试策略中定义的重试间隔。
+
+例如，您可能需要根据当前尝试次数来扩展下一次重试延迟间隔。
+以下是在 Activity 中执行此操作的方法。
+在以下示例中，从 Activity 执行上下文检索 `attempt` 计数，并将其用于设置下一次重试延迟的秒数：
+
+```csharp
+var attempt = ActivityExecutionContext.Current.Info.Attempt;
+
+throw new ApplicationFailureException(
+    $"Something bad happened on attempt {attempt}",
+    errorType: "my_failure_type",
+    nextRetryDelay: TimeSpan.FromSeconds(3 * attempt));
+```
+
+## 心跳 Activity {#activity-heartbeats}
+
+[Activity 心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat)是从执行 Activity 的 [Worker 进程](/workers#worker-process) 到 [Temporal 服务](/temporal-service)的 ping。
+每次心跳都会通知 Temporal 服务 [Activity 执行](/activity-execution)正在取得进展，并且 Worker 没有崩溃。
+如果 Temporal 服务在 [心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout) 时间段内未收到心跳，则该 Activity 将被视为失败，并根据重试策略调度另一个 [Activity Task 执行](/tasks#activity-task-execution)。
+
+心跳可能并不总是发送到 Temporal 服务——它们可能被 Worker[节流](/encyclopedia/detecting-activity-failures#throttling)。
+
+当 Activity 心跳时，Activity 取消会从 Temporal 服务传送到 Activity。不发送心跳的 Activity 无法接收取消。
+心跳节流可能导致取消比预期更晚送达。
+
+心跳可以包含描述 Activity 当前进度的 `Details` 字段。
+如果 Activity 被重试，Activity 可以从最后发送到 Temporal 服务的心跳中访问 `Details`。
+
+要在 .NET 中对 Activity 执行进行心跳，请使用 `ActivityExecutionContext` 上的 [`Heartbeat()`](https://dotnet.temporal.io/api/Temporalio.Activities.ActivityExecutionContext.html#Temporalio_Activities_ActivityExecutionContext_Heartbeat_System_Object___) 方法。
+
+```csharp
+[Activity]
+public async Task MyActivityAsync()
+{
+    while (true)
+    {
+        // Send heartbeat
+        ActivityExecutionContext.Current.Heartbeat();
+
+        // Do some work, passing the cancellation token
+        await Task.Delay(1000, ActivityExecutionContext.Current.CancellationToken);
+    }
+}
+```
+
+除了获取取消信息外，心跳还支持在服务器上持久化并在 Activity 重试期间检索的详细数据。
+如果 Activity 调用 `Heartbeat(123, 456)` 然后失败并重试，则下一次运行时 `ActivityInfo` 上的 `HeartbeatDetails` 返回一个包含 `123` 和 `456` 的集合。
+
+### 设置心跳超时 {#heartbeat-timeout}
+
+[心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout)与 [Activity 心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat)配合使用。
+
+`HeartbeatTimeout` 是 `ExecuteActivityAsync` 的 `ActivityOptions` 上的一个属性，用于设置 Activity 心跳之间的最长时间。
+
+```csharp
+await Workflow.ExecuteActivityAsync(
+    (MyActivities a) => a.MyActivity(param),
+    new()
+    {
+        StartToCloseTimeout = TimeSpan.FromMinutes(5),
+        HeartbeatTimeout = TimeSpan.FromSeconds(30),
+    });
+```

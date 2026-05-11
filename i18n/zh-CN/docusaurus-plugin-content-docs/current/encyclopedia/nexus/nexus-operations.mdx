@@ -1,0 +1,355 @@
+---
+id: nexus-operations
+title: Nexus Operations
+sidebar_label: Nexus Operations
+description: 了解 Nexus Operation 生命周期、执行语义和自动重试，以确保可靠执行。
+toc_max_heading_level: 4
+slug: /nexus/operations
+keywords:
+  - nexus operations
+  - nexus lifecycle
+  - nexus operation lifecycle
+  - durable execution
+  - automatic retries
+  - nexus circuit breaking
+  - nexus circuit breaker
+  - circuit breaker is open
+  - nexus timeouts
+  - schedule-to-close timeout
+  - schedule-to-start timeout
+  - start-to-close timeout
+  - execution semantics
+  - temporal sdk
+  - versioning
+  - nexus
+
+tags:
+  - Nexus
+  - Concepts
+
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+:::tip 支持、稳定性及依赖信息
+
+Temporal Nexus 现已面向 [Temporal Cloud](/cloud/nexus) 和 [自托管部署](/production-deployment/self-hosted-guide/nexus) 正式发布[全面可用](/evaluate/development-production-features/release-stages#general-availability)。
+
+:::
+
+[Nexus Operations](/glossary#nexus-operation) 可以是同步或异步的。与传统 RPC 不同，异步 Nexus Operation 有一个操作令牌，可用于重新附加到一个由工作流支持的长时运行 Operation。
+一个 Operation 的生命周期包括调度、可靠传递与重试、处理器执行以及结果或回调完成。
+
+## SDK 支持 {#sdk-support}
+
+:::tip SDK 指南
+
+- [Go](/develop/go/nexus/feature-guide) |
+  [Java](/develop/java/nexus) |
+  [Python](/develop/python/nexus) |
+  [TypeScript](/develop/typescript/nexus) |
+  [.NET](/develop/dotnet/nexus)
+
+:::
+
+**调用者端：** 调用者工作流通过 [Nexus Endpoint](/nexus/endpoints) 使用 Temporal SDK 执行 Nexus Operation。
+
+**处理器端：** [Nexus Services](/nexus/services) 及其 Operations 注册到 Worker，后者轮询 Endpoint 目标任务队列。Operations 使用 SDK 构建器函数定义：
+
+- **New-Workflow-Run-Operation** - 将工作流作为异步 Operation 启动。
+- **New-Sync-Operation** - 运行同步 Operation：调用 Query、Signal 或 Update，或使用 Temporal SDK Client 执行其他可靠代码。
+
+
+## Nexus Operation 生命周期 {#operation-lifecycle}
+
+当调用者工作流执行 Nexus Operation 时，命令会被原子性地移交给 [Nexus Machinery](/glossary#nexus-machinery)。
+Machinery 确保使用[自动重试](#automatic-retries)进行[至少一次](#at-least-once-execution-semantics-and-idempotency)执行，并可靠地传递结果。
+
+<CaptionedImage
+    src="/img/cloud/nexus/nexus-overview.png"
+    title="Nexus 概述"
+/>
+
+### 同步 Operation 生命周期
+
+同步 Operations 必须在[10 秒处理器截止时间](/cloud/limits#nexus-operation-request-timeout)内完成，从调用者的 Nexus Machinery 开始计时。
+
+<CaptionedImage
+    src="/img/cloud/nexus/nexus-sync-operation.png"
+    title="Nexus 同步 Operation 生命周期"
+/>
+
+同步 Operation 的生命周期（例如 Signal、Query 或 Update 工作流，或运行其他可靠代码）：
+
+1. 调用者工作流执行 Nexus Operation。
+1. 调用者 Worker 发出 [ScheduleNexusOperation](/references/commands#schedulenexusoperation) 命令。
+1. 调用者命名空间记录 [NexusOperationScheduled](/references/events#nexusoperationscheduled) 事件。
+1. 调用者 Nexus Machinery 发送启动请求。
+1. 处理器 Nexus Machinery 将请求同步匹配到处理器 Worker。
+1. 处理器 Worker 通过轮询 Endpoint 目标任务队列接收 [Nexus Task](/tasks#nexus-task)。
+1. 处理器使用 **New-Sync-Operation** 处理任务。
+1. 处理器返回 Operation 结果。
+1. 调用者命名空间记录 [Completed](/references/events#nexusoperationcompleted) 或 [Failed](/references/events#nexusoperationfailed) 事件。
+1. 调用者 Worker 轮询工作流任务。
+1. 调用者工作流接收结果。
+
+<CaptionedImage
+    src="/img/cloud/nexus/nexus-workers-short-sync-op-sequence.png"
+    title="Nexus"
+/>
+
+:::tip
+
+保持在[请求截止时间](/cloud/limits#nexus-operation-request-timeout)内以避免超时。
+超时处理器会被重试，直到超过 Operation 的 Schedule-to-Close 超时时间。
+
+:::
+
+### 异步 Operation 生命周期 {#asynchronous-operation-lifecycle}
+
+异步 Operations 最长可运行 [60 天](/cloud/limits#nexus-operation-duration-limits)（Temporal Cloud 中的最大 Schedule-to-Close 超时时间）。
+与同步生命周期的区别以**粗体**显示。
+
+<CaptionedImage
+    src="/img/cloud/nexus/nexus-async-operation.png"
+    title="Nexus 异步 Operation 生命周期"
+/>
+
+1. 调用者工作流执行 Nexus Operation。
+1. 调用者 Worker 发出 [ScheduleNexusOperation](/references/commands#schedulenexusoperation) 命令。
+1. 调用者命名空间记录 [NexusOperationScheduled](/references/events#nexusoperationscheduled) 事件。
+1. 调用者 Nexus Machinery 发送启动请求。
+1. 处理器 Nexus Machinery 将请求同步匹配到处理器 Worker。
+1. 处理器 Worker 通过轮询 Endpoint 目标任务队列接收 [Nexus Task](/tasks#nexus-task)。
+1. 处理器使用 **New-Workflow-Run-Operation** 处理任务。
+1. 处理器返回 **启动 Operation 响应**。
+1. 调用者命名空间记录 **[NexusOperationStarted](/references/events#nexusoperationstarted)** 事件。
+1. **处理器工作流完成，[Nexus 完成回调](/glossary#nexus-async-completion-callback) 被传送到调用者的 Nexus Machinery。**
+1. 调用者命名空间记录 [Completed](/references/events#nexusoperationcompleted) 或 [Failed](/references/events#nexusoperationfailed) 事件。
+1. 调用者 Worker 轮询工作流任务。
+1. 调用者工作流接收结果。
+
+<CaptionedImage
+    src="/img/cloud/nexus/nexus-workers-short-async-op-sequence.png"
+    title="Nexus"
+/>
+
+### 从同步处理器执行代码 {#executing-arbitrary-code-from-a-sync-handler}
+
+同步处理器可以直接执行代码，但必须在[处理器截止时间](/cloud/limits#nexus-operation-request-timeout)内完成。
+使用 Temporal SDK Client 调用 Signal、Query、Update 或其他可靠代码。
+
+:::caution
+
+对于长时间运行的工作，请使用[异步 Operations](#asynchronous-operation-lifecycle)。
+重复的同步处理器失败可能会触发[断路器](#circuit-breaking)，阻止从该调用者到 Endpoint 的所有 Operations。
+
+:::
+
+<CaptionedImage
+    src="/img/cloud/nexus/nexus-sync-operation-arbitrary-code.png"
+    title="Nexus Operations 与任意代码"
+/>
+
+### 系统交互
+
+Nexus 使用与 Temporal 其他部分相同的基于队列的 Worker 架构。
+Worker 与其命名空间 gRPC 端点交互。两侧的 Nexus Machinery 处理跨命名空间通信。
+
+<CaptionedImage
+    src="/img/cloud/nexus/nexus-workers.png"
+    title="Nexus 基于队列的 Worker 架构"
+/>
+
+高级别来看，当调用者工作流执行 Nexus Operation 时：
+
+1. 调用者 Worker 使用 [ScheduleNexusOperation 命令](/references/commands#schedulenexusoperation) 调度 Operation，原子性地将执行移交给调用者的 Nexus Machinery。
+2. 处理器 Worker 通过轮询 Endpoint 目标任务队列接收 [Nexus Task](/tasks#nexus-task)。
+3. 处理器处理任务并返回结果（同步）或操作令牌（异步）。
+4. 调用者的 Nexus Machinery 在调用者的工作流历史记录中记录 NexusOperation 事件（[Started](/references/events#nexusoperationstarted)、[Completed](/references/events#nexusoperationcompleted)、[Failed](/references/events#nexusoperationfailed)、[Canceled](/references/events#nexusoperationcanceled) 或 [TimedOut](/references/events#nexusoperationtimedout)）。
+
+## 自动重试 {#automatic-retries}
+
+一旦调用者工作流使用调用者的 Temporal Service 调度 Operation，调用者的 Nexus Machinery 会持续尝试启动该 Operation。
+如果返回[可重试的 Nexus 错误](/references/failures#nexus-errors)，Nexus Machinery 将重试，直到超过 Nexus Operation 的 [Schedule-to-Start 超时](#schedule-to-start-timeout) 或 [Schedule-to-close 超时](#schedule-to-close-timeout)。
+
+例如，如果 Nexus 处理器返回[可重试错误](/references/failures#nexus-errors)，或者调用者遇到[上游超时](https://github.com/nexus-rpc/api/blob/main/SPEC.md#predefined-handler-errors)，Nexus 请求将按照[默认重试策略](https://github.com/temporalio/temporal/blob/de7c8879e103be666a7b067cc1b247f0ac63c25c/components/nexusoperations/config.go#L111)的最大重试次数和过期间隔进行重试。
+
+:::note
+这与活动和工作流错误处理不同。
+请参阅 [Activities 中的错误](/references/failures#errors-in-activities) 和[不可重试错误](/references/failures#non-retryable)。
+:::
+
+要控制重试行为，请返回[不可重试的 Nexus 错误](/references/failures#non-retryable-nexus-errors)。
+请参阅[处理器中的错误](/nexus/error-handling#errors-in-nexus-handlers)。
+
+## 超时 {#timeouts}
+
+Nexus Operations 支持三种类型的超时，用于控制调用者愿意在 Operation 生命周期的不同阶段等待的时间。
+这些超时由调用者在调度 Operation 时设置。
+
+### Schedule-to-Close 超时 {#schedule-to-close-timeout}
+
+Schedule-to-Close 超时限制了从 Operation 被调度到完成的总持续时间。
+这是整个 Operation 的总体超时。
+Nexus Machinery [自动重试](#automatic-retries)失败的请求，直到超过此超时，此时 Operation 会因 [NexusOperationTimedOut](/references/events#nexusoperationtimedout) 事件而失败。
+
+此超时涵盖完整的 [Nexus Operation 生命周期](https://docs.temporal.io/nexus/operations#operation-lifecycle)。异步 Operations 会被调度、启动和完成。同步 Operations 没有中间启动状态，因为它们在启动请求期间完成。
+
+在 Temporal Cloud 中，[最大 Schedule-to-Close 超时为 60 天](https://docs.temporal.io/cloud/limits#nexus-operation-duration-limits)。
+
+### Schedule-to-Start 超时 {#schedule-to-start-timeout}
+
+Schedule-to-Start 超时限制了调用者愿意等待 Operation 被处理器启动（或完成，如果是同步的）的时间。
+如果 Operation 未在此超时内启动，它将失败并显示 `TIMEOUT_TYPE_SCHEDULE_TO_START`。
+
+如果未设置或设置为零，则不强制执行 Schedule-to-Start 超时。
+
+:::note
+
+Schedule-to-Start 超时需要 Temporal Server 版本 1.31.0 或更高版本。
+
+:::
+
+### Start-to-Close 超时 {#start-to-close-timeout}
+
+Start-to-Close 超时限制了调用者愿意等待异步 Operation 在启动后完成的时间。
+如果 Operation 在启动后未在此超时内完成，它将失败并显示 `TIMEOUT_TYPE_START_TO_CLOSE`。
+
+此超时仅适用于异步 Operations。
+同步 Operations 忽略此超时，因为它们在启动请求期间完成。
+
+如果未设置或设置为零，则不强制执行 Start-to-Close 超时。
+
+:::note
+
+Start-to-Close 超时需要 Temporal Server 版本 1.31.0 或更高版本。
+
+:::
+
+## 断路 {#circuit-breaking}
+
+Nexus 实现了按调用者命名空间/Endpoint 对（"目标对"）的断路。
+每个目标对独立跳闸和重置。
+默认情况下，断路器在连续 5 次[可重试错误](/references/failures#nexus-errors)后激活。
+
+跳闸后，断路器进入 _open_ 状态并停止发送请求。
+60 秒后，它转换到 _half-open_，允许单个探测请求。
+如果探测成功，断路器返回 _closed_（正常操作）。
+如果失败，断路器返回 _open_ 状态再保持 60 秒。
+
+:::note
+请注意，Worker 可用性也会影响断路器。
+如果没有 Worker 轮询处理器任务队列——由于部署问题、崩溃或缩容——Nexus 请求将超时。
+连续超时计为可重试错误，与应用程序级错误一样会触发断路器。
+确保处理器 Worker 保持足够的可用性，以避免意外的断路器跳闸。
+
+:::
+
+<CaptionedImage
+    src="/img/cloud/nexus/circuit-breaker.png"
+    title="显示 Temporal Nexus 断路器状态的流程图"
+/>
+
+断路器状态显示在[待处理 Nexus Operations](/nexus/execution-debugging#pending-operations) 和[待处理回调](/nexus/execution-debugging#pending-callbacks)中。
+可以在 UI、CLI 或 `DescribeWorkflowExecution` API 中查看。
+
+打开时，待处理 Operations 显示 `Blocked` 状态和 `BlockedReason`：
+
+<CaptionedImage
+    src="/img/cloud/nexus/circuit-breaking.png"
+    title="断路"
+/>
+
+同一目标对中的不同 Operations 会对跳闸计数做出贡献。
+给定 Operation 在断路器打开时可能少于 5 次尝试。
+
+从 CLI：
+
+```sh
+temporal workflow describe -w my-workflow-id
+```
+
+```sh
+Pending Nexus Operations: 1
+
+  Endpoint                 my-nexus-endpoint
+  Service                  nexus-playground
+  Operation                sync-op-ok
+  State                    Blocked
+  Attempt                  1
+  LastAttemptFailure       {"message":"handler error (UPSTREAM_TIMEOUT): upstream timeout",...}
+  BlockedReason            The circuit breaker is open.
+```
+
+取消请求以相同的模式显示，`CancelationState: Blocked` 和 `CancelationBlockedReason`。
+
+```sh
+Execution Info:
+  WorkflowId            my-workflow-id
+  ...
+
+Pending Activities: 0
+Pending Child Workflows: 0
+Pending Nexus Operations: 1
+
+  Endpoint                            my-nexus-endpoint
+  Service                             nexus-playground
+  Operation                           async-op-workflow-wait-for-cancel
+  OperationToken                      eyJ2Ij...idyJ
+  State                               Started
+  Attempt                             1
+  ScheduleToCloseTimeout              1d 0h 0m 0s
+  LastAttemptCompleteTime             51 seconds ago
+  CancelationState                    Blocked
+  CancelationAttempt                  5
+  CancelationRequestedTime            37 seconds ago
+  CancelationLastAttemptCompleteTime  27 seconds ago
+  CancelationLastAttemptFailure       {"message":"handler error (UPSTREAM_TIMEOUT): upstream timeout","cause":{"message":"upstream timeout","applicationFailureInfo":{"type":"NexusFailure"}},"applicationFailureInfo":{"type":"NexusHandlerError"}}
+  CancelationBlockedReason            The circuit breaker is open.
+```
+
+## 执行语义 {#execution-semantics}
+
+### 至少一次执行语义和幂等性
+
+Nexus Machinery 为 Nexus Operation 提供可靠执行，具有至少一次执行语义，直到超过调用者的 [Schedule-to-Close 超时](#schedule-to-close-timeout)，此时整个 Nexus Operation 超时。
+Machinery 会在处理器超时或可重试错误时重试，因此对于同一个 Operation，处理器可能被多次调用。
+
+Nexus Operation 处理器应该是幂等的，类似于 Activities。
+并非在所有情况下都严格要求，但强烈建议。
+
+### 恰好一次执行语义
+
+要升级到恰好一次，请使用 WorkflowIDReusePolicy 为 RejectDuplicates 的工作流来支持您的 Operation。
+这允许在 Retention Period 内，每个命名空间内每个工作流 ID 只有一个工作流执行。
+
+## 取消
+
+取消调用者工作流会自动传播到所有待处理的 Nexus Operations 及其底层处理器工作流。
+已取消的处理器工作流会向调用者报告 [Canceled Failure](/references/failures#cancelled-failure)。
+
+## 终止
+
+终止调用者工作流会放弃所有待处理的 Nexus Operations。
+与取消不同，不会向处理器命名空间发送取消请求，因此处理器工作流会无限期运行，消耗资源，直到超时或手动停止。
+由于处理器运行在单独的命名空间中，它没有信号知道调用者已消失，这使得孤立的 Operations 难以检测和关联。
+如果 Nexus Operation 是多步骤流程的一部分，终止也没有机会运行补偿逻辑，可能导致系统处于部分完成状态。
+尽可能优先使用[取消](#cancelation)。
+
+## 版本控制 {#versioning}
+
+任务路由是版本化 Nexus 服务代码的最简单方法。
+对于不兼容的更改，请使用不同的服务名称和任务队列（例如 `prod.payments.v2`）。
+调用者按自己的部署计划迁移到新版本。
+
+## 将多个 Nexus 调用者附加到处理器工作流 {#attaching-multiple-nexus-callers}
+
+使用 [New-Workflow-Run-Operation](/nexus/operations#sdk-support) 启动的 Operations 会自动将完成回调附加到处理器工作流。
+其他调用者可以使用[冲突策略 Use-Existing](/workflow-execution/workflowid-runid#workflow-id-conflict-policy) 附加到同一个处理器工作流。
+
+每个处理器工作流都有[回调限制](/workflow-execution/limits#workflow-execution-callback-limits)（可配置，详见自托管的[云限制](/cloud/limits#per-workflow-callback-limits)以了解 Temporal Cloud）。
+超出限制的调用者会收到错误。
+
+当处理器工作流使用 [Continue-As-New](/workflow-execution/continue-as-new) 时，现有完成回调会被复制到新执行中。
+先前执行的回调会无限期保持 `Standby` 状态。

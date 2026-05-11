@@ -1,0 +1,114 @@
+---
+id: child-workflows
+title: Child Workflows - PHP SDK
+sidebar_label: 子 Workflows
+slug: /develop/php/workflows/child-workflows
+toc_max_heading_level: 2
+keywords:
+  - child-workflows
+tags:
+  - Workflows
+  - Child Workflows
+  - PHP SDK
+  - Temporal SDKs
+description: Start a Child Workflow Execution within a parent Workflow using Temporal in PHP. Configure ChildWorkflowOptions, handle Parent Close Policy, and implement asynchronous calls with promises.
+---
+
+## 如何启动子 Workflow 执行 {#child-workflows}
+
+[子 Workflow 执行](/child-workflows) 是一个使用子 Workflow API 从另一个 Workflow 调度的 Workflow 执行。
+
+使用子 Workflow API 时，子 Workflow 相关的事件（[StartChildWorkflowExecutionInitiated](/references/events#startchildworkflowexecutioninitiated)、[ChildWorkflowExecutionStarted](/references/events#childworkflowexecutionstarted)、[ChildWorkflowExecutionCompleted](/references/events#childworkflowexecutioncompleted) 等...）会记录在 Workflow 执行事件历史记录中。
+
+始终阻塞进度直到 [ChildWorkflowExecutionStarted](/references/events#childworkflowexecutionstarted) 事件记录到事件历史记录中，以确保子 Workflow 执行已启动。
+之后，可以使用在子 Workflow 选项中设置的 _Abandon_ [父关闭策略](/parent-close-policy) 放弃子 Workflow 执行。
+
+要确保子 Workflow 执行已启动，首先在子 Workflow future 实例上调用子 Workflow 执行方法，这会返回一个不同的 future。
+
+然后获取一个对象的值，该对象作为最初未知结果的代理，正是它等待直到子 Workflow 执行已经产生。
+
+除了 Activities，Workflow 还可以启动其他 Workflow。
+
+`Workflow::executeChildWorkflow` 和 `Workflow::newChildWorkflowStub` 启用从 Workflow 实现内部调度其他 Workflow。
+父 Workflow 能够监控并影响子 Workflow 的生命周期，类似于它对调用的 Activity 的方式。
+
+```php
+// 每个子 workflow 运行使用一个存根
+$child = Workflow::newChildWorkflowStub(
+    ChildWorkflowInterface::class,
+    ChildWorkflowOptions::new()
+        // 如果您希望 Temporal 为子执行生成唯一 Id，请不要指定 WorkflowId
+        ->withWorkflowId('BID-SIMPLE-CHILD-WORKFLOW')
+        ->withExecutionStartToCloseTimeout(DateInterval::createFromDateString('30 minutes'))
+);
+
+// 这是一个非阻塞调用，立即返回。
+// 使用 yield $child->workflowMethod(name) 同步调用。
+$promise = $child->workflowMethod('value');
+
+// 在这里做其他事情。
+try{
+    $value = yield $promise;
+} catch(TemporalException $e) {
+    $logger->error('child workflow failed');
+    throw $e;
+}
+```
+
+让我们看一下这个调用的每个组件。
+
+在调用 `$child->workflowMethod()` 之前，您必须为调用配置 `ChildWorkflowOptions`。
+这些选项自定义各种执行超时，并传递到由 `Workflow::newChildWorkflowStub` 定义的 Workflow 存根。
+创建存根后，您可以根据 `WorkflowMethod` 属性调用其 Workflow 方法。
+
+方法调用立即返回并返回一个 `Promise`。
+这允许您执行更多代码而无需等待计划的 Workflow 完成。
+
+当您准备好处理 Workflow 的结果时，对返回的 promise 对象调用 `yield $promise` 方法。
+
+当用户取消父 Workflow 时，可以根据可配置的子策略取消或放弃子 Workflow。
+
+您也可以跳过子 Workflow 启动的存根部分，直接使用 `Workflow::executeChildWorkflow`：
+
+```php
+// 每个子 workflow 运行使用一个存根
+$childResult = yield Workflow::executeChildWorkflow(
+    'ChildWorkflowName',
+    ['args'],
+    ChildWorkflowOptions::new()->withWorkflowId('BID-SIMPLE-CHILD-WORKFLOW'),
+    Type::TYPE_STRING // 可选：定义返回类型
+);
+```
+
+#### 如何设置父关闭策略 {#parent-close-policy}
+
+[父关闭策略](/parent-close-policy) 决定如果其父状态变为关闭（完成、失败或超时），子 Workflow 执行会发生什么。
+
+默认的父关闭策略选项设置为终止子 Workflow 执行。
+
+在 PHP 中，可以通过 `ChildWorkflowOptions` 对象和 `withParentClosePolicy()` 方法设置 [父关闭策略](/parent-close-policy)。
+可能的值可以从 [`ParentClosePolicy`](https://github.com/temporalio/sdk-php/blob/master/src/Workflow/ParentClosePolicy.php) 类获取。
+
+- `POLICY_TERMINATE`
+- `POLICY_ABANDON`
+- `POLICY_REQUEST_CANCEL`
+
+然后使用 `ChildWorkflowOptions` 对象创建新的子 Workflow 对象：
+
+```php
+$child = Workflow::newUntypedChildWorkflowStub(
+    'child-workflow',
+    ChildWorkflowOptions::new()
+        ->withParentClosePolicy(ParentClosePolicy::POLICY_ABANDON)
+);
+
+yield $child->start();
+```
+
+在上面的代码片段中，我们：
+
+1. 使用 `Workflow::newUntypedChildWorkflowStub` 创建一个新的非类型化子 Workflow 存根。
+2. 提供设置了 `ParentClosePolicy::POLICY_ABANDON` 的 `ChildWorkflowOptions` 对象。
+3. 使用 `yield` 和 `start()` 方法异步启动子 Workflow 执行。
+
+我们在这里需要 `yield` 以确保子 Workflow 执行在父关闭之前启动。

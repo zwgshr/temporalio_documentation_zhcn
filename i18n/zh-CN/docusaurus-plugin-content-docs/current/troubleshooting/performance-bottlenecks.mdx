@@ -1,0 +1,303 @@
+---
+id: performance-bottlenecks
+title: 性能瓶颈故障排除指南
+sidebar_label: 性能瓶颈
+description: 使用 Temporal SDK 指标诊断和解决性能瓶颈
+toc_max_heading_level: 4
+keywords:
+  - temporal cloud 
+  - temporal cloud metrics
+  - metrics monitoring 
+  - monitoring temporal metrics
+  - temporal cloud dashboards
+tags:
+  - Metrics
+  - Observability
+  - Temporal Cloud
+---
+
+本指南概述了 Temporal Worker 和客户端中的常见性能瓶颈。
+它涵盖了关键延迟指标和高值的根本原因，并提供了诊断步骤和故障排除策略。
+这些指标可以帮助您优化 Temporal 部署和工作流执行。
+
+要充分利用本指南，您应该熟悉 [Temporal 架构](/temporal)、[工作流](/workflows)、[活动](/activities) 和[任务队列](/task-queue)。
+您还应该知道如何使用延迟、计数器、速率、CPU 利用率和内存使用等关键指标。
+
+## 任务处理指标
+
+这些指标提供了[任务](/tasks)生命周期各个阶段的洞察，从调度到完成。
+以下部分详细说明了常见指标、其可能导致高延迟或资源耗尽的原因，以及诊断和解决性能问题的策略。
+
+### `temporal_workflow_task_schedule_to_start_latency` 飙升
+
+高 [`temporal_workflow_task_schedule_to_start_latency`](/references/sdk-metrics#workflow_task_schedule_to_start_latency)（P95 高于一秒）可能由多种因素引起。
+此指标表示[工作流任务](/tasks#workflow-task)被调度（入队）到被 Worker 提取处理之间的时间。以下是一些可能的原因：
+
+- Worker 容量不足：如果没有足够的 Worker 或 Worker 过载，它们可能无法足够快地提取任务。这可能导致任务在队列中等待更长时间（[检测任务积压](https://docs.temporal.io/cloud/worker-health#detect-task-backlog)）。
+- Worker 配置问题：配置不当的 Worker（如轮询器或任务槽过少）可能导致延迟增加（[检测任务积压](https://docs.temporal.io/cloud/worker-health#detect-task-backlog)）。
+- 高工作流锁定延迟：如果对单个执行进行了许多更新，这可能导致工作流锁定延迟，进而影响调度到启动的延迟。减少信号频率。
+- 网络延迟：Worker 与 Temporal 集群位于不同区域，或有效载荷过大，都会引入额外延迟。
+
+要诊断和解决高 `temporal_workflow_task_schedule_to_start_latency`，您应该：
+
+1. 检查 Worker CPU 和内存使用情况。
+1. 审查 Worker 配置（轮询器数量、任务槽等）。
+1. 查找可能导致系统过载的工作流或活动启动高峰。
+1. 如果可能，确保 Worker 与 Temporal 集群位于同一区域。
+
+### `temporal_activity_schedule_to_start_latency` 飙升
+
+高 [`temporal_activity_schedule_to_start_latency`](/references/sdk-metrics#activity_schedule_to_start_latency)（P95 高于一秒）可能由多种因素引起。
+此指标表示[活动任务](/tasks#activity-task)被调度（入队）到被 Worker 提取处理之间的时间。以下是一些可能的原因：
+
+- Worker 容量不足：如果没有足够的 Worker 或 Worker 过载，它们可能无法足够快地提取任务。这可能导致任务在队列中等待更长时间（[检测任务积压](https://docs.temporal.io/cloud/worker-health#detect-task-backlog)）。
+- Worker 配置问题：配置不当的 Worker（如轮询器或任务槽过少）可能导致延迟增加（[检测任务积压](https://docs.temporal.io/cloud/worker-health#detect-task-backlog)）。
+- 任务队列配置：设置 `TaskQueueActivitiesPerSecond` 过低会限制活动启动的速率，导致调度到启动延迟增加。
+- 网络延迟：Worker 与 Temporal 集群位于不同区域，或有效载荷过大，都会引入额外延迟。
+
+要诊断和解决高 `temporal_activity_schedule_to_start_latency`：
+
+1. 检查 Worker CPU 和内存使用情况。
+1. 审查 Worker 配置（轮询器数量、任务槽等）。
+1. 查找可能导致系统过载的工作流或活动启动高峰。
+1. 如果可能，确保 Worker 与 Temporal 集群位于同一区域。
+
+### `temporal_workflow_endtoend_latency` 飙升
+
+[`temporal_workflow_endtoend_latency`](/references/sdk-metrics#workflow_endtoend_latency) 指标表示单个工作流运行从调度到关闭的总工作流执行时间。
+此指标的正常范围取决于用例，但以下是异常飙升的可能原因：
+
+- 复杂工作流：如果工作流有许多活动或活动执行时间很长。
+- 工作流和活动重试：如果工作流或活动配置为在失败时重试，而它们经常失败，则会增加端到端延迟，因为系统会等待重试延迟后再重新尝试失败的操作。
+- Worker 容量和配置：如果没有足够的 Worker 或 Worker 过载，它们可能无法足够快地提取和处理任务。这可能导致任务在队列中等待更长时间，从而增加端到端延迟（[检测任务积压](https://docs.temporal.io/cloud/worker-health#detect-task-backlog)）。
+- 外部依赖：如果您的工作流或活动依赖外部系统或服务（如数据库或 API），而这些系统缓慢或不可靠，它们会增加端到端延迟。
+- 网络延迟：Worker 与 Temporal 集群位于不同区域会引入额外延迟。
+
+要诊断和解决高 `temporal_workflow_endtoend_latency`：
+
+1. 审查您的工作流和活动设计，以确保它们尽可能高效。
+2. 监控您的 Worker，以确保它们有足够的容量（CPU 和内存）且未过载。
+3. 监控您的外部依赖，以确保它们表现良好。
+4. 如果可能，确保 Worker 与 Temporal 集群位于同一区域。
+
+### 高 `temporal_workflow_task_execution_latency`
+
+[`temporal_workflow_task_execution_latency`](/references/sdk-metrics#workflow_task_execution_latency) 指标表示 Worker 执行工作流任务所花费的时间。
+当工作流任务需要超过一秒或两秒完成时，Temporal SDK 会引发"在工作流运行期间检测到死锁"错误或 [TMPRL1101](https://github.com/temporalio/rules/blob/main/rules/TMPRL1101.md)。以下是一些可能的原因：
+
+- CPU 密集型工作：在工作流任务中执行 CPU 密集型操作会导致执行缓慢。
+- 慢速本地活动：工作流任务执行时间包括本地活动执行时间。
+- 慢速工作流重放：工作流任务执行时间包括工作流重放时间。有关详细信息，请参阅 `workflow_task_replay_latency`。
+- Worker 资源约束：Worker pod 上的高 CPU 使用率会导致工作流任务执行变慢。CPU 资源不足的 Worker 会导致延迟。
+- 无限循环或阻塞调用：带有无限循环或阻塞外部 API 调用的工作流代码会导致工作流任务执行缓慢或超时。
+- 慢速数据转换：您的自定义数据转换器对有效载荷进行编码/解码花费的时间过长，例如在与远程加密服务通信时。
+
+要诊断和解决慢工作流任务执行，您可以：
+
+1. 监控 Worker CPU 和内存利用率。
+2. 确保您的 Worker 有足够的资源并且能够根据工作负载正确扩展。
+3. 考虑使用重放器在工作流代码中运行分析器，以查看 CPU 周期的使用位置。
+4. 审查您的工作流代码以寻找潜在的优化或移除阻塞操作。
+5. 禁用数据转换器的死锁检测：它不会减少任务执行延迟，但会移除"在工作流运行期间检测到死锁"或 TMPRL1101 错误。在 Go 中，使用 `workflow.DataConverterWithoutDeadlockDetection` 包装它。在 Java 中，用 `WorkflowUnsafe.deadlockDetectorOff` 包围您的数据转换器代码。
+
+### 高 `workflow_task_replay_latency`
+
+工作流任务重放是通过使用记录的事件历史从头重新执行工作流代码来重建工作流状态的过程。
+此过程确保工作流可以从中断或失败的地方继续。
+如果 [`workflow_task_replay_latency`](/references/sdk-metrics#workflow_task_replay_latency) 超过几毫秒，则为高。以下是主要原因：
+
+- 大事件历史：具有长历史的工作流需要更多时间来重放，因为 Worker 需要处理所有事件来重建工作流状态。
+- 数据转换器性能：慢速数据转换器，尤其是那些执行加密或与外部服务交互的数据转换器，会影响重放。
+- 大有效载荷：带有大有效载荷的活动或信号会减慢重放过程，尤其是当数据转换器需要处理这些有效载荷时。
+- 复杂工作流逻辑：带有复杂逻辑或计算密集型操作的工作流代码（如调度许多并发子工作流或活动）会增加重放延迟。
+- 频繁缓存驱逐：如果 Worker 经常从其缓存中驱逐工作流执行（由于内存限制或频繁重启），则会导致更多重放和更高延迟。
+- Worker 资源约束：Worker 节点上的高 CPU 利用率或内存压力会减慢重放。
+
+要诊断和解决慢工作流任务重放，您可以：
+
+1. 监控 SDK 指标：密切关注 `temporal_workflow_task_replay_latency` 指标。此直方图指标衡量重放工作流任务所需的时间。
+1. 分析工作流历史大小：检查您的工作流历史中的事件数量，并考虑为长时间运行的工作流使用"继续为新"功能。
+1. 优化数据转换器：如果您使用的是自定义数据转换器，尤其是用于加密或复杂序列化的数据转换器，请寻找优化其性能的机会。
+1. 审查有效载荷大小：大的活动或信号有效载荷会减慢重放。考虑优化在工作流中传递的数据大小。
+1. 分析工作流代码：使用分析器来识别您的工作流代码中可能导致重放变慢的 CPU 密集型部分。
+1. 管理 Worker 缓存：频繁的缓存驱逐会导致更多重放。调整您的工作者的缓存大小和驱逐策略。
+
+### `temporal_activity_execution_latency` 飙升
+
+[`temporal_activity_execution_latency`](/references/sdk-metrics#activity_execution_latency) 指标衡量 Worker 开始处理活动任务直到向服务报告任务完成或失败的时间。
+高 `temporal_activity_execution_latency` 有几个可能的原因：
+
+- 活动实现：高活动执行延迟的最常见原因是活动本身的实现。如果活动正在执行耗时的操作或进行缓慢的外部 API 调用，则需要更长时间才能执行。
+- 外部依赖：如果您的活动受制于所有活动访问的外部资源或服务，可能会导致延迟增加。
+- Worker 资源约束：资源不足的 Worker 节点或高 CPU 利用率会导致活动执行变慢。
+- 网络延迟：Worker 与外部服务或 Temporal 服务之间的高延迟会导致活动执行时间增加。
+
+要诊断和解决高活动执行延迟：
+
+1. 监控 `activity_execution_latency` 指标，您可以按活动类型和活动任务队列进行筛选。
+2. 优化您的活动实现以减少延迟，尤其是与外部服务或数据库交互时。
+3. 检查您的 Worker CPU 和内存利用率，以确保它们有足够的资源。
+4. 审查您的 Worker 配置，特别是 `(Max)ConcurrentActivityExecutionSize` 和 `(Max)WorkerActivitiesPerSecond`，以确保它们没有限制您的活动执行。
+
+### `temporal_worker_task_slots_available` 对 `WorkflowWorker` 的耗尽
+
+[`temporal_worker_task_slots_available{worker_type="WorkflowWorker"}`](/references/sdk-metrics#worker_task_slots_available) 指标表示 Worker 上用于执行工作流任务的可用意图槽数量。
+此指标可能为零的原因有几个：
+
+- 高工作流任务负载：如果任务多于 Worker 可以并发处理的意图，可用槽将被耗尽。如果传入任务的速率高于任务完成的速率，就会发生这种情况。
+- Worker 配置：可用槽数量由 Worker 配置决定，具体是 `MaxConcurrentWorkflowTaskExecutionSize` 设置。如果这些设置过低，Worker 可能没有足够的槽来处理任务负载。
+- 高 `temporal_workflow_task_execution_latency` 和 `workflow_task_replay_latency`。
+
+要防止工作流任务槽耗尽：
+
+1. 监控 Worker CPU 和内存使用情况，同时增加 `(Max)ConcurrentWorkflowTaskExecutionSize` 以添加更多执行槽。
+2. 垂直（增加 CPU 和内存）和水平（增加 Worker 实例）扩展 Worker。
+
+### `temporal_worker_task_slots_available` 对 `ActivityWorker` 的耗尽
+
+[`temporal_worker_task_slots_available{worker_type="ActivityWorker"}`](/references/sdk-metrics#worker_task_slots_available) 指标表示 Worker 上用于执行活动任务的可用意图槽数量。
+此指标可能为零的原因有几个：
+
+- 阻塞活动和僵尸活动：最常见的原因是阻塞或未及时返回的活动。僵尸活动是此类别的一个子集。当活动超时（达到其 `StartToClose` 或 `HeartbeatTimeout` 超时）并停止心跳但继续运行，导致更多重试发生时占用部分或全部槽时，就会发生这种情况。这可能发生在以下情况：
+  - 活动代码阻塞在下游服务调用或无限循环上。
+  - 活动的 `StartToClose` 超时与外部调用的客户端超时不匹配。
+- 资源利用率：Worker 上的高 CPU 或内存使用会导致活动阻塞而不释放槽。
+
+要防止活动任务槽耗尽：
+
+1. 监控 Worker CPU 和内存使用情况，同时增加 `(Max)ConcurrentActivityExecutionSize` 以添加更多执行槽。
+2. 在下游 API 客户端上添加客户端超时。
+3. 审查您的任务代码，以确保任务在 `temporal_activity_execution_latency` 衡量的合理时间内完成。
+
+## 网络请求
+
+网络问题会影响 Temporal 客户端和 Worker，导致延迟、失败和整体系统不稳定。
+本节重点介绍揭示与 Temporal 部署相关的常见网络相关问题的指标，特别是与 Temporal 客户端（包括 Temporal Worker）和 Temporal 服务器之间的网络连接、延迟和请求失败相关的指标。
+这些指标可以指示 Temporal 客户端和 Temporal 服务器之间的通信渠道中的瓶颈所在。
+
+### 高 `temporal_long_request_failure`
+
+[`temporal_long_request_failure`](/references/sdk-metrics#long_request_failure) 指标计算 `PollWorkflowTaskQueue`、`PollActivityTaskQueue` 和 `GetWorkflowExecutionHistory`（当轮询新事件时）的 RPC 长轮询请求失败次数。
+此指标的高值可能由多种因素引起：
+
+- 网络问题：Temporal 客户端和 Temporal 服务器之间的网络连接问题，包括防火墙和代理，可能导致长轮询请求失败。
+- 速率限制：如果请求速率超过 Temporal 服务器或 Temporal Cloud 上的配置限制，额外请求可能被拒绝，增加 `temporal_long_request_failure` 计数。这通常由 `ResourceExhausted` 状态码指示。
+- 服务器错误：如果 Temporal 服务器出现问题，它可能无法正确响应长轮询请求，导致 `temporal_long_request_failure` 增加。
+
+要诊断高 `temporal_long_request_failure` 的原因，您可以：
+
+1. 检查 `temporal_long_request_failure` 指标的操作和状态或代码标签，以查看发生的错误类型。
+2. 如果收到 `ResourceExhausted` 状态码，请审查 Temporal 服务器上配置的速率限制或向 Temporal Cloud 支持人员寻求帮助。
+3. 检查 Temporal 客户端和 Temporal 服务器之间的网络连接。
+
+### 高 `temporal_request_failure_total`
+
+[`temporal_request_failure_total`](/references/sdk-metrics#request_failure) 指标计算 Temporal 客户端发出的失败 RPC 请求数。
+此指标的高值可能由多种因素引起：
+
+- 网络问题：Temporal 客户端和 Temporal 服务器之间的网络连接问题可能导致请求失败。
+- 客户端错误：如果 Temporal 客户端出现问题（如配置错误或资源耗尽），它可能无法正确发出请求。
+- 操作错误：特定操作（如 `SignalWorkflowExecution` 或 `TerminateWorkflowExecution`）可能会失败，如果它们试图对已关闭的工作流执行（因为它在达到命名空间保留时间时完成并从持久化中移除）不再存在。
+- 速率限制：如果请求速率超过 Temporal 服务器上的配置限制，额外请求可能被拒绝，增加计数器。这通常由 `ResourceExhausted` 状态码指示。
+- 请求大小限制：如果 Worker 尝试返回大于 blob 大小限制（2MB）的活动响应，服务将拒绝它，导致请求失败。
+- 服务器错误：如果 Temporal 服务器出现问题，它可能无法正确响应请求，导致 `temporal_request_failure_total` 增加。
+
+要诊断高 `temporal_request_failure_total` 的原因，您可以：
+
+1. 检查 `temporal_request_failure_total` 指标的状态或代码标签，以查看发生的错误类型。
+2. 查看 `temporal_request_failure_total` 指标的操作标签，以查看哪些操作失败。
+3. 监控 Temporal 服务器日志和 Temporal 客户端日志，以获取任何错误消息或警告。
+4. 检查 Temporal 客户端和 Temporal 服务器之间的网络连接。
+
+### 高 `temporal_request_latency`
+
+[`temporal_request_latency`](/references/sdk-metrics#request_latency) 指标衡量 Temporal 客户端发出的 gRPC 请求的延迟。
+此指标的高值可能由多种因素引起：
+
+- 网络延迟：Temporal 客户端和 Temporal 服务器之间的物理距离和网络条件会影响请求延迟。
+- 网络传输时间：较大的有效载荷在网络上传输需要更长时间，这会影响请求延迟。例如，`RespondWorkflowTaskCompleted` 中的大有效载荷会影响请求延迟。当工作流调度具有大输入的多个活动时尤其如此。
+- 资源耗尽：客户端或服务器上的资源（如 CPU 或内存）耗尽会导致处理请求延迟。
+- 客户端配置：客户端配置不当，如线程池大小设置过于激进或分配的线程内存约束过低，可能导致任务压垮客户端，导致延迟增加。
+- 服务器负载：如果 Temporal 服务器负载过重，响应请求可能需要更长时间，导致延迟增加。
+
+要诊断和解决高 `temporal_request_latency`：
+
+1. 监控 `temporal_request_latency` 指标以识别延迟峰值发生的时间和地点。
+2. 检查 Temporal 客户端和 Temporal 服务器之间的网络连接。
+3. 监控 Temporal 客户端和 Temporal 服务器上的资源使用情况。
+4. 审查您的 Temporal 客户端配置，以确保它针对您的工作负载进行了优化。
+5. 如果您使用的是 Temporal Cloud，请检查云的 [service-latency](https://docs.temporal.io/cloud/metrics/reference#service-latency) 指标是否飙升，并向 Temporal 支持人员寻求帮助。
+
+### `rate(temporal_long_request_total{operation="PollActivityTaskQueue"})`
+
+[`rate(temporal_long_request_total{operation="PollActivityTaskQueue"})`](/references/sdk-metrics#long_request) 表达式测量在一定时间内 `PollActivityTaskQueue` 长轮询请求的每秒平均速率。
+
+`PollActivityTaskQueue` 是 Worker 从任务队列轮询活动任务的操作。
+`temporal_long_request_total` 指标计算这些长轮询请求的数量。
+
+通过在 Prometheus 中应用 `rate()` 函数，您可以计算查询中指定的时间范围内这些请求的每秒平均速率。
+这可以帮助您了解 Temporal 服务的负载情况，以及您的 Worker 轮询活动任务的频率。
+
+### `rate(temporal_long_request_total{operation="PollWorkflowTaskQueue"})`
+
+[`rate(temporal_long_request_total{operation="PollWorkflowTaskQueue"})`](/references/sdk-metrics#long_request) 表达式测量在一定时间内 `PollWorkflowTaskQueue` 长轮询请求的每秒平均速率。
+
+`PollWorkflowTaskQueue` 是 Worker 从任务队列轮询工作流任务的操作。
+`temporal_long_request_total` 指标计算这些长轮询请求的数量。
+
+通过在 Prometheus 中应用 `rate()` 函数，您可以计算查询中指定的时间范围内这些请求的每秒平均速率。
+这可以帮助您了解 Temporal 服务的负载情况，以及您的 Worker 轮询工作流任务的频率。
+
+## 缓存
+
+Temporal Worker 依赖缓存来优化性能，通过减少从历史中获取工作流状态和重放的开销。
+然而，无限缓存是不可能的；在缓存数据的好处和消耗的内存之间存在权衡。
+这些指标允许您在性能提升和负责任的内存使用之间取得平衡。
+
+### `temporal_sticky_cache_size`
+
+[`temporal_sticky_cache_size`](/references/sdk-metrics#sticky_cache_size) 指标表示当前缓存于 Worker 内存中的工作流执行数量。
+
+粘性缓存用于通过将工作流状态保留在内存中来提高性能，减少每次任务需要从其事件历史重建工作流的需要。
+它对于延迟敏感的工作流特别有用。
+
+粘性缓存大小和 Worker 内存消耗之间存在直接关系。
+随着缓存大小增加，Worker 的内存使用也会增加。
+
+粘性缓存的最大大小可以配置。例如，Go SDK 中的默认值是 10,000 个工作流。
+
+更大的粘性缓存可以通过减少重放工作流历史的需要来提高性能。
+但是，它也会增加内存使用，如果不加以适当管理，可能会导致问题。
+
+将此指标与 Worker 内存使用一起监控。
+`ticky_cache_size` 的突然增加可能与内存消耗增加和潜在性能问题相关。
+
+如果内存消耗过高，您可以减少最大粘性缓存大小。
+相反，如果您有可用内存并想提高性能，您可能会增加它。
+
+### `temporal_sticky_cache_hit_total` 和 `temporal_sticky_cache_miss_total`
+
+[`temporal_sticky_cache_hit_total`](https://docs.temporal.io/references/sdk-metrics#sticky_cache_hit) 指标是一个计数器，衡量工作流任务找到缓存的工作流执行来运行的总次数，而
+相反的 [`temporal_sticky_cache_miss_total`](https://docs.temporal.io/references/sdk-metrics#sticky_cache_miss) 是一个计数器，衡量工作流任务没有找到缓存的工作流执行来运行的总次数。
+
+粘性执行是一种 Worker 缓存工作流执行并创建专用任务队列来监听的功能。
+这提高了性能，因为 Temporal 服务只向 Worker 发送新事件，而不是整个事件历史，并且工作流不需要重放。
+
+"命中"意味着 Worker 在处理工作流任务时在其缓存中找到工作流，允许立即处理，而无需从服务器获取完整的事件历史并重放。
+"未命中"意味着 Worker 在其缓存中没有找到工作流，必须获取事件历史并重放。
+
+监控这两个指标并进行比较可以帮助您了解粘性缓存的使用情况。
+高缓存命中率和低缓存未命中率表明您的工作流调度高效，只需最少的事件历史获取和重放。
+
+### `temporal_sticky_cache_total_forced_eviction_total`
+
+[`temporal_sticky_cache_total_forced_eviction_total`](https://docs.temporal.io/references/sdk-metrics#sticky_cache_hit) 指标是一个计数器，衡量已被强制从粘性缓存中驱逐的工作流执行总数。
+
+粘性执行是一种 Worker 缓存工作流执行并创建专用任务队列来监听的功能。
+这提高了性能，因为 Temporal 服务只向 Worker 发送新事件，而不是整个事件历史，并且工作流不需要重放。
+
+此上下文中的"强制驱逐"意味着工作流执行在完成之前从缓存中移除，通常是因为缓存已满，需要为其他工作流执行腾出空间。
+这意味着如果 Worker 需要处理被驱逐的工作流执行的更多任务，它将不得不从 Temporal 服务获取整个事件历史并重放。
+
+监控 `temporal_sticky_cache_total_forced_eviction_total` 指标可以帮助您了解工作流被从缓存中驱逐的频率。
+高强制驱逐率可能表明您的缓存大小对于您的工作负载来说太小，如果 Worker 资源可以容纳，您可能需要增加 `WorkflowCacheSize` 设置。

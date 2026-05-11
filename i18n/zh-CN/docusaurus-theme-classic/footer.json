@@ -1,0 +1,78 @@
+{
+  "link.item.label.GitHub": {
+    "message": "GitHub",
+    "description": "The label of footer link with label=GitHub linking to https://github.com/temporalio"
+  },
+  "link.item.label.Twitter": {
+    "message": "Twitter",
+    "description": "The label of footer link with label=Twitter linking to https://twitter.com/temporalio"
+  },
+  "link.item.label.YouTube": {
+    "message": "YouTube",
+    "description": "The label of footer link with label=YouTube linking to https://www.youtube.com/c/Temporalio"
+  },
+  "link.item.label.About the docs": {
+    "message": "关于文档",
+    "description": "The label of footer link with label=About the docs linking to https://github.com/temporalio/documentation/blob/master/README.md"
+  },
+  "link.item.label.Temporal Cloud": {
+    "message": "Temporal Cloud",
+    "description": "The label of footer link with label=Temporal Cloud linking to https://temporal.io/cloud"
+  },
+  "link.item.label.Meetups": {
+    "message": "聚会",
+    "description": "The label of footer link with label=Meetups linking to https://temporal.io/community#events"
+  },
+  "link.item.label.Workshops": {
+    "message": "工作坊",
+    "description": "The label of footer link with label=Workshops linking to https://temporal.io/community#workshops"
+  },
+  "link.item.label.Support forum": {
+    "message": "支持论坛",
+    "description": "The label of footer link with label=Support forum linking to https://community.temporal.io/"
+  },
+  "link.item.label.Ask an expert": {
+    "message": "咨询专家",
+    "description": "The label of footer link with label=Ask an expert linking to https://pages.temporal.io/ask-an-expert"
+  },
+  "link.item.label.Learn Temporal": {
+    "message": "学习 Temporal",
+    "description": "The label of footer link with label=Learn Temporal linking to https://learn.temporal.io"
+  },
+  "link.item.label.Blog": {
+    "message": "博客",
+    "description": "The label of footer link with label=Blog linking to https://temporal.io/blog"
+  },
+  "link.item.label.Use cases": {
+    "message": "使用场景",
+    "description": "The label of footer link with label=Use cases linking to https://temporal.io/use-cases"
+  },
+  "link.item.label.Newsletter signup": {
+    "message": "订阅简报",
+    "description": "The label of footer link with label=Newsletter signup linking to https://pages.temporal.io/newsletter-subscribe"
+  },
+  "link.item.label.Security": {
+    "message": "安全",
+    "description": "The label of footer link with label=Security linking to /security"
+  },
+  "link.item.label.Privacy policy": {
+    "message": "隐私政策",
+    "description": "The label of footer link with label=Privacy policy linking to https://temporal.io/global-privacy-policy"
+  },
+  "link.item.label.Terms of service": {
+    "message": "服务条款",
+    "description": "The label of footer link with label=Terms of service linking to https://docs.temporal.io/pdf/temporal-tos-2021-07-24.pdf"
+  },
+  "link.item.label.We're hiring": {
+    "message": "正在招聘",
+    "description": "The label of footer link with label=We're hiring linking to https://temporal.io/careers"
+  },
+  "copyright": {
+    "message": "版权所有 © 2026 Temporal Technologies Inc.",
+    "description": "The footer copyright"
+  },
+  "logo.alt": {
+    "message": "Temporal 标志",
+    "description": "The alt text of footer logo"
+  }
+}

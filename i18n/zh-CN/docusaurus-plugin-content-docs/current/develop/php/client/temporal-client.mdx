@@ -1,0 +1,402 @@
+---
+id: temporal-client
+title: Temporal Client - PHP SDK
+sidebar_label: Temporal Client
+slug: /develop/php/client/temporal-client
+toc_max_heading_level: 3
+keywords:
+  - temporal-client
+tags:
+  - Temporal Client
+  - PHP SDK
+  - Temporal SDKs
+  - Certificates
+description: Connect a Temporal Client to a Temporal Service and start Workflow Executions. This guide covers communication, including sending signals and queries.
+---
+
+本指南介绍 Temporal Client。
+它解释了在 Temporal Service 中连接和使用 Clients 的角色，并展示如何配置您的 PHP Client 代码以连接到 Temporal Service。
+
+本页面展示如何执行以下操作：
+
+- [连接到本地开发 Temporal Service](#connect-to-a-dev-cluster)
+- [连接到 Temporal Cloud](#connect-to-temporal-cloud)
+- [启动 Workflow 执行](#start-workflow-execution)
+- [高级连接选项](#advanced-connection-options)
+
+## 如何将 Temporal Client 连接到 Temporal Service {#connect-to-a-dev-cluster}
+
+[Temporal Client](/encyclopedia/temporal-sdks#temporal-client) 使您能够与 [Temporal Service](/temporal-service) 通信。
+与 Temporal Service 的通信包括但不限于：
+
+- 调度 Workflow 执行。
+- 启动 Workflow 执行。
+- 向 Workflow 执行发送 Signal。
+- 向 Workflow 执行发送 Query。
+- 向 Workflow 执行发送 Update。
+- 获取 Workflow 执行的结果。
+- 提供 Activity Task Token。
+
+:::caution
+
+Temporal Client 不能在 Workflow 内部初始化和使用。
+但是，在 Activity 内部使用 Temporal Client 与 Temporal Service 通信是可以接受且常见的。
+
+:::
+
+当您在本地运行 Temporal Service 时（如 [Temporal CLI](https://docs.temporal.io/cli/server#start-dev)），您必须提供的连接选项数量最少。
+许多 SDK 默认为 `127.0.0.1:7233`。
+
+在 PHP SDK 中，不同的客户端类负责不同的功能区域。
+[`ServiceClient`](https://php.temporal.io/classes/Temporal-Client-GRPC-ServiceClient.html) 负责低级 API 和到 Temporal Service 的连接。
+它也用于更高级别的客户端：[`WorkflowClient`](https://php.temporal.io/classes/Temporal-Client-WorkflowClient.html) 和 [`ScheduleClient`](https://php.temporal.io/classes/Temporal-Client-ScheduleClient.html)。
+
+:::note
+
+RoadRunner 不是仅与客户端 API 一起工作所必需的；但是，需要 [gRPC 扩展](https://pecl.php.net/package/grpc)。
+
+:::
+
+使用 `create()` 工厂方法创建客户端。
+
+```php
+use Temporal\Client\GRPC\ServiceClient;
+use Temporal\Client\WorkflowClient;
+
+$serviceClient = ServiceClient::create('localhost:7233');
+$workflowClient = WorkflowClient::create($serviceClient);
+
+// 使用 $workflowClient 处理 Workflows ...
+```
+
+请参阅[高级连接选项](#advanced-connection-options)部分以获取有关配置连接的更多信息。
+
+## 如何将 Temporal Client 连接到 Temporal Cloud {#connect-to-temporal-cloud}
+
+当您连接到 [Temporal Cloud](/cloud) 时，您需要提供包括以下内容的额外连接和客户端选项：
+
+- [Temporal Cloud Namespace Id](/cloud/namespaces#temporal-cloud-namespace-id)。
+- [Namespace 的 gRPC 端点](/cloud/namespaces#temporal-cloud-grpc-endpoint)。
+  端点列表在 [Temporal Cloud 网站](https://cloud.temporal.io/namespaces) 上每个 Namespace 详细信息页面上可用。
+  端点包含 Namespace Id 和端口。
+- mTLS CA 证书。
+- mTLS 私钥。
+
+有关为 Temporal Cloud 管理和生成客户端证书的更多信息，请参阅[如何在 Temporal Cloud 中管理证书](/cloud/certificates)。
+
+有关配置 TLS 以保护 Temporal Service 的网络间和网络内通信的更多信息，请参阅 [Temporal 定制示例](https://github.com/temporalio/samples-server)。
+
+使用 [`ServiceClient::createSSL()`](https://php.temporal.io/classes/Temporal-Client-GRPC-BaseClient.html#method_createSSL) 方法配置到 Temporal Service 的客户端连接。
+`$clientKey` 参数必须与 `$clientPem` 组合以对客户端进行身份验证。
+
+```php
+use Temporal\Client\ClientOptions;
+use Temporal\Client\GRPC\ServiceClient;
+use Temporal\Client\WorkflowClient;
+
+$serviceClient = \Temporal\Client\GRPC\ServiceClient::createSSL(
+    address: '<your-custom-namespace>.tmprl.cloud:7233',
+    // crt: 'certs/server-root-ca-cert.pem', # ROOT CA 用于验证服务器证书
+    clientKey: 'certs/client-private-key.pem',
+    clientPem: 'certs/client-cert.pem',
+    // overrideServerName: 'tls-sample',
+);
+
+$workflowClient = WorkflowClient::create(
+    serviceClient: $serviceClient,
+    options: (new ClientOptions())
+        ->withNamespace('<your-custom-namespace>.<id>'),
+);
+```
+
+要运行由 Temporal Cloud 管理的 [Worker 进程](/develop/php/workers/run-worker-process#run-a-dev-worker)，请以相同的方式配置 RoadRunner。
+
+```yml
+temporal:
+  # ...
+  tls:
+    # root_ca: 'certs/server-root-ca-cert.pem'
+    key: 'certs/client-private-key.pem'
+    cert: 'certs/client-cert.pem'
+    client_auth_type: require_and_verify_client_cert
+    # server_name: 'tls-sample'
+```
+
+要在 Client 中设置 [API 密钥](/cloud/api-keys)，请使用 [`ServiceClient::withAuthKey()`](https://php.temporal.io/classes/Temporal-Client-GRPC-BaseClient.html#method_withAuthKey) 方法：
+
+```php
+$serviceClient = \Temporal\Client\GRPC\ServiceClient::createSSL(/*...*/)
+    ->withAuthKey('your-api-key');
+```
+
+## 如何启动 Workflow 执行 {#start-workflow-execution}
+
+[Workflow 执行](/workflow-execution) 语义依赖于多个参数——即，要启动 Workflow 执行，您必须提供将用于 Tasks 的 Task Queue（Worker 正在轮询的那个）、Workflow 类型、语言特定的上下文数据和 Workflow 函数参数。
+
+在以下所有示例中，Workflow 执行都是使用 Temporal Client 启动的。
+要从另一个 Workflow 执行内部生成 Workflow 执行，请使用[子 Workflow](/develop/php/workflows/child-workflows)或外部 Workflow API。
+
+请参阅[自定义 Workflow 类型](/develop/php/workflows/basics#workflow-type)部分以了解如何自定义 Workflow 类型的名称。
+
+生成 Workflow 执行请求会导致 Temporal Service 创建 Workflow 执行事件历史记录中的第一个事件（[WorkflowExecutionStarted](/references/events#workflowexecutionstarted)）。
+然后 Temporal Service 创建第一个 Workflow Task，从而产生第一个 [WorkflowTaskScheduled](/references/events#workflowtaskscheduled) 事件。
+
+使用 Workflow 存根从 Client 内部启动 Workflow 执行。
+Workflow 存根是由 [`WorkflowClient`](https://php.temporal.io/classes/Temporal-Client-WorkflowClient.html) 生成的代理。
+您可以在客户端代码中使用类型化或非类型化的 Workflow 存根。
+
+- 类型化 Workflow 存根很有用，因为它们是类型安全的，允许您直接调用 `#[WorkflowMethod]`、`#[QueryMethod]`、`#[SignalMethod]` 和 `#[UpdateMethod]`。
+- 非类型化 Workflow 存根不使用 Workflow 接口。它更灵活，因为它具有来自 [`WorkflowStubInterface`](https://php.temporal.io/classes/Temporal-Client-WorkflowStubInterface.html) 的方法，如 `start`、`signal`、`getResults`、`query`、`signal`、`update`、`cancel`、`terminate` 等。
+  使用非类型化 Workflow 存根时，我们依赖 Workflow 类型、Activity 类型、子 Workflow 类型以及 Query 和 Signal 名称。
+
+例如，有一个如下定义的 Workflow：
+
+```php
+#[WorkflowInterface]
+interface AccountTransferWorkflowInterface
+{
+    #[WorkflowMethod(name: "account.transfer")]
+    public function begin(UuidInterface $transactionId);
+
+    #[UpdateMethod(name: "pay")]
+    public function move(UuidInterface $from, UuidInterface $to, int $amount);
+
+    #[UpdateMethod(name: "finish")]
+    public function commit();
+
+    #[UpdateMethod(name: "cancel")]
+    public function rollback(string $reason);
+}
+```
+
+对于**类型化** Workflow 存根，您可以使用 `AccountTransferWorkflowInterface` 直接调用 Workflow 方法：
+
+```php
+$stub = $workflowClient->newWorkflowStub(AccountTransferWorkflowInterface::class);
+
+$workflowClient->start($stub, $transactionId);
+$stub->move($from1, $to1, $amount1);
+$stub->move($from2, $to2, $amount2);
+$stub->commit();
+```
+
+对于**非类型化** Workflow 存根，您需要明确指定 Workflow 类型和方法名称：
+
+```php
+$stub = $workflowClient->newUntypedWorkflowStub('account.transfer');
+
+$workflowClient->start($stub, $transactionId);
+$stub->update('pay', $from1, $to1, $amount1);
+$stub->update('pay', $from2, $to2, $amount2);
+$stub->update('finish');
+```
+
+Workflow 执行可以同步或异步启动。
+
+**同步启动**
+
+同步启动会启动 Workflow 然后等待其完成。启动的 Workflow 不会依赖于调用进程，即使等待进程崩溃或停止也会继续执行。
+
+确保获取您想要启动的 Workflow 接口或类名。
+例如：
+
+```php
+#[WorkflowInterface]
+interface AccountTransferWorkflowInterface
+{
+    #[WorkflowMethod(name: "MoneyTransfer")]
+    #[ReturnType(UuidInterface::class)]
+    public function transfer( string $fromAccountId, string $toAccountId, string $referenceId, int $amountCents);
+}
+```
+
+要以同步模式启动 Workflow：
+
+```php
+$accountTransfer = $workflowClient->newWorkflowStub(
+    AccountTransferWorkflowInterface::class,
+);
+
+$result = $accountTransfer->transfer('fromID', 'toID', 'refID', 1000);
+```
+
+**异步启动**
+
+异步启动会启动 Workflow 执行并立即返回给调用者而不等待结果。
+这是在生产环境中启动 Workflow 最常见的方式。
+
+要异步启动 Workflow，请将 Workflow 存根实例和启动参数传入 [`WorkflowClient::start()`](https://php.temporal.io/classes/Temporal-Client-WorkflowClientInterface.html#method_start) 方法。
+
+```php
+$accountTransfer = $workflowClient->newWorkflowStub(
+    AccountTransferWorkflowInterface::class,
+);
+
+$run = $this->workflowClient->start($accountTransfer, 'fromID', 'toID', 'refID', 1000);
+```
+
+Workflow 启动后，您可以通过 [`WorkflowRun`](https://php.temporal.io/classes/Temporal-Workflow-WorkflowRunInterface.html) 对象方法接收有关 Workflow 执行或结果的详细信息：
+
+```php
+$run = $workflowClient->start($accountTransfer, 'fromID', 'toID', 'refID', 1000);
+
+// 获取 Workflow ID
+var_dump($run->getExecution()->getID());
+
+// 描述 Workflow 执行
+var_dump($run->describe());
+
+// 等待 Workflow 完成并获取 10 秒超时的结果
+var_dump($run->getResult(timeout: 10));
+```
+
+**定期启动**
+
+您可以使用 [CronSchedule 选项](/develop/php/workflows/schedules#temporal-cron-jobs) 按常规计划启动 Workflow 执行。
+
+### 如何设置 Workflow 的 Task Queue {#set-task-queue}
+
+在大多数 SDK 中，唯一必须设置的 Workflow 选项是 [Task Queue](/task-queue) 的名称。
+在 PHP 开发时，Task Queue 名称默认为 `"default"`。
+虽然建议设置有意义的 Task Queue 名称以获得更好的可观测性，但 Workflow 可以在不设置此选项的情况下运行。
+
+:::note
+
+PHP 的默认值与大多数需要明确 Task Queue 名称的 SDK 不同。
+
+:::
+
+为了让您的代码执行，必须有一个 Worker 进程正在运行（[如何运行 Worker 进程](/develop/php/workers/run-worker-process#run-a-dev-worker)）。
+此进程需要一个正在轮询相同 Task Queue 名称的 Worker 实体。
+
+使用 [`WorkflowOptions::withTaskQueue()`](https://php.temporal.io/classes/Temporal-Client-WorkflowOptions.html#method_withTaskQueue) 在 Client 代码中使用 Workflow 存根设置 Workflow Task Queue。
+
+```php
+$stub = $workflowClient->newWorkflowStub(
+    YourWorkflowInterface::class,
+    WorkflowOptions::new()
+        ->withTaskQueue("Workflow-Task-Queue-1"),
+);
+```
+
+### 如何设置 Workflow Id {#workflow-id}
+
+虽然不是必需的，但我们建议提供您自己的 [Workflow Id](/workflow-execution/workflowid-runid#workflow-id)，将其映射到业务流程或业务实体标识符，例如订单标识符或客户标识符。
+
+使用 [`WorkflowOptions::withTaskQueue()`](https://php.temporal.io/classes/Temporal-Client-WorkflowOptions.html#method_withWorkflowId) 在 Client 代码中使用 Workflow 存根设置 Workflow Id。
+
+```php
+$stub = $workflowClient->newWorkflowStub(
+    YourWorkflowInterface::class,
+    WorkflowOptions::new()
+        ->withWorkflowId("Workflow-Id"),
+);
+```
+
+### 如何获取 Workflow 执行的结果 {#get-workflow-results}
+
+如果启动 Workflow 执行的调用成功，您将可以访问 Workflow 执行的 Run Id。
+
+Workflow Id、Run Id 和 Namespace 可用于在系统中唯一标识 Workflow 执行并获取其结果。
+
+可以阻塞进度以获取结果（同步执行）或在其他时间点获取结果（异步执行）。
+
+在 Temporal 平台中，使用 Query 作为访问 Workflow 执行状态和结果的首选方法也是可以接受的。
+
+如果您需要等待异步启动后的 Workflow 完成，请对 `WorkflowRun::getResult()` 方法进行阻塞调用。
+
+```php
+$stub = $workflowClient->newWorkflowStub(YourWorkflowInterface::class);
+$run = $workflowClient->start($stub, 'fromID', 'toID', 'refID', 1000);
+
+var_dump($run->getResult());
+```
+
+对于非类型化 Workflow 存根，您可以使用 [`WorkflowStub::getResult()`](https://php.temporal.io/classes/Temporal-Workflow-WorkflowRunInterface.html#method_getResult) 方法：
+
+```php
+$stub = $workflowClient->newUntypedWorkflowStub('account.transfer');
+$workflowClient->start($stub, 'fromID', 'toID', 'refID', 1000);
+
+var_dump($stub->getResult(timeout: 5.5));
+```
+
+请注意，您可以为 `getResult()` 方法指定超时（以秒为单位）。
+如果 Workflow 未在指定时间内完成，将抛出 `TimeoutException`。
+请参阅[限制所有 RPC 调用](#configure-rpc-timeout)部分。
+
+## 高级连接选项 {#advanced-connection-options}
+
+在 PHP 中，以阻塞模式处理资源是常见做法。
+长时间阻塞会很快耗尽可用 worker 池并导致应用程序故障。
+
+本节介绍使用 Temporal Client API 时的 PHP SDK 功能和配置示例。
+
+### 连接
+
+PHP SDK 中的 gRPC 连接默认是惰性的，这意味着它们在第一次调用之前不会建立。
+要强制建立到 Temporal Service 的连接，您可以调用 [`ConnectionInterface::connect()`](https://php.temporal.io/classes/Temporal-Client-GRPC-Connection-ConnectionInterface.html#method_connect) 或 [`ServiceClient::getServerCapabilities()`](https://php.temporal.io/classes/Temporal-Client-GRPC-ServiceClientInterface.html#method_getServerCapabilities) 方法。
+
+```php
+// ...
+$serviceClient->getConnection()->connect(timeout: 10);
+
+// 或者
+$serviceClient->getServerCapabilities();
+```
+
+如果由于某种原因建立的连接断开，SDK 将自动尝试恢复连接，并考虑配置的重试策略。
+
+### 重试策略 {#configure-rpc-retry-policy}
+
+每当客户端连接到服务器失败时，会生成带有状态码的错误。
+如果状态码是 `UNKNOWN`、`UNAVAILABLE` 或 `RESOURCE_EXHAUSTED`，客户端将进行另一次连接尝试。
+默认情况下，尝试次数是无限的，间隔将在 0.5 到 100 秒之间，backoff 系数为 2。
+这意味着客户端可能会被阻塞，直到通过无限次尝试建立到服务器的连接。
+
+如果您想更改默认行为，请在创建客户端服务时使用 `withRetryPolicy()` 方法：
+
+```php
+use Temporal\Client\Common\RpcRetryOptions;
+use Temporal\Client\GRPC\ServiceClient;
+use Temporal\Client\WorkflowClient;
+
+$serviceClient = ServiceClient::create('localhost:7233');
+$workflowClient = WorkflowClient::create($serviceClient)
+    ->withRetryOptions(
+        RpcRetryOptions::new()
+            ->withMaximumAttempts(10)
+            ->withInitialInterval('1 second')   // 第一次重试将在 1 秒后
+            ->withBackoffCoefficient(2.5)       // 每次下一次重试时间将乘以 2.5
+            ->withMaximumInterval('20 seconds') // 尝试之间的最大间隔
+            ->withMaximumJitterCoefficient(0.2) // 实际重试时间可以是计算时间的 +/- 20%
+    );
+```
+
+### RPC 超时 {#configure-rpc-timeout}
+
+当客户端调用服务的 RPC 时，没有等待响应的默认时间限制。这可能导致代码调用 `$result = $workflowHandle->getResult();` 阻塞 PHP worker 直到 Workflow 完成。在某些情况下，这不是所需的行为，可能需要为等待 RPC 完成设置合理的超时。
+
+使用 `withTimeout()` 方法构建具有所有 RPC 调用的超时的客户端。
+
+```php
+use Temporal\Client\GRPC\ServiceClient;
+use Temporal\Client\WorkflowClient;
+
+$serviceClient = ServiceClient::create('localhost:7233');
+$workflowClient = WorkflowClient::create($serviceClient)
+    ->withTimeout(5.75);
+
+// 创建 Workflow 存根
+$stub = $workflowClient->newWorkflowStub(AccountTransferWorkflowInterface::class);
+
+// 如果 Workflow 未在 5.75 秒内完成，将抛出 TimeoutException
+$result = $stub->transfer('fromID', 'toID', 'refID', 1000);
+```
+
+:::note
+
+`withTimeout()` 方法是不可变的。
+如果您需要更改单个操作的超时，请从现有客户端创建具有特定超时的新客户端：`$newClient = $workflowClient->withTimeout(0);`（`0` 表示无超时）。
+
+:::

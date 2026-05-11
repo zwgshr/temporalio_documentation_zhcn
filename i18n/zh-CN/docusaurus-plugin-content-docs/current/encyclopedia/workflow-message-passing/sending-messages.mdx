@@ -1,0 +1,211 @@
+---
+id: sending-messages
+title: 发送信号、查询和更新
+sidebar_label: 发送信号、查询和更新
+description: 信号、查询和更新促进与工作流执行的交互。
+slug: /sending-messages
+tags:
+- Concepts
+- Signals
+- Queries
+- Updates
+- Messages
+keywords:
+- temporal workflow signals
+- temporal workflow queries
+- temporal workflow updates
+- temporal workflow execution
+- message passing temporal
+- signal-with-start temporal
+- temporal query handler
+- temporal signal handler
+- temporal update handler
+- temporal update validator
+- temporal message passing
+- workflow state temporal
+- synchronous operation temporal
+- asynchronous request temporal
+- temporal service events
+- temporal client methods
+- temporal sdk message passing
+---
+
+import { RelatedReadContainer, RelatedReadItem } from '@site/src/components';
+
+本节将帮助您编写向工作流发送消息的客户端，包括：
+
+- [发送信号](#sending-signals)
+- [发送更新](#sending-updates)
+- [发送查询](#sending-queries)
+
+### 发送信号 {#sending-signals}
+
+您可以从任何 Temporal Client、Temporal CLI 发送信号，或者可以从另一个工作流向一个工作流发送信号。
+
+您也可以使用 Signal-With-Start 来惰性初始化工作流，同时发送信号。
+
+#### 从 Temporal Client 或 CLI 发送信号
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/cli/workflow#signal" text="使用 Temporal CLI 发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/go/workflows/message-passing#send-signal-from-client" text="使用 Go SDK 发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/message-passing#send-signal-from-client" text="使用 Java SDK 发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/message-passing#send-signal-from-client" text="使用 PHP SDK 发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/message-passing#send-signal-from-client" text="使用 Python SDK 发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/message-passing#send-signal-from-client" text="使用 TypeScript SDK 发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/message-passing#send-signal-from-client" text="使用 .NET SDK 发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/ruby/workflows/message-passing#signals" text="使用 Ruby SDK 发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/message-passing#signals" text="使用 Rust SDK 发送信号" archetype="feature-guide" />
+</RelatedReadContainer>
+
+#### 从一个工作流向另一个工作流发送信号
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/go/workflows/message-passing#send-signal-from-workflow" text="使用 Go SDK 从工作流发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/message-passing#send-signal-from-workflow" text="使用 Java SDK 从工作流发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/message-passing#send-signal-from-workflow" text="使用 PHP SDK 从工作流发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/message-passing#send-signal-from-workflow" text="使用 Python SDK 从工作流发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/message-passing#send-signal-from-workflow" text="使用 TypeScript SDK 从工作流发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/message-passing#send-signal-from-workflow" text="使用 .NET SDK 从工作流发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/ruby/workflows/message-passing#send-signal-from-workflow" text="使用 Ruby SDK 从工作流发送信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/message-passing#from-a-workflow" text="使用 Rust SDK 从工作流发送信号" archetype="feature-guide" />
+</RelatedReadContainer>
+
+#### Signal-With-Start {#signal-with-start}
+
+Signal-With-Start 是惰性初始化工作流的绝佳工具。当您发送此操作时，如果存在具有给定工作流 ID 的运行工作流执行，它将被发送信号。否则，启动一个新的工作流执行并立即发送信号。
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/go/workflows/message-passing#signal-with-start" text="使用 Go SDK 的 Signal-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/message-passing#signal-with-start" text="使用 Java SDK 的 Signal-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/message-passing#signal-with-start" text="使用 PHP SDK 的 Signal-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/message-passing#signal-with-start" text="使用 Python SDK 的 Signal-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/message-passing#signal-with-start" text="使用 TypeScript SDK 的 Signal-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/message-passing#signal-with-start" text="使用 .NET SDK 的 Signal-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/ruby/workflows/message-passing#signal-with-start" text="使用 Ruby SDK 的 Signal-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/message-passing#signal-with-start" text="使用 Rust SDK 的 Signal-With-Start" archetype="feature-guide" />
+</RelatedReadContainer>
+
+### 发送更新 {#sending-updates}
+
+:::note
+
+要使用 v1.25.0 之前版本中的工作流更新功能，必须手动启用。
+
+设置 [frontend.enableUpdateWorkflowExecution](https://github.com/temporalio/temporal/blob/main/common/dynamicconfig/constants.go) 和 [frontend.enableUpdateWorkflowExecutionAsyncAccepted](https://github.com/temporalio/temporal/blob/main/common/dynamicconfig/constants.go) 动态配置值为 `true`。
+
+例如，使用 Temporal CLI，运行以下命令：
+
+```command
+temporal server start-dev --dynamic-config-value frontend.enableUpdateWorkflowExecution=true
+temporal server start-dev --dynamic-config-value frontend.enableUpdateWorkflowExecutionAsyncAccepted=true
+```
+
+:::
+
+更新可以从 Temporal Client 或 Temporal CLI 发送到工作流执行。此调用是同步的，将调用相应的更新处理程序。如果您宁愿发出异步请求，应该使用信号。
+
+在大多数语言中（Go 除外），您可以调用 `executeUpdate` 来完成更新并获取其结果。
+
+或者，要启动更新，您可以调用 `startUpdate` 并传入工作流更新阶段作为参数。您有两个选择来决定等待什么：
+
+- Accepted - 等待直到联系到 Worker，这确保更新被持久化。更多信息请参阅 [更新验证器](/handling-messages#update-validators)。
+- Completed - 等待处理程序完成并返回结果。（这等同于 `executeUpdate`。）
+
+开始调用将给您一个句柄，您可以使用它来追踪更新，确定它是否被 Accepted，并最终获取其结果或错误。
+
+如果您想将更新发送到另一个工作流（如子工作流），您应该在活动内执行此操作，并像平常一样使用 Temporal Client。
+
+工作流执行运行期间可能发生的更新总数有限制，同时工作流执行可能有的进行中更新的数量也有限制。
+使用 [更新验证器](/handling-messages#update-validators) 和 [更新 ID](/handling-messages#exactly-once-message-processing) 保持在 [Cloud](/cloud/limits#per-workflow-execution-update-limits) 和 [Self-Hosted](/self-hosted-guide/defaults) 两种系统限制内。
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/go/workflows/message-passing#send-update-from-client" text="在 Go 中发送更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/message-passing#send-update-from-client" text="在 Java 中发送更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/message-passing#send-update-from-client" text="在 PHP 中发送更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/message-passing#send-update-from-client" text="在 Python 中发送更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/message-passing#send-update-from-client" text="在 TypeScript 中发送更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/message-passing#send-update-from-client" text="在 .NET 中发送更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/ruby/workflows/message-passing#send-update-from-client" text="在 Ruby 中发送更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/message-passing#send-update-from-client" text="在 Rust 中发送更新" archetype="feature-guide" />
+</RelatedReadContainer>
+
+#### Update-With-Start {#update-with-start}
+
+:::tip
+
+对于开源服务器用户，推荐使用 [Temporal Server 版本 1.28](https://github.com/temporalio/temporal/releases/tag/v1.28.0)。
+
+:::
+
+Update-with-Start 发送更新请求，必要时启动工作流。
+必须指定 [`WorkflowIDConflictPolicy`](https://docs.temporal.io/workflow-execution/workflowid-runid#workflow-id-conflict-policy)。
+工作流 ID 和更新 ID 可用作幂等键，如下所示：
+
+- 如果工作流存在且您提供了更新 ID，并且更新存在于最新工作流 Run 中，则 Update-With-Start 附加到现有更新（无论 `WorkflowIDConflictPolicy` 如何）
+  - 如果工作流已关闭，则仅在更新已完成时才附加
+- 否则，它使用 [`WorkflowIDConflictPolicy`](https://docs.temporal.io/workflow-execution/workflowid-runid#workflow-id-conflict-policy) 和 [`WorkflowIDReusePolicy`](https://docs.temporal.io/workflow-execution/workflowid-runid#workflow-id-reuse-policy) 照常确定是否启动工作流，然后立即启动新更新。
+
+Update-With-Start 非常适合延迟敏感用例：
+
+- **惰性初始化** -
+  无需进行单独的启动工作流和更新工作流调用，Update-With-Start 允许您在一轮中一起发送它们。
+  例如，购物车可以使用 Update-With-Start 建模。
+  更新让您可以从购物车添加和删除商品。
+  Update-With-Start 让客户开始购物，无论购物车已存在还是他们刚刚开始购物。
+  它确保由工作流执行建模的购物车在应用更改车内商品状态的任何更新之前存在。
+  为此模式将您的 `WorkflowIDConflictPolicy` 设置为 `USE_EXISTING`。
+- **早期返回** -
+  使用 Update-With-Start，您可以开始一个新的工作流执行并同步接收响应，而工作流执行继续运行到完成。
+  例如，您可以使用 Update-With-Start 对付款流程进行建模。
+  这允许您将付款验证结果同步发送回客户端，而交易工作流继续在后台运行。
+  为此模式将您的 `WorkflowIDConflictPolicy` 设置为 `FAIL` 并使用唯一更新 ID，如果您想断言它不重用现有工作流。
+
+:::caution
+
+与 Signal-with-Start 不同 - Update-With-Start _不是_ 原子的。
+如果无法传递更新（例如，由于没有运行的 Worker 可用），仍然会启动一个新的工作流执行。
+SDK 将重试 Update-With-Start 请求，但不保证更新会成功。
+
+:::
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/go/workflows/message-passing#update-with-start" text="使用 Go SDK 的 Update-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/message-passing#update-with-start" text="使用 Java SDK 的 Update-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/message-passing#update-with-start" text="使用 PHP SDK 的 Update-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/message-passing#update-with-start" text="使用 Python SDK 的 Update-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/message-passing#update-with-start" text="使用 TypeScript SDK 的 Update-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/message-passing#update-with-start" text="使用 .NET SDK 的 Update-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/ruby/workflows/message-passing#update-with-start" text="使用 Ruby SDK 的 Update-With-Start" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/message-passing#update-with-start" text="使用 Rust SDK 的 Update-With-Start" archetype="feature-guide" />
+</RelatedReadContainer>
+
+### 发送查询 {#sending-queries}
+
+查询可以从 Temporal Client 或 Temporal CLI 发送到工作流执行——即使该工作流已执行完成。此调用是同步的，将调用相应的查询处理程序。
+您也可以发送内置的"堆栈跟踪查询"进行调试。
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/cli/workflow#query" text="使用 Temporal CLI 发送查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/go/workflows/message-passing#send-query" text="使用 Go SDK 发送查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/message-passing#send-query" text="使用 Java SDK 发送查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/message-passing#send-query" text="使用 PHP SDK 发送查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/message-passing#send-query" text="使用 Python SDK 发送查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/message-passing#send-query" text="使用 TypeScript SDK 发送查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/message-passing#send-query" text="使用 .NET SDK 发送查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/ruby/workflows/message-passing#send-query" text="使用 Ruby SDK 发送查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/message-passing#send-query" text="使用 Rust SDK 发送查询" archetype="feature-guide" />
+</RelatedReadContainer>
+
+#### 堆栈跟踪查询 {#stack-trace-query}
+
+在许多 SDK 中，Temporal Client 公开一个预定义的 `__stack_trace` 查询，返回该工作流执行拥有的所有线程的调用栈。
+这是在生产中对工作流执行进行故障排除的好方法。
+例如，如果工作流执行在某状态卡住的时间比预期长，您可以发送 `__stack_trace` 查询返回当前调用栈。
+`__stack_trace` 查询名称不需要在工作流代码中进行特殊处理。
+
+:::note
+
+堆栈跟踪查询仅适用于运行中的工作流执行。
+
+:::

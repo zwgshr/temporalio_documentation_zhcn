@@ -1,0 +1,560 @@
+---
+id: message-passing
+title: Workflow 消息传递 - Go SDK
+sidebar_label: 消息
+description: 使用 Temporal Go SDK 进行查询、信号和更新开发。
+toc_max_heading_level: 3
+keywords:
+  - temporal go signals
+  - send signal from client
+  - send signal from workflow
+  - signal with start
+  - workflow queries
+  - sending queries
+  - workflow updates
+  - dynamic workflows
+  - dynamic activities
+  - dynamic signals
+  - dynamic queries
+tags:
+  - Workflows
+  - 消息
+  - 信号
+  - 查询
+  - 更新
+  - Go SDK
+  - Temporal SDKs
+---
+
+Workflow 可以像有状态的 Web 服务一样运行，接收消息：查询、信号和更新。
+Workflow 实现通过处理程序方法定义这些端点，这些方法可以 对传入的查询和更新做出反应，并通过信号通道。
+Temporal Client 使用消息来读取 Workflow 状态并控制其执行。
+有关此主题的概述，请参阅 [Workflow 消息传递](/encyclopedia/workflow-message-passing)。
+本页介绍 Temporal Go SDK 的这些功能。
+
+## 处理消息 {#handling-messages}
+
+:::info
+以下代码是一个工作消息传递[示例](https://github.com/temporalio/samples-go/tree/message-passing/message-passing-intro)的一部分。
+:::
+
+编写消息处理程序时遵循以下指南：
+
+- 消息中发送的值以及消息处理程序和主 Workflow 函数的返回值必须[可序列化](/dataconversion)。
+- 优先使用单个结构而不是多个输入参数。
+  这允许你添加字段而无需更改调用签名。
+
+### 查询处理程序 {#queries}
+
+[查询](/sending-messages#sending-queries) 是检索 Workflow 执行状态的同步操作：
+
+```go
+type Language string
+
+const Chinese Language = "chinese"
+const English Language = "english"
+const French Language = "french"
+const Spanish Language = "spanish"
+const Portuguese Language = "portuguese"
+
+const GetLanguagesQuery = "GetLanguages"
+
+type GetLanguagesInput struct {
+	IncludeUnsupported bool
+}
+
+func GreetingWorkflow(ctx workflow.Context) (string, error) {
+    ...
+    greeting := map[Language]string{English: "Hello", Chinese: "你好，世界"}
+    err := workflow.SetQueryHandler(ctx, GetLanguagesQuery, func(input GetLanguagesInput) ([]Language, error) {
+        // 👉 A Query handler returns a value: it can inspect but must not mutate the Workflow state.
+        if input.IncludeUnsupported {
+            return []Language{Chinese, English, French, Spanish, Portuguese}, nil
+        } else {
+            // Range over map is a nondeterministic operation.
+            // It is OK to have a non-deterministic operation in a query function.
+            //workflowcheck:ignore
+            return maps.Keys(greeting), nil
+        }
+    })
+    ...
+}
+```
+
+- 使用 [`SetQueryHandler`](https://pkg.go.dev/go.temporal.io/sdk/workflow#SetQueryHandler) 设置一个按名称监听查询的查询处理程序。
+- 处理程序必须是一个返回两个值的函数：一个可序列化的结果和一个错误。
+- 你不能在查询处理程序中执行异步操作，例如执行 Activity。
+
+### 信号通道 {#signals}
+
+[信号](/sending-messages#sending-signals) 是发送到正在运行的 Workflow 执行以更改其状态和控制其流程的异步消息。
+通过从其通道接收来处理信号消息：
+
+```go
+const ApproveSignal = "approve"
+
+type ApproveInput struct {
+	Name string
+}
+
+func GreetingWorkflow(ctx workflow.Context) error {
+    logger := workflow.GetLogger(ctx)
+	approverName := ""
+	...
+	// Block until the language is approved
+	var approveInput ApproveInput
+	workflow.GetSignalChannel(ctx, ApproveSignal).Receive(ctx, &approveInput)
+	approverName = approveInput.Name
+	logger.Info("Received approval", "Approver", approverName)
+	...
+}
+```
+
+- 将信号的名称传递给 [`GetSignalChannel`](https://pkg.go.dev/go.temporal.io/sdk/workflow#GetSignalChannel) 以获取监听该类型信号的信号通道。
+
+或者，你可能希望 Workflow 继续进行并且仍然能够处理外部信号。
+
+```go
+func YourWorkflowDefinition(ctx workflow.Context, param YourWorkflowParam) error {
+   var signal MySignal
+   signalChan := workflow.GetSignalChannel(ctx, "your-signal-name")
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		for {
+			selector := workflow.NewSelector(ctx)
+			selector.AddReceive(signalChan, func(c workflow.ReceiveChannel, more bool) {
+				c.Receive(ctx, &signal)
+			})
+			selector.Select(ctx)
+		}
+	})
+   // You could now submit an activity; any signals will still be received while the activity is pending.
+}
+```
+
+在上面的例子中，Workflow 代码使用 `workflow.GetSignalChannel` 打开一个用于信号类型的 `workflow.Channel`（由信号名称标识）。
+
+- 在完成 Workflow 或使用[继续为新](/develop/go/workflows/continue-as-new)之前，请确保对信号通道进行异步排空。
+  否则，信号会丢失。
+  [批量滑动窗口](https://github.com/temporalio/samples-go/tree/main/batch-sliding-window)示例包含一个示例：
+- 延迟调用 `workflow.GetSignalChannel` 直到完成处理信号通道所需的 Workflow 初始化完成。
+  这是安全的，因为 SDK 在没有为它们创建通道时会缓冲信号。
+
+```go
+reportCompletionChannel := workflow.GetSignalChannel(ctx, "ReportCompletion")
+// Drain signals async
+for {
+	var recordId int
+	ok := reportCompletionChannel.ReceiveAsync(&recordId)
+	if !ok {
+		break
+	}
+	s.recordCompletion(ctx, recordId)
+}
+```
+
+### 更新处理程序和验证器 {#updates}
+
+[更新](/sending-messages#sending-updates) 是发送到正在运行的 Workflow 执行的可追踪同步请求。
+它可以更改 Workflow 状态、控制其流程并返回结果。
+发送者必须等待 Worker 接受或拒绝更新。
+发送者可能进一步等待接收返回值或在出现问题时接收异常：
+
+```go
+type Language string
+
+const SetLanguageUpdate = "set-language"
+
+func GreetingWorkflow(ctx workflow.Context) error {
+	language := English
+
+	err = workflow.SetUpdateHandlerWithOptions(ctx, SetLanguageUpdate, func(ctx workflow.Context, newLanguage Language) (Language, error) {
+		// 👉 An Update handler can mutate the Workflow state and return a value.
+		var previousLanguage Language
+		previousLanguage, language = language, newLanguage
+		return previousLanguage, nil
+	}, workflow.UpdateHandlerOptions{
+		Validator: func(ctx workflow.Context, newLanguage Language) error {
+			if _, ok := greeting[newLanguage]; !ok {
+				// 👉 In an Update validator you return any error to reject the Update.
+				return fmt.Errorf("%s unsupported language", newLanguage)
+			}
+			return nil
+		},
+	})
+  ...
+}
+```
+
+- 使用 [workflow.SetUpdateHandler](https://pkg.go.dev/go.temporal.io/sdk/workflow#SetUpdateHandler) 或 [workflow.SetUpdateHandlerWithOptions](https://pkg.go.dev/go.temporal.io/sdk/workflow#SetUpdateHandlerWithOptions) 为给定名称注册更新处理程序。
+- 处理程序必须是一个将 `workflow.Context` 作为其第一个参数的函数。
+- 该函数可以返回带有错误的可序列化值或仅返回错误。
+
+- 关于验证器：
+  - 使用验证器在更新写入历史之前拒绝更新。
+    验证器始终是可选的。
+    如果你不需要拒绝更新，则不需要验证器。
+  - 要设置验证器，请在调用 [workflow.SetUpdateHandlerWithOptions](https://pkg.go.dev/go.temporal.io/sdk/workflow#SetUpdateHandlerWithOptions) 时在 [workflow.UpdateHandlerOptions](https://pkg.go.dev/go.temporal.io/sdk@v1.29.1/internal#UpdateHandlerOptions) 中传递验证器函数。
+    验证器必须是一个接受与处理程序相同参数类型并返回单个错误类型值的函数。
+
+- 接受和拒绝带有验证器的更新：
+  - 要拒绝更新，你必须在验证器中返回错误或 panic。
+    Workflow 的 `WorkflowPanicPolicy` 决定如何处理处理程序内部的 panic。
+  - 没有验证器时，更新始终被接受。
+- 验证器和事件历史：
+  - 无论接受是自动的还是由于验证器函数未抛出错误或 panic，`WorkflowExecutionUpdateAccepted` 事件都会被写入历史。
+  - 当验证器抛出错误时，更新被拒绝，`WorkflowExecutionUpdateAccepted` _不会_添加到事件历史中。
+    调用者收到"更新失败"错误。
+
+- 使用 [`workflow.GetCurrentUpdateInfo`](https://pkg.go.dev/go.temporal.io/sdk/workflow#GetCurrentUpdateInfo) 获取有关当前更新的信息。
+  这包括更新 ID，在使用继续为新时对去重很有用：请参阅[确保你的消息只处理一次](/handling-messages#exactly-once-message-processing)。
+- 更新处理程序可以使用 Activity、子 Workflow、耐久的 [workflow.Sleep](https://pkg.go.dev/go.temporal.io/sdk/workflow#Sleep) 计时器、[`workflow.Await`](https://pkg.go.dev/go.temporal.io/sdk/workflow#Await) 条件等。
+  请参阅[阻塞处理程序](#blocking-handlers)和[Workflow 消息传递](/encyclopedia/workflow-message-passing)获取安全使用指南。
+- 延迟调用 [`workflow.SetUpdateHandler`](https://pkg.go.dev/go.temporal.io/sdk/workflow#SetUpdateHandler) 直到完成更新处理程序所需的 Workflow 初始化完成。
+  这是安全的，因为 SDK 在没有为它们注册处理程序时会缓冲消息。
+  请注意 [`workflow.SetUpdateHandler`](https://pkg.go.dev/go.temporal.io/sdk/workflow#SetUpdateHandler) 会立即调用具有匹配类型的缓冲更新的处理程序。
+  这可能导致不同类型消息的乱序处理。
+
+## 发送消息 {#send-messages}
+
+要发送查询、信号或更新，你可以在 Temporal [Client](https://pkg.go.dev/go.temporal.io/sdk/client#Client) 上调用方法。
+要检查发送消息时所需的参数类型——以及查询和更新的返回类型——请参阅 Workflow 定义中相应的处理程序方法。
+
+:::warning 使用继续为新和更新
+
+- Temporal _不支持_在更新处理程序中使用继续为新功能。
+- 在使用继续为新之前完成所有处理程序_。
+- 像完成或失败 Workflow 执行一样，从主 Workflow 函数使用继续为新。
+
+:::
+
+### 发送查询 {#send-query}
+
+查询是从 Temporal Client 发送的。
+
+使用 [`Client.QueryWorkflow`](https://pkg.go.dev/go.temporal.io/sdk/client#Client.QueryWorkflow) 或 [`Client.QueryWorkflowWithOptions`](https://pkg.go.dev/go.temporal.io/sdk/client#Client.QueryWorkflowWithOptions)。
+
+```go
+// ...
+supportedLangResult, err := temporalClient.QueryWorkflow(context.Background(), we.GetID(), we.GetRunID(), message.GetLanguagesQuery, message.GetLanguagesInput{IncludeUnsupported: false})
+if err != nil {
+    log.Fatalf("Unable to query workflow: %v", err)
+}
+var supportedLang []message.Language
+err = supportedLangResult.Get(&supportedLang)
+if err != nil {
+    log.Fatalf("Unable to get query result: %v", err)
+}
+log.Println("Supported languages:", supportedLang)
+// ...
+```
+
+- 发送查询不会向 Workflow 的事件历史添加事件。
+
+- 你可以在 Namespace 的 Workflow 保留期内向关闭的 Workflow 执行发送查询。
+  这包括已完成、失败或超时的 Workflow。
+  不支持查询已终止的 Workflow。
+
+- Worker 必须在线并轮询任务队列才能处理查询。
+
+### 发送信号 {#send-signal}
+
+你可以从 Temporal Client 或从另一个 Workflow 执行向 Workflow 执行发送信号。
+但是，你只能向尚未关闭的 Workflow 执行发送信号。
+
+#### 从 Client 发送信号 {#send-signal-from-client}
+
+使用 [`Client.SignalWorkflow`](https://pkg.go.dev/go.temporal.io/sdk/client#Client.SignalWorkflow)。
+
+传入 [Workflow Id](/workflow-execution/workflowid-runid#workflow-id) 和 [Run Id](/workflow-execution/workflowid-runid#run-id) 以唯一标识 Workflow 执行。
+如果只提供 Workflow Id（将 Run Id 参数提供为空字符串），则运行的 Workflow 执行会接收信号。
+
+```go
+// ...
+err = temporalClient.SignalWorkflow(context.Background(), we.GetID(), we.GetRunID(), message.ApproveSignal, message.ApproveInput{Name: ""})
+if err != nil {
+    log.Fatalf("Unable to signal workflow: %v", err)
+}
+// ...
+```
+
+- 调用在服务器接受信号时返回；它_不_等待信号传送到 Workflow 执行。
+
+- [WorkflowExecutionSignaled](/references/events#workflowexecutionsignaled) 事件出现在 Workflow 的事件历史中。
+
+#### 从 Workflow 发送信号 {#send-signal-from-workflow}
+
+Workflow 可以向另一个 Workflow 发送信号，在这种情况下称为外部信号。
+
+```go
+// ...
+func YourWorkflowDefinition(ctx workflow.Context, param YourWorkflowParam) error {
+  ...
+  signal := MySignal {
+    Message: "Some important data",
+  }
+  err :=  workflow.SignalExternalWorkflow(ctx, "some-workflow-id", "", "your-signal-name", signal).Get(ctx, nil)
+  if err != nil {
+    // ...
+  }
+// ...
+}
+```
+
+当发送外部信号时：
+
+- [SignalExternalWorkflowExecutionInitiated](/references/events#signalexternalworkflowexecutioninitiated) 事件出现在发送者的事件历史中。
+- [WorkflowExecutionSignaled](/references/events#workflowexecutionsignaled) 事件出现在接收者的事件历史中。
+
+#### Signal-With-Start {#signal-with-start}
+
+Signal-With-Start 从 Client 使用。
+它需要一个 Workflow Id、Workflow 参数、信号名称和信号参数。
+
+如果存在具有给定 Workflow Id 的正在运行的 Workflow，则会向其发送信号。如果不存在，则会启动一个新的 Workflow 并立即向其发送信号。
+
+使用 [`Client.SignalWithStartWorkflow`](https://pkg.go.dev/go.temporal.io/sdk/client#Client.SignalWithStartWorkflow) API 启动 Workflow 执行（如果未运行）并同时向其传递信号。
+
+因为 Workflow 执行可能不存在，此 API 不接受 Run Id 作为参数
+
+```go
+// ...
+signal := MySignal {
+  Message: "Some important data",
+}
+err = temporalClient.SignalWithStartWorkflow(context.Background(), "your-workflow-id", "your-signal-name", signal)
+if err != nil {
+	log.Fatalln("Error sending the Signal", err)
+	return
+}
+```
+
+### 发送更新 {#send-update-from-client}
+
+更新是一种同步阻塞调用，可以更改 Workflow 状态、控制其流程并返回结果。
+
+发送更新的 Client 必须等待 Server 将更新传送到 Worker。
+Worker 必须可用且响应迅速。
+使用上下文设置超时为客户端等待响应提供硬限制。
+如果你需要在 Server 收到请求后立即获得响应，请改用信号。
+
+- 当 Worker 确认更新通过验证时，`WorkflowExecutionUpdateAccepted` 被添加到事件历史。
+- 当 Worker 确认更新已完成时，`WorkflowExecutionUpdateCompleted` 被添加到事件历史。
+
+使用 [`Client.UpdateWorkflow`](https://pkg.go.dev/go.temporal.io/sdk/client#Client.UpdateWorkflow) API 向 Workflow 执行发送更新。
+
+你必须提供 Workflow Id，但指定 Run Id 是可选的。
+如果你只提供 Workflow Id（并将 Run Id 参数提供为空字符串），则运行的 Workflow 执行会接收更新。
+
+调用 `UpdateWorkflow()` 时必须提供 `WaitForStage`。
+此参数控制返回句柄之前更新必须达到的阶段：
+
+- 如果 `WaitForStage` 设置为 `WorkflowUpdateStageCompleted`，则在更新完成后返回句柄。
+- 如果 `WaitForStage` 设置为 `WorkflowUpdateStageAccepted`，则在更新被接受后返回句柄（即验证器运行后，如果存在验证器）。
+
+你不能直接从一个 Workflow 向另一个发送更新。如果你需要跨 Workflow 发送更新（如子 Workflow），请使用 Activity。
+
+```go
+ctxWithTimeout, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+defer cancel()
+
+updateHandle, err := temporalClient.UpdateWorkflow(ctxWithTimeout, client.UpdateWorkflowOptions{
+    WorkflowID:   we.GetID(),
+    RunID:        we.GetRunID(),
+    UpdateName:   message.SetLanguageUpdate,
+    WaitForStage: client.WorkflowUpdateStageAccepted,
+    Args:         []interface{}{message.Chinese},
+})
+if err != nil {
+    log.Fatalf("Unable to update workflow: %v", err)
+}
+
+var previousLang message.Language
+err = updateHandle.Get(ctxWithTimeout, &previousLang)
+if err != nil {
+    log.Fatalf("Unable to get update result: %v", err)
+}
+```
+
+#### Update-With-Start {#update-with-start}
+
+:::tip
+
+对于开源服务器用户，建议使用 Temporal Server 版本 [Temporal Server 版本 1.28](https://github.com/temporalio/temporal/releases/tag/v1.28.0)。
+
+:::
+
+[Update-with-Start](/sending-messages#update-with-start) 让你
+[发送更新](/develop/go/workflows/message-passing#send-update-from-client) 检查是否存在具有该 ID 的已运行 Workflow：
+
+- 如果 Workflow 存在，则处理更新。
+- 如果 Workflow 不存在，则使用给定 ID 启动新的 Workflow 执行，并在主 Workflow 方法开始执行之前处理更新。
+
+使用 [`Client.UpdateWithStartWorkflow`](https://pkg.go.dev/go.temporal.io/sdk/client#Client.UpdateWithStartWorkflow) API 调用。
+它一旦达到请求的更新等待阶段或提供的上下文超时就返回；
+使用 [`WorkflowUpdateHandle`](https://pkg.go.dev/go.temporal.io/sdk/client#WorkflowUpdateHandle) 检索更新的结果。
+
+你需要提供：
+
+- [`StartWorkflowOptions`](https://pkg.go.dev/go.temporal.io/sdk/internal#StartWorkflowOptions)。
+  [Workflow Id 冲突策略](/workflow-execution/workflowid-runid#workflow-id-conflict-policy)是必需的。
+  选择"使用现有"并使用幂等更新处理程序以确保你的代码在 Client 失败的情况下可以重新执行。
+  并非所有 `StartWorkflowOptions` 都允许。
+  例如，指定 Cron 计划将导致错误。
+  有关更多详细信息，请参阅 [API 文档](https://pkg.go.dev/go.temporal.io/sdk/internal#StartWorkflowOptions)。
+
+- [`UpdateWorkflowOptions`](https://pkg.go.dev/go.temporal.io/sdk/internal#UpdateWorkflowOptions)。
+  与[更新 Workflow](/develop/go/workflows/message-passing#send-update-from-client) 相同，必须指定更新名称和更新等待阶段。
+  对于 Update-with-Start，Workflow Id 是可选的。
+  指定时，Id 必须与 `StartWorkflowOptions` 中使用的 Id 匹配。
+  因为运行的 Workflow 执行可能不存在，所以你不能设置 Run Id。
+
+- [`Client.NewWithStartWorkflowOperation`](https://pkg.go.dev/go.temporal.io/sdk/client#Client.NewWithStartWorkflowOperation)。
+  指定 workflow options、方法和参数。
+  请注意，`WithStartWorkflowOperation` 只能使用一次。
+  重复使用先前使用的操作会导致 `UpdateWithStartWorkflow` 返回错误。
+
+以下示例显示创建、配置和使用 UpdateWithStart：
+
+```go
+ctxWithTimeout, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+defer cancel()
+
+workflowOptions := client.StartWorkflowOptions{
+    ID:                       "some-workflow-id",
+    TaskQueue:                "some-task-queue",
+    WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
+}
+
+updateOptions := client.UpdateWorkflowOptions{
+    UpdateName:   message.SetLanguageUpdate,
+    WaitForStage: client.WorkflowUpdateStageCompleted,
+}
+
+startWorkflowOp := temporalClient.NewWithStartWorkflowOperation(workflowOptions, MyWorkflow)
+updateHandle, err := temporalClient.UpdateWithStartWorkflow(
+	ctxWithTimeout,
+	client.UpdateWithStartWorkflowOptions{
+        StartWorkflowOperation: startWorkflowOp,
+        UpdateOptions:          updateOptions,
+    })
+if err != nil {
+    log.Fatalf("Unable to execute update-with-start: %v", err)
+}
+
+var previousLang message.Language
+err = updateHandle.Get(ctxWithTimeout, &previousLang)
+if err != nil {
+    log.Fatalf("Unable to obtain update result: %v", err)
+}
+
+workflowRun, err := startWorkflowOp.Get(ctxWithTimeout)
+if err != nil {
+    log.Fatalf("Unable to obtain workflow run: %v", err)
+}
+```
+
+更多示例，请参阅 [Go 提前返回模式示例](https://github.com/temporalio/samples-go/tree/main/early-return)。
+
+## 消息处理程序模式 {#message-handler-patterns}
+
+本节介绍常见的写操作，如信号和更新处理程序。
+它不适用于纯读操作，如查询或更新验证器。
+
+:::tip
+
+有关其他信息，请参阅[将工作注入主 Workflow](/handling-messages#injecting-work-into-main-workflow)、[确保你的消息只处理一次](/handling-messages#exactly-once-message-processing)以及[此示例](https://github.com/temporalio/samples-go/blob/main/safe_message_handler/README.md)演示安全阻塞消息处理。
+
+:::
+
+### 阻塞处理程序 {#blocking-handlers}
+
+信号和更新处理程序可以阻塞。
+这允许你使用 Activity、子 Workflow、耐久的 [workflow.Sleep](https://pkg.go.dev/go.temporal.io/sdk/workflow#Sleep) 计时器、[`workflow.Await`](https://pkg.go.dev/go.temporal.io/sdk/workflow#Await) 条件等。
+这扩展了处理程序可以做的事情的可能性，但也意味着处理程序执行和你的主 Workflow 方法都是并发运行的，在 await 调用时在它们之间切换。
+
+必须了解可能出现的问题才能安全使用阻塞处理程序。
+请参阅 [Workflow 消息传递](/encyclopedia/workflow-message-passing)获取安全使用阻塞信号和更新处理程序的指南，以及下面的[控制处理程序并发](#control-handler-concurrency)和[等待消息处理程序完成](#wait-for-message-handlers)部分。
+
+以下代码修改了本页面前面部分的更新处理程序。
+更新处理程序现在进行阻塞调用以执行 Activity：
+
+```go
+func GreetingWorkflow(ctx workflow.Context) error {
+	language := English
+
+	err = workflow.SetUpdateHandler(ctx, SetLanguageUpdate, func(ctx workflow.Context, newLanguage Language) (Language, error) {
+        if _, ok := greeting[newLanguage]; !ok {
+            ao := workflow.ActivityOptions{
+                StartToCloseTimeout: 10 * time.Second,
+            }
+            ctx = workflow.WithActivityOptions(ctx, ao)
+
+            var greeting string
+            err := workflow.ExecuteActivity(ctx, CallGreetingService, newLanguage).Get(ctx, &greeting)
+            if err != nil {
+                return nil, err
+            }
+            greeting[newLanguage] = greeting
+        }
+		var previousLanguage Language
+		previousLanguage, language = language, newLanguage
+```
+
+### 控制处理程序并发 {#control-handler-concurrency}
+
+信号和更新处理程序与主 Workflow 方法并发运行。
+这意味着如果你在处理程序中进行阻塞调用（如 Activity），Workflow 可以在处理程序等待时通过处理程序向前推进。
+
+如果你需要确保处理程序在 Workflow 继续之前完成，你可以使用 `workflow.Await` 或其他等待机制来等待条件。
+
+```go
+func GreetingWorkflow(ctx workflow.Context) error {
+	language := English
+	languageChanged := false
+
+	err = workflow.SetUpdateHandler(ctx, SetLanguageUpdate, func(ctx workflow.Context, newLanguage Language) (Language, error) {
+		previousLanguage := language
+		language = newLanguage
+		languageChanged = true
+		return previousLanguage, nil
+	})
+
+	// Wait for the update to be processed before continuing
+	workflow.Await(ctx, func() bool {
+		return languageChanged
+	})
+
+	// Continue with the rest of the workflow
+	...
+}
+```
+
+### 等待消息处理程序完成 {#wait-for-message-handlers}
+
+如果你需要确保所有消息处理程序在 Workflow 完成之前完成，你可以在 Workflow 完成之前等待所有待处理消息处理程序完成。
+
+例如，如果你启动了一个异步操作（如子 Workflow 或 Activity）来响应消息，你可能希望等待该操作完成后再完成 Workflow。
+
+```go
+func GreetingWorkflow(ctx workflow.Context) error {
+	var pendingOperations int
+
+	err = workflow.SetUpdateHandler(ctx, SetLanguageUpdate, func(ctx workflow.Context, newLanguage Language) error {
+		pendingOperations++
+		go func() {
+			// Perform some async operation
+			...
+			pendingOperations--
+		}()
+		return nil
+	})
+
+	// Wait for all pending operations to complete
+	workflow.Await(ctx, func() bool {
+		return pendingOperations == 0
+	})
+
+	// Now it's safe to complete the workflow
+	...
+}
+```

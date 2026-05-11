@@ -1,0 +1,83 @@
+---
+id: timeouts
+title: Workflow 超时 - Java SDK
+sidebar_label: 超时
+description: 使用 Temporal Java SDK 优化 Workflow 执行 - 高效设置 Workflow 超时和重试策略。
+toc_max_heading_level: 4
+keywords:
+  - Java
+  - failure detection
+  - timeouts
+tags:
+  - Activities
+  - Workflows
+  - Errors
+  - Failures
+  - Java SDK
+  - Temporal SDKs
+---
+
+## Workflow 超时 {#workflow-timeouts}
+
+每个 Workflow 超时控制 Workflow 执行不同方面的最大持续时间。
+
+ Workflow 超时在 [启动 Workflow 执行](#workflow-timeouts) 时设置。
+
+在继续之前，我们想指出，我们通常不建议设置 Workflow 超时，因为 Workflow 旨在长期运行且具有弹性。
+相反，设置超时可能会限制其处理意外延迟或长时间运行进程的能力。
+如果您需要在 Workflow 内部在特定时间段后执行操作，我们建议使用定时器。
+
+- **[Workflow 执行超时](/encyclopedia/detecting-workflow-failures#workflow-execution-timeout)** - 限制单个 Workflow 执行可以执行的最大时间。
+- **[Workflow 运行超时](/encyclopedia/detecting-workflow-failures#workflow-run-timeout)：** 限制单个 Workflow Run 可以持续的最大时间。
+- **[Workflow Task 超时](/encyclopedia/detecting-workflow-failures#workflow-task-timeout)：** 限制 Worker 执行 Workflow Task 的最大时间。
+
+在客户端代码中创建 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例并设置您的超时。
+
+可用的超时：
+
+- [setWorkflowExecutionTimeout()](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html#setWorkflowExecutionTimeout(java.time.Duration))
+- [setWorkflowRunTimeout()](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html#setWorkflowRunTimeout(java.time.Duration))
+- [setWorkflowTaskTimeout()](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html#setWorkflowTaskTimeout(java.time.Duration))
+
+```java
+//为 YourWorkflowInterface 创建 Workflow stub
+YourWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("YourWorkflow")
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                // 设置 Workflow 超时持续时间
+                .setWorkflowExecutionTimeout(Duration.ofSeconds(10))
+                // .setWorkflowRunTimeout(Duration.ofSeconds(10))
+                // .setWorkflowTaskTimeout(Duration.ofSeconds(10))
+                .build());
+```
+
+## Workflow 重试策略 {#workflow-retries}
+
+**如何在 Java 中设置 Workflow 重试策略。**
+
+重试策略可以与超时合作，提供精细控制以优化执行体验。
+
+使用 [重试策略](/encyclopedia/retry-policies) 在失败时重试 Workflow 执行。
+
+默认情况下，Workflow 执行不会重试，重试策略应仅在某些情况下与 Workflow 执行一起使用。
+
+要在 [`WorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html) 实例上设置 Workflow 重试选项，请使用 [`WorkflowOptions.Builder.setWorkflowRetryOptions`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.Builder.html)。
+
+- 类型：`RetryOptions`
+- 默认值：`Null`，这意味着不会尝试重试。
+
+```java
+//为 GreetWorkflowInterface 创建 Workflow stub
+GreetWorkflowInterface workflow1 =
+    WorkerGreet.greetclient.newWorkflowStub(
+        GreetWorkflowInterface.class,
+        WorkflowOptions.newBuilder()
+                .setWorkflowId("GreetWF")
+                .setTaskQueue(WorkerGreet.TASK_QUEUE)
+                // 设置 Workflow 重试选项
+                .setRetryOptions(RetryOptions.newBuilder()
+                .build());
+```

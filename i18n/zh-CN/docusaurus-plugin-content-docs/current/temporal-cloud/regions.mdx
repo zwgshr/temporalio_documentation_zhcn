@@ -1,0 +1,44 @@
+---
+id: regions
+title: Service regions - Temporal Cloud
+sidebar_label: 服务区域
+slug: /cloud/regions
+toc_max_heading_level: 3
+description: Temporal Cloud 通过可调整的吞吐量限制和强大的延迟目标，在多个云提供商区域提供高可用性和低延迟。如需更多详情，请联系我们。
+keywords:
+  - explanation
+  - operations
+  - temporal cloud
+  - throughput
+tags:
+  - Temporal Cloud
+---
+
+您可以从任何有互联网连接的地方访问 Temporal Cloud，无论您的 Temporal Cloud 命名空间物理位于何处。
+您的应用程序可以托管在您选择的云环境或数据中心中。
+请记住，通过在与托管 Worker 的区域接近的区域创建命名空间，您可以减少延迟。
+
+本页列出了 Temporal Cloud 命名空间当前支持的区域。
+
+:::tip 服务可用性
+
+访问 [status.temporal.io](https://status.temporal.io) 查看我们支持区域的状态。
+在该页面上，您还可以订阅更新，以便在 Temporal 创建、更新或解决事件时接收电子邮件通知。
+
+:::
+
+### AWS 服务区域
+
+Temporal Cloud 在以下 Amazon Web Services (AWS) 区域运营：
+
+import AWSRegions from '@site/docs/cloud/references/regions/awsregions.md';
+
+<AWSRegions />
+
+### GCP 服务区域
+
+Temporal Cloud 在以下 Google Cloud (GCP) 区域运营：
+
+import GCPRegions from '@site/docs/cloud/references/regions/gcpregions.md';
+
+<GCPRegions />

@@ -1,0 +1,280 @@
+---
+title: 工作流成本优化
+sidebar_label: 成本优化
+description: 在保持工作流可靠性和可观测性的同时，优化 Temporal Cloud 工作负载相关成本的策略。
+toc_max_heading_level: 4
+keywords:
+  - cost optimization
+  - actions
+  - storage
+  - pricing
+  - best practices
+tags:
+  - Best Practices
+  - Temporal Cloud
+---
+
+本指南提供在保持工作流可靠性和可观测性的同时，优化 Temporal Cloud 工作负载相关成本的策略。
+
+## 概述
+
+Temporal Cloud 使用基于消耗的定价，有两个主要成本组成部分：[操作和存储](/cloud/pricing#action)。
+优化机会因工作负载特性而异——高信号量的工作流与具有大有效载荷的长时间运行工作流面临不同的成本驱动因素。
+
+:::important
+首先遵循最佳实践构建工作流，然后根据观察到的成本进行优化。
+过早优化可能会损害可观测性并造成运营挑战。
+:::
+
+每个优化都涉及权衡。
+本指南帮助您根据您的特定需求做出关于在何处以及如何优化的明智决策。
+
+如果您需要有关工作流设计注意事项的其他指导，请联系 Temporal 解决方案架构师。
+
+## 常见反模式
+
+避免这些要么不必要地抬高成本，要么通过过度优化造成问题的模式：
+
+### 过早的活动合并
+
+在了解故障模式之前合并活动会降低可观测性和重试控制。
+活动应根据故障边界和重试要求进行拆分，而不是仅仅为了成本优化。
+请参阅[在 Temporal 工作流中我应该使用多少个活动](https://temporal.io/blog/how-many-activities-should-i-use-in-my-temporal-workflow)以获取决策框架。
+
+### 不当使用本地活动
+
+对所有操作使用本地活动而不了解其故障语义和限制。
+本地活动不提供 Worker 级隔离，并且有不同的重试行为。
+请参阅[本地活动](/local-activity)以获取指导。
+
+### 缺少 Continue-As-New
+
+未实现 Continue-As-New 的长时间运行工作流会积累大量事件历史，增加存储成本并影响性能。
+运行数天或数周或处理数千个事件的工作流需要 [Continue-As-New](/workflow-execution/continue-as-new)。
+
+### 大量活动重试
+
+一般来说，[活动重试](/encyclopedia/retry-policies)的默认值已经很好。
+但是，过多的活动重试通常表明存在潜在问题，如超时过短或活动经常失败。
+检测活动重试频率，如果过高，考虑在故障发生之前增加重试间隔或活动超时。
+请参阅[Spooky Stories: Chilling Temporal Anti-Patterns](https://temporal.io/blog/spooky-stories-chilling-temporal-anti-patterns-part-2#2-hiding-behind-the-chainsaws)以获取重试默认值和模式指导。
+
+### 工作流历史中的大有效载荷
+
+当外部存储（S3、blob 存储）更合适时，通过工作流传递多兆字节的有效载荷。
+对大数据使用[压缩](/troubleshooting/blob-size-limit-error#payload-size-limit)或[声明检查模式](https://dataengineering.wiki/Concepts/Software+Engineering/Claim+Check+Pattern)。
+
+### 以可观测性为代价的过度优化
+
+在不维护足够的调试和运营可见性的情况下积极优化成本。
+在成本降低和团队的可观测性需求之间取得平衡。
+
+例如，将五个独立活动（验证输入、调用支付 API、更新数据库、发送通知、生成收据）合并为一个"processOrder"活动会将 5 个操作减少到 1 个，但您会失去 Temporal UI 中每步的可见性。
+当通知步骤失败时，您无法看到五个步骤中的哪一个失败了，您失去了独立重试控制（通知失败会重试包括支付调用在内的整个流程），并且无法按故障阶段筛选工作流。
+
+同样，从长时间运行的数据处理活动中移除[心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat)可以节省操作，但意味着在完整活动超时到期之前无法检测到卡住的 Worker，并且您会丢失进度跟踪（例如，"已处理 1,000 条记录中的 500 条"）。
+
+### 过多的活动心跳
+
+每次心跳计为一个操作。
+仅对需要检测 Worker 故障和跟踪进度的长时间运行活动（10 分钟以上）使用心跳。
+在几秒或几分钟内完成的短时间运行活动不需要心跳。
+请参阅[活动心跳文档](/encyclopedia/detecting-activity-failures#which-activities-should-heartbeat)以获取指导。
+
+## 了解成本驱动因素
+
+Temporal Cloud 定价包括操作、存储和支持。
+如果您是 Temporal Cloud 新手，请参阅[定价文档](/cloud/pricing#action)以了解更多，并熟悉 [Temporal Cloud 中哪些内容会产生计费操作](/cloud/actions)。
+
+### 成本分布
+
+对于大多数工作负载，操作代表大部分总成本，存储通常占月度账单的 10% 或更少。
+根据推动特定工作负载成本的因素集中优化努力：
+
+**高操作成本通常表示**：
+
+- [每个工作流的许多活动](https://temporal.io/blog/how-many-activities-should-i-use-in-my-temporal-workflow)
+- 频繁的[信号、查询或更新](/encyclopedia/workflow-message-passing#choosing-messages)
+- 带[心跳](/cloud/worker-health#manage-worker-heartbeating)的长时间运行活动
+- 高[活动重试率](/develop/activity-retry-simulator)
+- 大量使用查询
+
+**高存储成本通常表示**：
+
+- 工作流输入、输出或活动结果中的大有效载荷
+- 高工作流量与长保留期
+- 没有 Continue-As-New 的长时间运行工作流
+- 积累大量事件历史的工作流
+
+### 优化优先级
+
+1. **操作优化**：通常提供最大的成本降低机会
+2. **主动存储优化**：与长时间运行工作流或大有效载荷相关
+3. **保留存储优化**：与高容量结合长保留期相关
+
+## 测量
+
+在优化之前建立[基线指标](https://docs.temporal.io/cloud/metrics/reference)，并确保在实施后验证影响。
+具体而言：
+
+- 操作消耗（每个工作流、每天/每月、每个命名空间）
+- 存储消耗（主动和保留）
+- 月度成本（总计、每个命名空间、每种工作流类型）
+- 可观测性指标（调试时间、事件检测）
+
+## 操作优化
+
+[操作](https://docs.temporal.io/cloud/actions)包括工作流操作、活动执行、信号、查询以及与 Temporal 的其他交互。
+每个都代表一个消耗单位。
+
+### 活动粒度
+
+活动粒度是影响成本和可观测性的基本架构决策。
+更多活动提供更好的可见性和重试控制，但增加操作计数。
+更少的活动降低成本但限制可观测性。
+
+有关此权衡的详细讨论，请参阅[在 Temporal 工作流中我应该使用多少个活动？](https://temporal.io/blog/how-many-activities-should-i-use-in-my-temporal-workflow)
+
+### 子工作流 vs 活动
+
+[子工作流成本为 2 个操作](/cloud/actions#workflow)，而活动为 1 个操作。
+请参阅[子工作流文档](/child-workflows)以获取功能和用例的详细比较。
+
+### 重试策略
+
+每次活动重试计为一个操作。
+默认[重试策略](/encyclopedia/retry-policies)可能具有攻击性，这对大多数操作是合适的，但对昂贵的外部操作来说成本很高。
+
+例如，考虑一个调用第三方支付 API 的活动。
+使用 Temporal 的默认重试策略（初始间隔 1s，指数退避系数 2.0，无限最大重试次数），如果该 API 宕机 30 分钟，活动将重试约 20 次，然后达到 100s 最大间隔上限，之后继续每 100 秒重试一次。
+每次重试计为 1 个操作。
+在 1,000 个并发工作流遇到相同中断的情况下，仅重试就会产生 20,000+ 个额外操作。
+
+对于这样的昂贵外部操作，请考虑：
+
+- 设置 `MaximumAttempts` 以限制总重试次数
+- 增加 `InitialInterval`（例如，设置为 10s）以降低重试频率
+- 将错误类型添加到 `NonRetryableErrorTypes`，用于不会通过重试解决的错误（例如，4xx HTTP 状态码）
+- 使用[下次重试延迟](/encyclopedia/retry-policies#per-error-next-retry-delay)根据故障类型动态控制重试时间（例如，遵守限流头）
+- 实施[活动暂停模式](/cli/activity#pause)以等待手动干预而不是自动重试
+
+使用[活动重试模拟器](/develop/activity-retry-simulator)可视化不同重试策略配置如何影响重试行为和操作消耗。
+
+请参阅这篇关于[在弹性应用程序中掌握工作流重试逻辑](https://temporal.io/blog/failure-handling-in-practice)的博客文章以获取其他指导。
+
+### 本地活动
+
+[本地活动](/local-activity#local-activity)是在生成它的工作流执行所在的同一进程中执行的活动执行。
+因此，连续运行的多个本地活动只[计为单个计费操作](/cloud/actions#activity)，而每个常规活动都计为计费操作。
+但是，将常规活动转换为本地活动存在权衡。
+例如，如果特定本地活动失败，*所有*本地活动都将一起重试。
+查看[文档](/local-activity)或联系您的客户团队以了解更多。
+
+#### 何时使用常规活动
+
+如果您需要以下任何一项，请使用常规活动而不是本地活动：
+
+- 活动可能需要超过 10 秒才能完成
+- 每个活动需要独立的重试控制
+- 需要避免在无关活动失败时重新运行昂贵的活动
+- 执行期间需要立即处理信号/更新
+- 每个活动需要单独的资源管理（如速率限制）
+
+### 批处理操作
+
+#### 搜索属性
+
+1. 在工作流启动时提供的[搜索属性](/search-attribute#custom-search-attribute)不计为计费操作。
+   如果在启动工作流之前就知道搜索属性值，则在启动时提供它们以完全消除这些成本。
+2. 对于必须在工作流执行期间更新的搜索属性，每次 `UpsertSearchAttributes` 调用计为 1 个操作，无论更新了多少属性。
+   将多个相关属性更新批量处理为单个操作以减少消耗的操作。
+
+请参阅 [Temporal Cloud 操作文档](/cloud/actions#workflow)以获取详细信息。
+
+#### 信号处理
+
+在可行的情况下，在客户端实现去重逻辑或将数据聚合到更少的信号中。
+在启动带有信号的工作流时，使用 `SignalWithStart` 而不是单独的 `StartWorkflow` 和 `SignalWorkflow` 调用。
+
+## 存储优化
+
+[存储成本](/cloud/pricing#storage)分为主动存储（开放工作流）和保留存储（保留期内的已关闭工作流历史）。
+主动存储比保留存储要贵得多。
+
+### 主动存储
+
+主动存储适用于开放工作流及其事件历史。
+以下部分详细说明了主动存储的优化机会。
+
+#### Continue-As-New
+
+对于具有长时间睡眠/等待期的长时间运行工作流，在睡眠前调用 Continue-As-New 会关闭当前执行（转移到更便宜的保留存储）并在新工作时启动新的，从而降低主动存储成本。
+请参阅 [Continue-As-New 文档](/workflow-execution/continue-as-new)以了解更多。
+
+#### 压缩
+
+大有效载荷会增加主动存储成本。
+对中等大的有效载荷（100KB-1MB）使用压缩实现自定义数据转换器。
+请参阅[数据转换器文档](/default-custom-data-converters#custom-data-converter)以了解更多。
+
+#### 声明检查模式
+
+对于非常大的有效载荷或二进制数据，将数据存储在外部（S3 或 GCS）并通过工作流传递引用。
+
+### 保留存储
+
+保留存储适用于保留期内的已关闭工作流历史。
+以下部分详细说明了保留存储的优化机会。
+
+#### 保留期
+
+默认命名空间保留期为 30 天（可在 1 到 90 天之间配置）。
+根据运营和合规要求进行调整。
+
+**考虑因素**：
+
+- 较短的保留会降低成本但限制历史分析
+- 在缩短保留之前审计调查模式
+- 确保满足合规要求
+
+请参阅[命名空间保留文档](/temporal-service/temporal-server#retention-period)以获取配置详细信息。
+
+#### 工作流导出
+
+Temporal Cloud 支持将工作流历史导出到外部存储以进行合规，同时保持较短的保留期。
+请注意，工作流导出每个导出计一个操作。
+
+请参阅[工作流历史导出文档](/cloud/export)以获取更多详细信息。
+或者，如果您想对已关闭的工作流执行进行分析，[查看这篇博客文章以了解如何从导出的工作流历史中获得洞察](https://temporal.io/blog/get-insights-from-workflow-histories-export-on-temporal-cloud)。
+
+## 验证
+
+### 验证方法
+
+1. **在非生产环境中测试**：在生产部署之前验证功能正确性
+2. **全面监控**：使用 Cloud UI 中的[使用量仪表板](/cloud/actions-usage#usage)跟踪优化后操作和存储的影响
+3. **渐进式推出**：部署到小百分比，验证，然后扩展。查看 [Worker 版本控制文档](/production-deployment/worker-deployments/worker-versioning)以了解如何对工作流推出更改
+4. **持续审查**：随着系统发展，每季度重新评估优化有效性
+
+### 成功标准
+
+- 降低成本而不增加平均修复时间 (MTTR)
+- 保持或提高工作流成功率
+- 降低的可观测性不会增加平均检测时间 (MTTD)
+
+### 工具
+
+- Temporal Cloud 使用量仪表板，用于操作和存储指标
+- 工作流历史，用于每工作流计费操作估计
+- 将指标导出到可观测性平台（Datadog、Grafana 等）以进行自定义监控
+
+## 何时获得帮助
+
+在遇到以下情况时联系 Temporal 团队进行工作流审计：
+
+- 具有不明确优化路径的复杂工作流模式
+- 限制优化选项的合规要求
+- 需要自定义 DataConverters 或高级模式
+- 希望专家验证优化策略
+
+联系您的 Temporal 客户代表或 [Temporal 支持](http://support.temporal.io) 以讨论优化服务。

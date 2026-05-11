@@ -1,0 +1,132 @@
+---
+id: basics
+title: Activity 基础 - Python SDK
+sidebar_label: Activity 基础
+description: 本节介绍 Python SDK 的 Activity 基础
+toc_max_heading_level: 4
+keywords:
+  - Python SDK
+tags:
+  - Python SDK
+  - Temporal SDKs
+---
+
+## 开发基本 Activity {#develop-activities}
+
+**如何使用 Temporal Python SDK 开发基本 Activity。**
+
+Workflow 的主要功能之一是编排 Activities 的执行。Activity 是一个普通的函数或方法执行，旨在执行单个明确定义的操作（可以是短期或长期运行），例如查询数据库、调用第三方 API 或转码媒体文件。Activity 可以与 Temporal Platform 外部的世界交互，也可以使用 Temporal Client 与 Temporal Service 交互。对于 Workflow 能够执行 Activity，我们必须定义 [Activity 定义](/activity-definition)。
+
+您可以使用 `@activity.defn` 装饰器开发 Activity 定义。通过装饰器参数将函数注册为 Activity 并使用自定义名称，例如 `@activity.defn(name="your_activity")`。
+
+:::note
+
+Temporal Python SDK 支持多种实现 Activity 的方式：
+
+- 使用 [`asyncio`](https://docs.python.org/3/library/asyncio.html) 异步实现
+- 使用 [`concurrent.futures.ThreadPoolExecutor`](https://docs.python.org/3/library/concurrent.futures.html#threadpoolexecutor) 同步多线程实现
+- 使用 [`concurrent.futures.ProcessPoolExecutor`](https://docs.python.org/3/library/concurrent.futures.html#processpoolexecutor) 和 [`multiprocessing.managers.SyncManager`](https://docs.python.org/3/library/multiprocessing.html#multiprocessing.managers.SyncManager) 同步多进程实现
+
+在 Python 中阻塞异步事件循环会将您的异步程序转变为同步程序，串行执行，从而完全违背使用 `asyncio` 的目的。这还可能导致死锁，以及导致任务无法执行的各种不可预测行为。调试这些问题可能非常困难和耗时，因为阻塞调用的来源可能并不总是显而易见的。
+
+因此，建议不要在异步 Activity 中进行阻塞调用，或者使用异步安全库来执行这些操作。如果您必须使用阻塞库，请考虑使用同步 Activity。
+
+:::
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/your_activities_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from temporalio import activity
+# ...
+# ...
+@activity.defn(name="your_activity")
+async def your_activity(input: YourParams) -> str:
+    return f"{input.greeting}, {input.name}!"
+```
+
+### 开发 Activity 参数 {#activity-parameters}
+
+**如何使用 Temporal Python SDK 开发 Activity 参数。**
+
+[Activity 定义](/activity-definition) 支持的参数总数没有明确限制。但是，编码到 gRPC 消息 Payload 中的数据大小有限制。
+
+单个参数的最大大小为 2 MB。gRPC 消息的总大小（包括所有参数）最大为 4 MB。
+
+此外，请记住所有 Payload 数据都记录在 [Workflow 执行事件历史](/workflow-execution/event#event-history) 中，大的事件历史会影响 Worker 性能。这是因为整个事件历史可能会被传输到具有 [Workflow Task](/tasks#workflow-task) 的 Worker 进程。
+
+{/* TODO link to gRPC limit section when available */}
+
+某些 SDK 需要您传递上下文对象，有些则不需要。当涉及您的应用程序数据时——即序列化和编码到 Payload 中的数据——我们建议使用单个对象作为包装应用程序数据传递给 Activities 的参数。这样您就可以更改传递给 Activity 的数据，而不会破坏函数或方法签名。
+
+Activity 参数是使用 `@activity.defn` 装饰的函数的函数参数。这些可以是 Temporal 可以转换的任何数据类型，包括正确类型注解的 dataclasses。技术上可以有多个参数，但 Temporal 强烈建议使用包含所有输入字段的单个 dataclass 参数。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/your_activities_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from temporalio import activity
+from your_dataobject_dacx import YourParams
+
+# ...
+# ...
+@activity.defn(name="your_activity")
+async def your_activity(input: YourParams) -> str:
+    return f"{input.greeting}, {input.name}!"
+```
+
+### 定义 Activity 返回值 {#activity-return-values}
+
+**如何使用 Temporal Python SDK 定义 Activity 返回值。**
+
+Activity 返回的所有数据必须是可序列化的。
+
+Activity 返回值受 Temporal 中的 payload 大小限制。默认 payload 大小限制为 2MB，事件历史事务中任何 gRPC 消息大小的硬限制为 4MB（请参阅 [Cloud 限制](https://docs.temporal.io/cloud/limits#per-message-grpc-limit)）。请记住，所有返回值都记录在 [Workflow 执行事件历史](/workflow-execution/event#event-history) 中。
+
+Activity 执行可以返回输入和其他 Activity 值。
+
+以下示例定义了一个接受对象作为输入并返回字符串的 Activity。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/your_activities_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+@activity.defn(name="your_activity")
+async def your_activity(input: YourParams) -> str:
+    return f"{input.greeting}, {input.name}!"
+```
+
+### 自定义您的 Activity 类型 {#activity-type}
+
+**如何自定义您的 Activity 类型**
+
+Activities 有一个称为 Activity 名称的类型。以下示例演示如何为您的 Activity 类型设置自定义名称。
+
+您可以使用装饰器参数中的自定义名称自定义 Activity 名称，例如 `@activity.defn(name="your-activity")`。如果未指定名称参数，Activity 名称默认为函数名。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/your_activities_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+@activity.defn(name="your_activity")
+async def your_activity(input: YourParams) -> str:
+    return f"{input.greeting}, {input.name}!"
+```

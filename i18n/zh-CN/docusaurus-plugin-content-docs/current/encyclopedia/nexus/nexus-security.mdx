@@ -1,0 +1,102 @@
+---
+id: nexus-security
+title: Temporal Nexus 安全
+sidebar_label: Nexus 安全
+description: 探索 Temporal Nexus 的安全方面，包括管理 Nexus Endpoints、运行时访问控制、安全路由和负载加密，以确保跨命名空间操作的安全可靠。
+toc_max_heading_level: 4
+slug: /nexus/security
+keywords:
+  - nexus security
+  - runtime access control
+  - encryption
+  - secure routing
+  - payload encryption and data converter
+tags:
+  - Nexus
+  - Concepts
+
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+:::tip 支持、稳定性及依赖信息
+
+Temporal Nexus 现已面向 [Temporal Cloud](/cloud/nexus) 和 [自托管部署](/production-deployment/self-hosted-guide/nexus) 正式发布[全面可用](/evaluate/development-production-features/release-stages#general-availability)。
+
+:::
+
+Temporal Cloud 提供内置的 Endpoint 访问控制和跨命名空间的安全连接。
+自托管部署可以实施[自定义 Authorizer](/self-hosted-guide/security#authorizer-plugin)。
+
+## 运行时访问控制 {#runtime-access-controls}
+
+在 Temporal Cloud 中，每个 Endpoint 都有一个访问控制策略：调用者命名空间的白名单。
+
+<CaptionedImage
+    src="/img/cloud/nexus/nexus-workers-short.png"
+    title="Nexus 安全"
+/>
+
+Worker 使用 mTLS 或 API 密钥向其命名空间进行身份验证。
+当调用者工作流执行 Nexus Operation 时，Temporal Cloud 会验证调用者命名空间在 Endpoint 白名单中，然后才会将请求路由到处理器。
+Temporal Cloud 充当跨命名空间边界的可信代理。
+
+请参阅[配置运行时访问控制](/nexus/registry#configure-runtime-access-controls)。
+
+## 安全连接 {#secure-connectivity}
+
+:::info
+
+Temporal Cloud 在账户内的所有命名空间之间内置安全连接。
+
+自托管部署依赖 Temporal Cluster 的安全性。
+
+:::
+
+Temporal Cloud 保护所有 Nexus 通信：
+
+- Worker 使用 mTLS 或 API 密钥向其命名空间进行身份验证。
+- mTLS 加密所有跨命名空间 Nexus 流量（启动、取消和完成回调），跨单元格和区域。
+- Endpoints 仅可通过 Temporal SDK 从 Temporal Cloud 账户内访问——无法外部访问。
+
+## 负载加密和数据转换器 {#payload-encryption-data-converter}
+
+Nexus 使用与工作流和活动相同的数据转换器——支持 JSON、Proto 和二进制负载。
+如果您使用 Codec 进行加密，它也会加密 Nexus 负载。
+
+调用者和处理器 Worker 必须具有兼容的数据转换器。
+负载由发送方加密（调用者加密输入，处理器加密结果）。
+
+跨命名空间负载加密的三种常见方法：
+
+### 选项 1：相同的加密密钥 {#same-encryption-key}
+
+两个命名空间共享相同的加密密钥。
+最简单的方法——无需额外配置。
+
+### 选项 2：在负载元数据中传递 KMS 密钥 ID {#kms-key-id-metadata}
+
+每个命名空间使用自己的加密密钥，KMS 密钥 ID 在 Temporal 负载元数据中传递。
+接收方从元数据中读取密钥 ID，并使用 KMS IAM 权限解密。
+
+双向工作：调用者用调用者的密钥加密输入，处理器用元数据中的密钥 ID 解密，然后用处理器的密钥加密结果。
+Codec Server 需要所有相关密钥的 KMS 解密权限。
+
+请参阅[加密示例](https://github.com/temporalio/samples-go/blob/main/encryption/data_converter.go)和[参考应用订单 Go 数据转换器](https://github.com/temporalio/reference-app-orders-go/blob/main/app/temporalutil/data_converter.go)。
+
+### 选项 3：用于 Endpoint 特定加密密钥的包装类型 {#endpoint-specific-keys}
+
+使用包装类型（例如 `EndpointValue`），以便数据转换器选择 Endpoint 特定的加密密钥。
+这仅使用专用密钥加密 Nexus 流量，而无需跨团队共享命名空间密钥。
+
+请参阅[草案基于端点的加密示例](https://github.com/temporalio/samples-go/compare/main...bergundy:samples-go:nexus-encryption-by-endpoint)。
+
+### 选择方法
+
+选项 1 和 2（双方共享相同密钥或在负载元数据中流动 KMS 密钥 ID）使用标准数据转换器。
+选项 3 更高级，适用于不希望与其他团队共享其命名空间加密密钥的团队。
+
+## Nexus Registry 安全 {#managing-nexus-endpoints}
+
+请参阅 [Nexus Registry 角色和权限](/nexus/registry#roles-and-permissions)。
+

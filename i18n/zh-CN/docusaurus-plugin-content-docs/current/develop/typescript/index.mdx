@@ -1,0 +1,103 @@
+---
+id: index
+title: TypeScript SDK 开发者指南
+sidebar_label: TypeScript SDK
+description:
+  本指南全面介绍使用 Temporal 的 TypeScript SDK 进行开发的各种结构、功能和最佳实践，包括 Workflows、Client、Testing、Failure Detection 等。
+toc_max_heading_level: 4
+keywords:
+  - typescript
+tags:
+  - TypeScript SDK
+  - Temporal SDKs
+---
+
+import * as Components from '@site/src/components';
+
+![TypeScript SDK Banner](/img/assets/banner-typescript-temporal.png)
+
+## 安装和入门
+
+您可以在 [Quickstart](/develop/typescript/set-up-your-local-typescript) 中找到 TypeScript SDK 的详细安装说明。
+
+我们还提供了简短的使用 Temporal 原语（Activities、Workflows 和 Workers）构建和运行 Temporal 应用程序的演练，帮助您快速上手。
+
+设置好本地 Temporal Service 后，请继续使用以下资源进行构建：
+
+- [开发 Workflow](/develop/typescript/workflows/basics)
+- [开发 Activity](/develop/typescript/activities/basics)
+- [启动 Activity 执行](/develop/typescript/activities/execution)
+- [运行 Worker 进程](/develop/typescript/workers/run-worker-process)
+
+## [Workflows](/develop/typescript/workflows)
+
+- [Workflow 基础](/develop/typescript/workflows/basics)
+- [子 Workflows](/develop/typescript/workflows/child-workflows)
+- [Continue-As-New](/develop/typescript/workflows/continue-as-new)
+- [消息传递](/develop/typescript/workflows/message-passing)
+- [取消](/develop/typescript/workflows/cancellation)
+- [取消作用域](/develop/typescript/workflows/cancellation-scopes)
+- [超时](/develop/typescript/workflows/timeouts)
+- [调度](/develop/typescript/workflows/schedules)
+- [定时器](/develop/typescript/workflows/timers)
+- [版本控制](/develop/typescript/workflows/versioning)
+
+## [Activities](/develop/typescript/activities)
+
+- [Activity 基础](/develop/typescript/activities/basics)
+- [Activity 执行](/develop/typescript/activities/execution)
+- [超时](/develop/typescript/activities/timeouts)
+- [异步 Activity](/develop/typescript/activities/asynchronous-activity)
+- [良性异常](/develop/typescript/activities/benign-exceptions)
+
+## [Workers](/develop/typescript/workers)
+
+- [Worker 进程](/develop/typescript/workers/run-worker-process)
+- [拦截器](/develop/typescript/workers/interceptors)
+
+## [Temporal Client](/develop/typescript/client)
+
+- [Temporal Client](/develop/typescript/client/temporal-client)
+- [命名空间](/develop/typescript/client/namespaces)
+
+## [Temporal Nexus](/develop/typescript/nexus)
+
+- [快速入门](/develop/typescript/nexus/quickstart)
+- [功能指南](/develop/typescript/nexus/feature-guide)
+
+## [平台](/develop/typescript/platform)
+
+- [可观测性](/develop/typescript/platform/observability)
+- [丰富 UI](/develop/typescript/platform/enriching-ui)
+
+## [最佳实践](/develop/typescript/best-practices)
+
+- [测试](/develop/typescript/best-practices/testing-suite)
+- [调试](/develop/typescript/best-practices/debugging)
+- [转换器和加密](/develop/typescript/converters-and-encryption)
+- [实体模式](/develop/typescript/best-practices/entity-pattern)
+
+## [Vercel AI SDK 集成](/develop/typescript/integrations/ai-sdk)
+
+将 Vercel AI SDK 与 Temporal 集成，构建持久的 AI 代理和 AI 驱动的应用程序。
+
+- [Vercel AI SDK 集成](/develop/typescript/integrations/ai-sdk)
+
+## Temporal TypeScript 技术资源
+
+- [TypeScript SDK 快速入门 - 设置指南](/develop/typescript/set-up-your-local-typescript)
+- [TypeScript API 文档](https://typescript.temporal.io)
+- [TypeScript SDK 代码示例](https://github.com/temporalio/samples-typescript)
+- [TypeScript SDK GitHub](https://github.com/temporalio/sdk-typescript)
+- [Temporal 101 in TypeScript 免费课程](https://learn.temporal.io/courses/temporal_101/typescript/)
+
+### 与 Temporal TypeScript 社区建立联系
+
+- [Temporal TypeScript 社区 Slack](https://temporalio.slack.com/archives/C01DKSMU94L)
+- [TypeScript SDK 论坛](https://community.temporal.io/tag/typescript-sdk)
+
+## TypeScript 中的代码检查和类型 {#linting-and-types}
+
+如果您使用 `@temporalio/create` 启动项目，您已经拥有了推荐的 TypeScript 和 ESLint 配置。
+
+如果您是增量地将 Temporal 添加到现有应用程序中，我们仍然建议设置代码检查和类型，因为它们有助于在将代码发布到生产环境之前就能捕获错误，并改善开发反馈循环。请查看我们推荐的 [.eslintrc](https://github.com/temporalio/samples-typescript/blob/main/.shared/.eslintrc.js) 文件，并根据您的需求进行调整。

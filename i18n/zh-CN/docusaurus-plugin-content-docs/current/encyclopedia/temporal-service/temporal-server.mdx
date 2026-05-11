@@ -1,0 +1,237 @@
+---
+id: temporal-server
+title: Temporal Server
+sidebar_label: Temporal Server
+description: Temporal Server 由四个独立可扩展的服务组成——Frontend 网关、History 子系统、Matching 子系统和 Worker Service。
+slug: /temporal-service/temporal-server
+toc_max_heading_level: 4
+keywords:
+  - temporal-server
+  - frontend-service
+  - history-service
+  - matching-service
+  - worker-service
+  - retention-period
+
+tags:
+  - Concepts
+  - Temporal Service
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+本页讨论以下内容：
+
+- [Frontend Service](#frontend-service)
+- [History Service](#history-service)
+- [History Shard](#history-shard)
+- [Matching Service](#matching-service)
+- [Worker Service](#worker-service)
+- [Retention Period](#retention-period)
+
+## 什么是 Temporal Server？{#temporal-server}
+
+Temporal Server 由四个独立可扩展的服务组成：
+
+- Frontend 网关：用于速率限制、路由和授权。
+- History 子系统：维护数据（可变状态、队列和计时器）。
+- Matching 子系统：托管任务队列以进行调度。
+- Worker Service：用于内部后台工作流。
+
+例如，一个真实的生产部署每个 Temporal Service 可以有 5 个 Frontend、15 个 History、17 个 Matching 和 3 个 Worker Services。
+
+Temporal Server 服务可以独立运行，也可以分组到共享进程中，运行在一台或多台物理或虚拟机上。
+对于生产环境，我们建议每个服务独立运行，因为每个服务都有不同的扩展要求，故障排除也更容易。
+History、Matching 和 Worker Services 可以在 Temporal Service 内水平扩展。
+Frontend Service 的扩展方式与其他服务不同，因为它没有分片或分区，只是无状态的。
+
+每个服务通过 [Ringpop](https://github.com/temporalio/ringpop-go) 的会员协议来感知其他服务，包括扩展实例。
+
+### 版本和支持
+
+:::tip
+
+我们独立发布新版本的 Temporal SDK 和 Temporal Server 软件。
+也就是说，所有 SDK 版本都支持所有服务器版本。
+
+为利用错误修复、性能改进和新功能，请定期将 SDK 和服务器升级到最新版本。
+
+:::
+
+所有 Temporal Server 版本都遵守[语义版本规范](https://semver.org/)。
+
+我们支持从 Temporal v1.7.0 开始的每个版本的升级路径。
+有关升级 Temporal Service 的详细信息，请参阅[升级服务器](/self-hosted-guide/upgrade-server#upgrade-server)。
+
+我们通过持续发布关键错误修复（涉及安全性、防止数据丢失和可靠性）来为先前发布的小型和大型版本提供维护支持。
+
+我们旨在为每个小型和大型版本发布增量升级指南，其中包括我们已测试过的依赖项升级的具体信息（如 Cassandra 3.0 -> 3.11）。
+
+我们提供发布后最后三个**小**版本的维护支持，并且不计划将补丁"反向移植"到更早版本。
+
+我们为**主要**版本提供至少 12 个月的 GA 发布后维护支持，并在 EOL/弃用支持之前提供至少 6 个月的通知。
+
+**依赖项**
+
+Temporal 为所述版本提供官方支持，并针对相应发布标签的 `go.mod` 文件中描述的确切版本进行测试。
+（例如，[v1.5.1](https://github.com/temporalio/temporal/tree/v1.5.1) 的依赖项记录在 [v1.5.1 的 go.mod 中](https://github.com/temporalio/temporal/blob/v1.5.1/go.mod)。）
+
+## 什么是 Frontend Service？{#frontend-service}
+
+Frontend Service 是一个无状态网关服务，暴露强类型的 [Proto API](https://github.com/temporalio/api/blob/master/temporal/api/workflowservice/v1/service.proto)。
+Frontend Service 负责对所有入站调用进行速率限制、授权、验证和路由。
+
+<CaptionedImage
+    src="/diagrams/temporal-frontend-service.svg"
+    title="Frontend Service"
+/>
+
+入站调用类型包括：
+
+- [Namespace](/namespaces) CRUD
+- 外部事件
+- Worker 轮询
+- [Visibility](/temporal-service/visibility) 请求
+- [Temporal CLI](/cli)（Temporal CLI）操作
+- 与[多集群复制](/temporal-service/multi-cluster-replication)相关的远程 Temporal Service 调用
+
+每个与工作流执行相关的入站请求都必须有一个工作流 Id，用于哈希路由。
+Frontend Service 可以访问维护服务成员信息的哈希环，包括 Temporal Service 中有多少节点（每个服务的实例）。
+
+入站调用速率限制按主机和命名空间应用。
+
+Frontend Service 与 Matching Service、History Service、Worker Service、数据库和 Elasticsearch（如果在使用）通信。
+
+- 它使用 grpcPort 7233 来托管服务处理器。
+- 它使用端口 6933 进行会员相关通信。
+
+端口可在 Temporal Service 配置中配置。
+
+## 什么是 History Service？{#history-service}
+
+History Service 负责将工作流执行状态持久化到工作流历史。
+当工作流执行能够进展时，History Service 将包含工作流更新历史的任务添加到任务队列。
+然后，Worker 可以轮询工作、接收此更新历史并恢复执行。
+
+<CaptionedImage
+    src="/diagrams/temporal-history-service.svg"
+    title="History Service 与 Temporal Server 其他服务及 Temporal Service 关系的框图"
+/>
+
+History Service 进程总数可以在 1 到 [History Shards](#history-shard) 总数之间。
+单个 History Service 可以支持多个 History Shards。
+Temporal 建议从每个 500 个 History Shards 对应 1 个 History Service 进程的比例开始。
+
+尽管 History Shards 总数在 Temporal Service 生命周期内保持静态，但 History Service 进程的数量可以更改。
+
+History Service 与 Matching Service 和数据库通信。
+
+- 它使用 grpcPort 7234 来托管服务处理器。
+- 它使用端口 6934 进行会员相关通信。
+
+端口可在 Temporal Service 配置中配置。
+
+### 什么是 History Shard？{#history-shard}
+
+History Shard 是 Temporal Service 中的一个重要单元，通过它可以扩展并发工作流执行吞吐量。
+
+每个 History Shard 映射到单个持久化分区。
+History Shard 假定一次只能有一个并发操作在分区内。
+本质上，History Shards 的数量代表 Temporal Service 可能发生的并发数据库操作的数量。
+这意味着 Temporal Service 中 History Shards 的数量在您 Temporal Application 的性能中起着重要作用。
+
+在集成数据库之前，必须为 Temporal Service 选择 History Shards 总数并在 Temporal Service 配置中设置（请参阅[持久化](/references/configuration#persistence)）。
+配置好 Shard 计数并集成数据库后，Temporal Service 的 History Shards 总数无法更改。
+
+从理论上讲，Temporal Service 可以使用无限数量的 History Shards，但每个 History Shard 都会给 Temporal Service 增加计算开销。
+Temporal Service 已成功运营 1 到 128K History Shards，每个 Shard 负责数万个工作流执行。
+只有一个 Shard 仅在设计用于测试的小规模设置中有用，而 128k Shards 仅在非常大的生产环境中有用。
+任何给定 Temporal Service 的正确 History Shards 数量完全取决于它所支持的 Temporal Application 和数据库类型。
+
+History Shard 表示为一个哈希整数。
+每个工作流执行自动分配到一个 History Shard。
+分配算法哈希工作流执行元数据（如工作流 Id 和命名空间）并使用该值匹配 History Shard。
+
+每个 History Shard 维护工作流执行事件历史、可变状态以及以下内部任务队列：
+
+- 内部传输任务队列：将内部任务传输到 Matching Service。
+  每当需要调度新的工作流任务时，History Service 的传输任务队列处理器都会事务性地将其分派给 Matching Service。
+- 内部计时器任务队列：持久化计时器。
+- 内部复制器任务队列：从活跃 Clusters 异步复制工作流执行到其他被动 Clusters。
+  （依赖于实验性多集群功能。）
+- 内部可见性任务队列：将数据推送到[高级可见性](/visibility#advanced-visibility)索引。
+
+## 什么是 Matching Service？{#matching-service}
+
+Matching Service 负责托管用户面向的[任务队列](/task-queue)以进行任务调度。
+
+<CaptionedImage
+    src="/diagrams/temporal-matching-service.svg"
+    title="Matching Service"
+/>
+
+它负责将 Worker 匹配到任务并将新任务路由到适当的队列。
+此服务可以通过拥有多个实例来内部扩展。
+
+它与 Frontend Service、History Service 和数据库通信。
+
+- 它使用 grpcPort 7235 来托管服务处理器。
+- 它使用端口 6935 进行会员相关通信。
+
+端口可在 Temporal Service 配置中配置。
+
+## 什么是 Worker Service？{#worker-service}
+
+Worker Service 运行复制队列、系统工作流的后台处理，以及（在 1.5.0 之前的版本中）Kafka 可用性处理器。
+
+<div className="tdiw">
+  <div className="tditw">
+    <p className="tdit">Worker Service</p>
+  </div>
+  <div className="tdiiw" height="740">
+    <img
+      className="img_ev3q"
+      src="/diagrams/temporal-worker-service.svg"
+      alt="Worker Service"
+    />
+  </div>
+</div>
+
+它与 Frontend Service 通信。
+
+- 它使用端口 6939 进行会员相关通信。
+
+端口可在 Temporal Service 配置中配置。
+
+## 什么是 Retention Period？{#retention-period}
+
+Retention Period 是 Temporal Service 在持久化存储中存储与命名空间中已关闭工作流执行相关的数据的持续时间。
+
+- [如何为命名空间设置 Retention Period](/cli/operator#create)
+- [如何使用 Go SDK 为命名空间设置 Retention Period](/develop/go/client/namespaces)
+- [如何使用 Java SDK 为命名空间设置 Retention Period](/develop/java/client/namespaces)
+
+Retention Period 适用于[命名空间](/namespaces)内所有已关闭的工作流执行，并在命名空间注册时设置。
+
+Temporal Service 在 Retention Period 结束时触发计时器任务，清理与该命名空间上已关闭工作流执行相关的数据。
+
+最小 Retention Period 为 1 天。
+在 Temporal Service 版本 1.18 及更高版本上，命名空间的最大 Retention Period 值可以设置为超过最低要求 1 天的任意值。确保您的持久化存储有足够的容量。
+在 Temporal Service 版本 1.17 及更早版本上，您可以设置的最大 Retention Period 为 30 天。
+将 Retention Period 设置为 0 会导致错误 _A valid retention period is not set on request_。
+
+如果您在使用 [`temporal operator namespace create`](/cli/operator#create) 命令时未设置 Retention Period 值，默认为 3 天。
+如果您在使用 Register Namespace Request API 时未设置 Retention Period 值，它会返回错误。
+
+更改 Retention Period 时（使用 [`temporal operator namespace update`](/cli/operator#update) 或 `UpdateNamespace` API），新持续时间适用于在更改保存后关闭的工作流执行。
+
+:::info
+
+更改 Retention Period 不会影响现有已关闭的工作流执行：它们保留基于关闭时有效的 Retention Period 的原始清理计时器。
+
+::: 
+
+### 手动清理已关闭的工作流执行
+
+对于需要在保留计时器过期之前移除已关闭工作流执行的情况，您可以使用 [`temporal workflow delete`](/cli/workflow#delete) 或 `DeleteWorkflowExecution` 命令。
+这在与减少 Retention Period 结合使用时特别有用，以清理以前关闭的工作流执行来降低存储成本。

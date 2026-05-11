@@ -1,0 +1,35 @@
+---
+id: nexus-services
+title: Nexus 服務
+sidebar_label: Nexus Services
+description: Nexus Services 是任意持續時間 Nexus 操作的命名集合，提供適合跨團隊邊界共享的微服務契約。
+toc_max_heading_level: 4
+slug: /nexus/services
+keywords:
+  - Nexus Services
+  - contract
+  - service contract
+  - API contract
+  - microservice contract
+tags:
+  - Nexus
+  - Concepts
+
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+:::tip 支持、穩定性和依賴信息
+
+Temporal Nexus 現在對於 [Temporal Cloud](/cloud/nexus) 和 [自托管部署](/production-deployment/self-hosted-guide/nexus) 已達到 [正式可用](/evaluate/development-production-features/release-stages#general-availability)。
+
+:::
+
+[Nexus Services](/glossary#nexus-service) 是 [Nexus Operations](/nexus/operations) 的命名集合，提供用於跨團隊邊界共享的契約。
+[Nexus Endpoint](/nexus/endpoints) 暴露服務供呼叫者使用。
+
+服務在輪詢 Endpoint 目標任務隊列的 Worker 中註冊。
+多個服務可以運行在同一 Worker 中。
+服務通常與它們抽象的工作流一起運行，或在使用 [路由器隊列模式](/nexus/patterns#router-queue-pattern) 的專用路由器 Worker 中運行。
+
+呼叫者在執行 Nexus 操作時按名稱引用服務。

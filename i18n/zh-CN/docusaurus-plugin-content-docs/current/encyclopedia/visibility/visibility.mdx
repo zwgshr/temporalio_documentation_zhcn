@@ -1,0 +1,61 @@
+---
+id: visibility
+title: Temporal 可见性
+sidebar_label: 可见性
+description: Temporal 可见性使运营商能够使用列表过滤器和搜索属性查看、筛选和搜索工作流执行。了解支持的数据库、双重可见性和自定义搜索属性。
+slug: /visibility
+toc_max_heading_level: 4
+keywords:
+  - explanation
+  - filtered-lists
+  - term
+  - visibility
+tags:
+  - Concepts
+  - Visibility
+  - Search Attributes
+---
+
+本页提供 Temporal 可见性概述。
+
+[Visibility](/visibility) 一词在 Temporal Platform 中指的是子系统和 API，使运营商能够查看、筛选和搜索当前存在于 Temporal Service 中的工作流执行。
+
+Temporal Service 中的[可见性存储](/self-hosted-guide/visibility)存储持久化的工作流执行事件历史数据，并作为[持久化存储](/temporal-service/persistence)的一部分设置，以启用对存在于 Temporal Service 上的工作流执行进行列表和筛选详情。
+
+- [如何设置可见性存储](/self-hosted-guide/visibility)
+
+使用 Temporal Server v1.21，您可以设置[双重可见性](/dual-visibility)以将可见性存储从一个数据库迁移到另一个数据库。
+
+## 可见性功能 {#advanced-visibility}
+
+可见性支持通过自定义 SQL 类[列表过滤器](/list-filter)对[工作流执行](/workflow-execution)进行列表、筛选和排序。
+
+可见性支持用于用户定义筛选的自定义[搜索属性](/search-attribute#custom-search-attribute)，超越默认系统属性。
+
+- 在 SQL 数据库（MySQL v8.0.17+、PostgreSQL v12+）上，可见性在 Temporal Server v1.20 及更高版本中可用。
+- 在 Elasticsearch（Temporal Server v1.7+ 配合 v7+，v1.18+ 配合 v8）和 OpenSearch（Temporal Server v1.30.1+ 配合 2+）上。
+- 在 Temporal Cloud 上，可见性默认对[所有用户](/cloud/users#invite-users)启用。
+
+有关自托管设置和版本兼容性详情，请参阅[可见性存储设置](/self-hosted-guide/visibility)。
+
+### 按 ExecutionStatus 统计工作流
+
+Count API 功能让您可以计算匹配给定查询的工作流数量。例如，命令 `temporal workflow count -q "WorkflowType='foo'"` 返回匹配 `WorkflowType='foo'` 的工作流数量。
+
+您可以向 Count API 发送查询以按给定搜索属性分组。例如，`-q "WorkflowType='foo' GROUP BY ExecutionStatus` 返回按 `ExecutionStatus` 分组的匹配 `WorkflowType='foo'` 的工作流数量。
+
+`GROUP BY` 子句仅在 Count API 中受支持，目前仅支持按 `ExecutionStatus` 分组。
+
+:::note
+
+Count API 返回近似计数。
+
+:::
+
+## 传统：标准可见性 {#standard-visibility}
+
+在 Temporal Server v1.20 之前，Temporal 有两种可见性模式："标准"和"高级"。标准可见性仅支持预定义过滤器（如工作流类型、工作流 Id、运行 Id 和执行状态），没有自定义搜索属性。高级可见性需要 Elasticsearch。
+
+从 Temporal Server v1.20 开始，高级可见性在 SQL 数据库上可用。标准可见性在 v1.21 中被弃用，并在 v1.24 中移除。所有当前部署都使用以前称为高级可见性的功能，现在简称为可见性。
+
+如果您运行的是比 v1.24 更旧的 Temporal Server 版本，请参阅自托管指南中的[传统标准可见性部分](/self-hosted-guide/visibility#legacy-standard-visibility)。

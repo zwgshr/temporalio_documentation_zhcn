@@ -1,0 +1,163 @@
+---
+id: managing-namespace
+title: 命名空间最佳实践
+sidebar_label: 命名空间最佳实践
+description: 组织和管理 Temporal 命名空间的最佳实践，包括命名约定、组织模式和生产保护。
+toc_max_heading_level: 4
+keywords:
+  - namespace management
+  - temporal namespace
+  - best practices
+  - namespace configuration
+tags:
+  - Best Practices
+  - Namespaces
+---
+
+:::info 适用于开源版和 Temporal Cloud
+本页涵盖适用于**开源 Temporal 和 Temporal Cloud 两者**的命名空间最佳实践。
+特定于平台的指导在全文中都有明确标注。
+
+参考文档见：
+- [命名空间概念](/namespaces)
+- [管理命名空间（开源版）](/self-hosted-guide/namespaces)
+- [命名空间（Temporal Cloud）](/cloud/namespaces)
+:::
+
+[命名空间](/namespaces)是 Temporal 平台内的隔离单元。
+它确保工作流执行、任务队列和资源在逻辑上分离，防止冲突并实现安全的多租户使用。
+
+## 命名约定
+
+### 使用小写字母和连字符
+
+在命名空间名称中使用小写字母和连字符 (`-`) 作为分隔符。
+
+- **Temporal Cloud**：命名空间名称不区分大小写，因此 `MyNamespace` 和 `mynamespace` 引用同一命名空间。
+- **开源版**：命名空间名称区分大小写，因此 `MyNamespace` 和 `mynamespace` 是不同的命名空间。
+
+为避免跨环境混淆，请始终使用小写。
+
+**示例**：`payment-checkout-prd`
+
+### 遵循一致的命名模式
+
+使用 `<用例>-<域>-<环境>` 等模式来命名命名空间：
+
+| 组件 | 最大长度 | 示例 |
+|-----------|------------|----------|
+| 用例 | 10 个字符 | `payments`、`fulfill`、`orders` |
+| 域 | 10 个字符 | `checkout`、`notify`、`inventory` |
+| 环境 | 3 个字符 | `dev`、`stg`、`prd` |
+
+**示例**：`payments-checkout-dev`、`fulfill-notify-prd`、`orders-inventory-stg`
+
+**为什么是这个模式？**
+- 简单且易于理解
+- 清楚地区分环境
+- 将相关服务分组在域下
+- 允许平台团队向应用程序团队实施成本分摊
+- 命名空间级限制在不同服务和环境之间是隔离的
+
+:::tip Temporal Cloud
+Cloud 命名空间名称限制为 [39 个字符](/cloud/namespaces#temporal-cloud-namespace-name)。
+如果需要包含区域，请使用短代码（例如 `aps1`、`use1`）。
+:::
+
+## 组织模式
+
+### 模式 1：每个用例和环境一个命名空间
+
+适用于没有多服务或团队边界的简单配置。
+
+**命名约定**：`<use-case>_<environment>`
+
+**示例**：`payments_prod`、`orders_dev`
+
+### 模式 2：每个用例、服务和环境一个命名空间
+
+当作为同一用例一部分的多个服务通过 API (HTTP/gRPC) 外部与 Temporal 通信时。
+
+**命名约定**：`<use-case>_<service>_<environment>`
+
+**示例**：`payments_gateway_prod`、`payments_processor_prod`
+
+### 模式 3：每个用例、域和环境一个命名空间
+
+当多个服务需要相互通信时，使用 [Temporal Nexus](/nexus) 跨命名空间边界连接工作流。
+这比共享命名空间提供了更好的安全性、故障隔离和模块化。
+
+**命名约定**：`<use-case>_<domain>_<environment>`
+
+**示例**：`payments_checkout_prod`、`payments_refunds_prod`
+
+对于没有 Nexus 的系统，服务可以通过同一命名空间内的[信号](/sending-messages#sending-signals)或[子工作流](/child-workflows)进行通信。
+
+:::note 工作流 ID 唯一性
+当多个团队共享一个命名空间时，在每个工作流 ID 前加上服务特定字符串以确保唯一性。
+任务队列名称在命名空间内也必须唯一。
+:::
+
+## 生产保护
+
+### 使用授权器（仅限开源版）{#authorizer}
+
+在您的 Frontend Service 上使用自定义[授权器](/self-hosted-guide/security#authorizer-plugin)来设置谁可以创建、更新或弃用命名空间的限制。
+
+如果未设置授权器，Temporal 使用 `nopAuthority` 授权器，无条件允许所有 API 调用。
+
+在 Temporal Cloud 上，[基于角色的访问控制](/cloud/manage-access/roles-and-permissions#namespace-level-permissions) 在不需要自定义配置的情况下提供命名空间级授权。
+
+### 启用删除保护（仅限 Temporal Cloud）{#deletion-protection}
+
+为生产命名空间[启用删除保护](/cloud/namespaces#delete-protection)以防止意外删除。
+
+### 启用高可用性（仅限 Temporal Cloud）{#high-availability}
+
+对于具有严格正常运行时间要求的业务关键用例，启用[高可用性功能](/cloud/high-availability)以获得 [99.99% 合同 SLA](/cloud/high-availability#high-availability-features)。
+
+### 使用基础设施即代码（仅限 Temporal Cloud）{#terraform}
+
+使用 [Temporal Cloud Terraform provider](/cloud/terraform-provider) 管理命名空间。
+如果 Terraform 不合适，编写针对 [Cloud Ops API](/ops) 或 [tcld](/cloud/tcld) 的脚本是一个很好的替代方案。
+
+这提供：
+- 每个命名空间的目的和所有者的文档
+- 防止基础设施漂移
+- 版本控制的配置更改
+
+在 Terraform 配置中使用 `prevent_destroy = true` 以通过 Terraform 防止意外命名空间删除。
+这与 [Temporal Cloud 删除保护](/cloud/namespaces#delete-protection) 是分开的，后者通过任何界面防止删除。
+
+**参考**：[示例 Terraform 配置](https://github.com/kawofong/temporal-terraform)
+
+## 标记（仅限 Temporal Cloud）{#tagging}
+
+[标记](/cloud/namespaces#tag-a-namespace) 是帮助组织、跟踪和管理命名空间的关键值元数据对。
+
+标记通过添加不适合放在命名空间名称中的元数据来补充您的命名约定。
+虽然名称捕获用例、域和环境，但标记可以捕获团队所有权、数据敏感性或业务关键性等额外维度。
+
+### 推荐的标记类别
+
+| 标记键 | 用途 | 示例 |
+|---------|---------|----------|
+| `environment` | 部署阶段 | `dev`、`staging`、`production` |
+| `team` | 所属团队 | `platform`、`payments`、`identity` |
+| `division` | 业务单元 | `engineering`、`finance`、`ops` |
+| `criticality` | 业务重要性 | `high`、`medium`、`low` |
+| `data-sensitivity` | 数据分类 | `pii`、`pci`、`public` |
+| `latency-sensitivity` | 性能层级 | `realtime`、`batch`、`async` |
+
+有关标记结构、限制和管理说明，请参阅[如何标记命名空间](/cloud/namespaces#tag-a-namespace)。
+
+## SDK 客户端配置
+
+在您的 SDK 客户端中设置命名空间以隔离您的工作流执行。
+如果您不设置命名空间，使用客户端启动的所有工作流执行将与 `default` 命名空间关联。
+
+您必须先注册命名空间，然后才能在客户端中设置它。
+
+有关配置详细信息，请参阅：
+- [命名空间概念](/namespaces)
+- [命名空间（Temporal Cloud）](/cloud/namespaces#access-namespaces)

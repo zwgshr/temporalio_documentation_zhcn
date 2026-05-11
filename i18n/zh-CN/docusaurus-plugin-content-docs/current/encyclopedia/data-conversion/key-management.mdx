@@ -1,0 +1,51 @@
+---
+id: key-management
+title: 密钥管理
+sidebar_label: 密钥管理
+description: 了解在 Temporal 应用中保护加密密钥的密钥管理实践。
+slug: /key-management
+toc_max_heading_level: 4
+keywords:
+  - encryption
+  - explanation
+  - keys
+  - payloads
+  - secrets
+  - data-converters
+  - key-management
+tags:
+  - Concepts
+  - Encryption
+  - Data Converters
+  - Security
+---
+
+本页面讨论[密钥管理](#key-management)。
+
+## 什么是密钥管理？ {#key-management}
+
+密钥管理是处理加密密钥的基础部分。
+
+生成和轮换密钥有许多计算和后勤方面的问题，这通常需要您的堆栈中有一个专用应用程序。以下是与 Temporal 应用一起使用加密密钥的一些一般建议：
+
+- [对称加密](https://en.wikipedia.org/wiki/Symmetric-key_algorithm) 通常比非对称加密更快，并且产生的 Payload 更小。通常，非对称加密的优势在于允许您分别分发加密和解密密钥，但根据您的基础设施，这可能不会提供任何安全优势。
+
+- AES 算法在 Go 等语言中得到[硬件加速](https://pkg.go.dev/crypto/aes)。AES 算法被广泛审查和信任，有许多不同的变体可能适合您的要求。使用 `ALG_AES_256_GCM_HKDF_SHA512_COMMIT_KEY` 的负载测试表现良好。
+
+- 以与存储密码、配置详情和其他敏感数据相同的方式存储您的加密密钥。尽可能将密钥加载到您的应用程序中，这样您就不需要通过网络调用来检索它。尽可能为每个环境或命名空间使用单独的密钥。
+
+- 确保您制定了密钥轮换策略，以防您的密钥被泄露或因其他原因需要更换。考虑使用专用密钥管理服务（KMS）或密钥管理系统。请注意，当您轮换密钥时，您可能还需要保留旧密钥来查询旧工作流。
+
+### 密钥轮换
+
+美国国家标准与技术研究院（NIST）指南建议定期轮换加密密钥。对于 AES-GCM 密钥，应在密钥版本执行大约 2^32 次加密之前进行轮换，遵循 NIST 出版物 800-38D 的指南。
+
+建议操作员估计密钥的加密速率，并用它来确定轮换频率，以确保不会达到指南限制。例如，如果确定估计速率为每天 4000 万次操作，那么每三个月轮换一次密钥就足够了。
+
+密钥轮换应对 Temporal 数据转换器实现透明。Temporal 的 `Encode()` 和 `Decode()` 步骤只需要按预期触发，Temporal 不了解您生成加密密钥的方式或时间。
+
+您应该设计您的编码和解码步骤，以接受密钥管理所需的所有必要参数，例如密钥版本以及您的 Payload。与数据转换器一样，密钥应映射到 Temporal 中的命名空间。
+
+### 使用 Vault 进行密钥管理
+
+[此仓库](https://github.com/zboralski/codecserver) 提供了将 Temporal 与 HashiCorp 的 [Vault](https://www.vaultproject.io/) 密钥管理服务结合使用的完整示例。

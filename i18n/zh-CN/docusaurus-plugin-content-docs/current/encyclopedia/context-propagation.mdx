@@ -1,0 +1,32 @@
+---
+id: context-propagation
+title: 上下文传播
+sidebar_label: 上下文传播
+description: 使用 Temporal 头信息在工作流、活动和子工作流边界之间传递自定义键值数据。
+toc_max_heading_level: 4
+keywords:
+  - context propagation
+  - context propagators
+  - headers
+  - tracing
+  - observability
+tags:
+  - Concepts
+  - Observability
+---
+
+上下文传播让您可以将自定义键值数据从客户端传递到工作流，以及从工作流传递到活动和子工作流，而无需通过每个函数签名传递值。
+
+常见用例：
+
+- 传播分布式追踪 ID（例如，OpenTelemetry 追踪上下文）
+- 为多租户应用程序传递租户 ID
+- 转发 auth 令牌或请求范围的元数据
+
+每个 SDK 都提供了一个**上下文传播器**接口，您实现该接口来控制注入和提取哪些值。您可以在客户端上注册传播器，SDK 会在每个边界自动调用它们。
+
+## 实现上下文传播
+
+以下是 SDK 特定的指南：
+
+- [Go](/develop/go/best-practices/context-propagation)

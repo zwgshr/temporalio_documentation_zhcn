@@ -1,0 +1,215 @@
+---
+id: serverless-workers
+title: Serverless Workers
+sidebar_label: Serverless Workers
+description: 了解 Serverless Workers 的工作原理、Temporal 如何调用它们，以及它们与传统长期运行的 Worker 的区别。
+slug: /serverless-workers
+toc_max_heading_level: 4
+keywords:
+  - serverless
+  - workers
+  - lambda
+  - compute provider
+tags:
+  - Workers
+  - Concepts
+  - Serverless
+---
+
+import CaptionedImage from '@site/src/components/images/CaptionedImage';
+
+:::tip 支持、稳定性和依赖信息
+
+Serverless Workers 处于 [预发布](/evaluate/development-production-features/release-stages#pre-release) 阶段。
+
+API 是实验性的，可能会有向后不兼容的更改。
+
+:::
+
+本页面涵盖以下内容：
+
+- [什么是 Serverless Worker？](#serverless-worker)
+- [Serverless 调用如何工作](#how-invocation-works)
+- [自动扩展](#autoscaling)
+- [使用长期运行的 Worker 进行扩展](#scaling-with-long-lived-workers)
+- [Worker 生命周期](#worker-lifecycle)
+- [故障处理](#failure-handling)
+- [约束条件](#constraints)
+- [计算提供者](#compute-providers)
+
+## 什么是 Serverless Worker？ {#serverless-worker}
+
+Serverless Worker 是在无服务器计算而非长期运行的进程上运行的 Temporal Worker。没有需要配置或扩展的始终在线基础设施。当任务到达任务队列时，Temporal 调用 Worker，工作完成后 Worker 关闭。
+
+Serverless Worker 使用与传统长期运行的 Worker 相同的 Temporal SDK。它以相同的方式注册 Workflow 和 Activity。区别在于生命周期：不是 Worker 启动并持续轮询，而是 Temporal 按需调用 Serverless Worker，Worker 启动、处理可用任务，然后关闭。
+
+Serverless Workers 需要 [Worker Versioning](/worker-versioning)。每个 Serverless Worker 必须与配置了计算提供者的 [Worker Deployment Version](/worker-versioning#deployment-versions) 关联。
+
+要部署 Serverless Worker，请参阅[部署 Serverless Worker](/production-deployment/worker-deployments/serverless-workers)。
+
+## Serverless 调用如何工作 {#how-invocation-works}
+
+对于长期运行的 Worker，您启动 Worker 进程，它连接到 Temporal 并轮询任务队列的工作。
+Temporal 不需要了解 Worker 的基础设施。
+
+对于 Serverless Workers，Temporal 启动 Worker。
+
+### Worker Controller Instance {#worker-controller-instance}
+
+Worker Controller Instance (WCI) 是一个系统 Workflow，它根据任务队列条件扩展 Serverless Workers。
+每个配置了计算提供者的 Worker Deployment Version 运行一个 WCI Workflow。WCI 在与您的 Worker Deployment 相同的 Namespace 中运行。
+
+WCI 响应两个触发器：[sync match 失败](#sync-match-failure) 和[任务队列积压](#task-queue-backlog)。当任一触发器触发时，WCI 会产生扩展操作，例如调用配置的计算提供者（例如，调用 AWS Lambda 的 `InvokeFunction` API）来启动新的 Worker。有关扩展如何工作的详细信息，请参阅[自动扩展](#autoscaling)。
+
+您可以在 Namespace 中列出 WCI Workflow：
+
+```bash
+temporal workflow list \
+  --namespace <NAMESPACE> \
+  --query 'TemporalNamespaceDivision = "TemporalWorkerControllerInstance"'
+```
+
+WCI Workflow ID 遵循模式 `temporal-sys-worker-controller-instance:<deployment-name>:<build-id>`。您可以检查 WCI Workflow 的历史记录以查看其最近的 Activity 结果：
+
+```bash
+temporal workflow show \
+  --namespace <NAMESPACE> \
+  --workflow-id 'temporal-sys-worker-controller-instance:<DEPLOYMENT_NAME>:<BUILD_ID>'
+```
+
+下图说明了 Serverless Worker 的调用流程。
+
+<CaptionedImage
+  src="/diagrams/serverless-worker-flow.svg"
+  srcDark="/diagrams/serverless-worker-flow-dark.svg"
+  alt="Serverless invocation flow"
+  title="Temporal 的 Worker Controller Instance 在任务到达配置了计算提供者的任务队列时调用 Serverless Worker。"
+/>
+
+调用流程如下：
+
+1. 提交任务（例如 `StartWorkflow` 或 `ScheduleActivity`）。
+2. [Matching Service](/temporal-service/temporal-server#matching-service) 尝试将任务直接路由到可用的 Worker（sync match）。
+3. 如果有可用的 Worker，任务被路由到该 Worker。
+4. 如果没有可用的 Worker（sync match 失败），Matching Service 向 WCI 推送一个 signal，WCI 调用配置的计算提供者。
+5. Serverless Worker 启动，创建 Temporal Client，并开始轮询任务队列。
+6. Worker 处理可用任务直到退出（请参阅 [Worker 生命周期](#worker-lifecycle)）。
+
+每次调用都是独立的。Worker 在每次调用时创建新的客户端连接。调用之间没有连接重用或共享状态。
+
+## 自动扩展 {#autoscaling}
+
+[WCI](#worker-controller-instance) 根据任务队列信号自动扩展 Serverless Workers。当任务到达且没有可用的 Worker 时，WCI 调用新的 Worker。当任务完成时，Worker 退出并扩展到零。
+
+WCI 使用两个信号来决定何时调用新的 Worker：
+
+### Sync match 失败 {#sync-match-failure}
+
+当提交任务时，[Matching Service](/temporal-service/temporal-server#matching-service) 尝试将其直接路由到可用的 Worker。如果没有可用的 Worker，sync match 失败，Matching Service 向 WCI 推送一个 signal。然后 WCI 调用一个新的 Worker。这是主要的扩展路径。因为 Matching Service 在发生时将 match 失败推送到 WCI，而不是 WCI 在计时器上轮询，所以延迟保持低位，扩展响应迅速。
+
+### 任务队列积压 {#task-queue-backlog}
+
+WCI 监控任务队列元数据以确定是否存在待处理任务但没有足够的 Worker 来处理它们。如果队列上有任务而 Worker 不足，WCI 会调用额外的 Worker。
+
+## 使用长期运行的 Worker 进行扩展 {#scaling-with-long-lived-workers}
+
+Serverless Workers 可以与长期运行的 Workers 共用任务队列。因为 Serverless Workers 仅在 [sync match 失败](#sync-match-failure) 时被调用，Serverless Workers 只拾取没有长期运行的 Worker 可用的任务。实际上，Serverless Workers 作为长期运行的 Worker 池的溢出容量。
+
+:::caution
+
+如果您在同一任务队列上配置 Serverless 和长期运行的 Worker，请不要在长期运行的 Worker 上启用动态扩展。这两组无法协调其扩展行为。如果两者都动态扩展，长期运行的 Worker 可能会扩展以处理 Temporal 同时为 Serverless Workers 调用它们处理的相同任务，导致不必要的调用和不可预测的扩展。
+
+:::
+
+## Worker 生命周期 {#worker-lifecycle}
+
+一次 Serverless Worker 调用有三个阶段：init、work 和 shutdown。
+
+<CaptionedImage
+  src="/diagrams/serverless-worker-lifecycle.svg"
+  srcDark="/diagrams/serverless-worker-lifecycle-dark.svg"
+  alt="Serverless Worker lifecycle"
+  title="该图不按比例。shutdown deadline buffer 控制 Worker 何时停止轮询，Worker stop timeout 控制 Worker 在关闭钩子运行之前等待进行中任务完成的时间。关闭钩子通常需要不到几秒钟。"
+/>
+
+在 **init** 阶段，Worker 初始化并建立到 Temporal 的客户端连接。
+
+在 **work** 阶段，Worker 轮询任务队列并处理任务。
+
+在 **shutdown** 阶段，Worker 停止轮询、等待进行中的任务完成，并运行任何关闭钩子（例如 OpenTelemetry 遥测刷新）。关闭在调用截止日期之前开始，以便 Worker 可以在计算提供者强制终止执行环境之前干净地退出。
+
+### 针对长时间运行的 Activity 进行调优
+
+如果您的 Worker 处理长时间运行的 Activity，请一起设置这三个值：
+
+- **Worker stop timeout > 最长 Activity 运行时间。** 为进行中的 Activity 提供足够的时间在轮询停止后完成。
+- **Shutdown deadline buffer > Worker stop timeout + 关闭钩子时间。** 确保在计算提供者终止环境之前完成排水和任何关闭钩子。
+- **Invocation deadline > 最长 Activity 运行时间 + shutdown deadline buffer。** 在计算提供者上设置，为每次调用提供足够的总运行时间。
+
+  :::tip
+
+  如果您最长运行的 Activity 的运行时间超过最大调用截止时间的一半，此约束可能难以或无法满足。在这种情况下，使用 [Activity Heartbeats](/encyclopedia/detecting-activity-failures#activity-heartbeat) 记录 Activity 执行的状态，以便下一次重试可以从上次停止的地方继续。
+
+  :::
+
+例如，如果您最长的 Activity 运行时间是 5 分钟，关闭钩子需要 3 秒运行，请将 Worker stop timeout 设置为超过 5 分钟，将 shutdown deadline buffer 设置为超过 303 秒（5 分钟 + 3 秒）。将调用截止时间设置为至少 10 分 3 秒（5 分钟 + 303 秒）。
+
+Worker stop timeout 控制 Worker 在停止轮询后等待进行中任务完成的时间。shutdown deadline buffer 控制 Worker 停止轮询任务的时间距调用截止日期多少。
+
+仅提高 shutdown deadline buffer 会使 Worker 更早停止轮询，但不会给进行中的任务更多时间完成。
+
+仅提高 Worker stop timeout 不会使 Worker 更早停止轮询，这意味着计算提供者可能会在完整的 stop timeout 完成之前终止 Worker。进行中的 Activity 然后没有完整的 stop timeout 来完成，关闭钩子可能无法运行。
+
+## 故障处理 {#failure-handling}
+
+Serverless Workers 依靠 Temporal 标准的重试和超时语义从故障中恢复。以下部分描述了常见故障场景及其处理方式。
+
+### Worker 崩溃 {#worker-crash}
+
+如果 Worker 调用崩溃（内存不足、未处理的异常等），行为遵循标准 Temporal 重试语义：
+
+- Activity Timeout 在配置的时间后触发。
+- Temporal 在不同的 Worker 调用上重试 Activity。
+- 无需手动干预。
+
+### 提供者并发限制 {#provider-concurrency-limit}
+
+如果达到计算提供者的并发限制（例如 AWS Lambda 账户并发）：
+
+- 来自 WCI 的进一步调用失败。
+- 任务留在任务队列积压中。不会丢失数据。
+- 处理会减慢直到并发释放。
+
+### Activity 槽之间的资源耗尽 {#resource-exhaustion}
+
+默认情况下，单个 Worker 调用可以运行多个 Activity 槽。一个 Activity 中的崩溃或资源耗尽（例如，内存密集型操作导致的内存不足）可能影响在同一调用中运行的其他 Activity。
+
+要隔离彼此的 Activity：
+
+- 将 Workflow 和 Activity Worker 拆分为单独的 compute 函数。
+- 将 Activity 槽设置为每次调用 1 个。
+
+使用单槽配置，每个 Activity 获得一个专用执行环境。
+
+## 约束条件 {#constraints}
+
+| 约束          | 详情                                                                                                                                                             |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Activity 持续时间 | 必须在计算提供者的调用限制内完成（减去 shutdown deadline buffer）。对于 AWS Lambda，最大值为 15 分钟。                          |
+| Workflow 持续时间 | 无限制。无论调用超时如何，任何持续时间的 Workflow 都可以工作。Workflow 根据需要跨多次调用运行。                         |
+| Worker 代码     | 相同的 Temporal SDK Worker 代码，使用 SDK 的 serverless Worker 包。                                                                                   |
+| Versioning        | 需要 [Worker Versioning](/worker-versioning)。 每个 Workflow 必须有 `AutoUpgrade` 或 `Pinned` 行为，可以按 Workflow 设置或作为 Worker 级别默认值。 |
+
+## 计算提供者 {#compute-providers}
+
+计算提供者是告诉 Temporal 如何调用 Serverless Worker 的配置。计算提供者设置在 [Worker Deployment Version](/worker-versioning#deployment-versions) 上，指定提供者类型、调用目标和 Temporal 触发调用所需的凭证。
+
+例如，AWS Lambda 计算提供者包括 Lambda 函数 ARN 和 Temporal 代入以调用该函数的 IAM 角色。
+
+计算提供者仅对 Serverless Workers 是必需的。传统的长期运行的 Workers 不需要计算提供者，因为 Worker 进程管理自己的生命周期。
+
+### 支持的提供者
+
+| 提供者      | 描述                                              |
+| ---------- | ------------------------------------------------- |
+| AWS Lambda | Temporal 在您的 AWS 账户中代入 IAM 角色来调用 Lambda 函数。 |

@@ -1,0 +1,591 @@
+---
+id: execution
+title: Activity 执行 - Java SDK
+description: 展示如何使用 Java SDK 执行 Activity
+sidebar_label: Activity 执行
+slug: /develop/java/activities/execution
+toc_max_heading_level: 3
+tags:
+  - Java SDK
+  - Temporal SDKs
+  - Activity
+---
+
+## 启动 Activity 执行 {#activity-execution}
+
+在 [Workflow 定义](/workflow-definition) 中编写生成 [Activity 执行](/activity-execution) 的调用。
+启动 Activity 执行会生成 [ScheduleActivityTask](/references/commands#scheduleactivitytask) Command。
+这会在您的 Workflow 执行事件历史中生成三个 [Activity Task](/tasks#activity-task) 相关事件（[ActivityTaskScheduled](/references/events#activitytaskscheduled)、[ActivityTaskStarted](/references/events#activitytaskstarted) 和 ActivityTask[Closed]）。
+
+Activities 实现的一个实例在多个并发 Activity 调用之间共享。
+Activity 实现代码应该是 _幂等的_。
+
+通过调用参数传递到 Activities 的值或通过返回值返回的值会被记录在执行历史中。
+当需要恢复 Workflow 状态时，整个执行历史会从 Temporal service 传输到 Workflow Workers。
+因此，大的执行历史可能会对您 Workflow 的性能产生负面影响。
+
+因此，请注意通过 Activity 调用参数或返回值传输的数据量。
+否则，Activity 实现没有其他限制。
+
+Activity 是必须从 Workflow 内使用 `ActivityStub` 调用的远程过程调用。
+Activity 不能单独执行。您不能单独启动 Activity 执行。
+
+请注意，在调用 Activity 执行之前：
+
+- 必须为 Activity 设置 Activity 选项（[`setStartToCloseTimeout`](/encyclopedia/detecting-activity-failures#start-to-close-timeout) 或 [`ScheduleToCloseTimeout`](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout) 是必需的）。
+  详情请参阅 [如何设置 Activity 超时](/develop/java/activities/timeouts)。
+- Activity 必须注册到 Worker。
+  请参阅 [Worker 程序](/develop/java/workers/run-worker-process#run-a-dev-worker)
+- Activity 代码必须是线程安全的。
+
+Activity 应该只使用来自 Workflow 内的 stub 实例化。
+`ActivityStub` 返回一个实现 Activity 接口的客户端 stub。
+您可以使用 `Workflow.newActivityStub`（类型安全）或 `Workflow.newUntypedActivityStub`（无类型）调用 Activity。
+
+在 Activity 接口上调用方法会将 Activity 调用调度到 Temporal service，并生成一个 [`ActivityTaskScheduled` 事件](/references/events#activitytaskscheduled)。
+
+Activity 可以同步或异步调用。
+
+### 同步调用 Activity
+
+在以下示例中，我们在 "FileProcessingWorkflow" Workflow 实现中使用类型安全的 `Workflow.newActivityStub` 创建 `FileProcessingActivities` 类的客户端 stub。我们还定义了 `ActivityOptions` 并将 `setStartToCloseTimeout` 选项设置为一小时。
+
+```java
+public class FileProcessingWorkflowImpl implements FileProcessingWorkflow {
+
+    private final FileProcessingActivities activities;
+
+    public FileProcessingWorkflowImpl() {
+        this.activities = Workflow.newActivityStub(
+                FileProcessingActivities.class,
+                ActivityOptions.newBuilder()
+                        .setStartToCloseTimeout(Duration.ofHours(1))
+                        .build());
+    }
+
+    @Override
+    public void processFile(Arguments args) {
+        String localName = null;
+        String processedName = null;
+        try {
+            localName = activities.download(args.getSourceBucketName(), args.getSourceFilename());
+            processedName = activities.processFile(localName);
+            activities.upload(args.getTargetBucketName(), args.getTargetFilename(), processedName);
+        } finally {
+            if (localName != null) {
+                activities.deleteLocalFile(localName);
+            }
+            if (processedName != null) {
+                activities.deleteLocalFile(processedName);
+            }
+        }
+    }
+    // ...
+}
+```
+
+一个 Workflow 可以有多个 Activity stub。每个 Activity stub 可以定义自己的 `ActivityOptions`。
+以下示例展示了一个具有两个类型化 Activity stub 的 Workflow 实现。
+
+```java
+public FileProcessingWorkflowImpl() {
+    ActivityOptions options1 = ActivityOptions.newBuilder()
+             .setTaskQueue("taskQueue1")
+             .setStartToCloseTimeout(Duration.ofMinutes(10))
+             .build();
+    this.store1 = Workflow.newActivityStub(FileProcessingActivities.class, options1);
+
+    ActivityOptions options2 = ActivityOptions.newBuilder()
+             .setTaskQueue("taskQueue2")
+             .setStartToCloseTimeout(Duration.ofMinutes(5))
+             .build();
+    this.store2 = Workflow.newActivityStub(FileProcessingActivities.class, options2);
+}
+```
+
+要调用 Workflow 内的 Activity 而不引用它实现的接口，请使用无类型 Activity stub `Workflow.newUntypedActivityStub`。
+当 Activity 类型在编译时不知道时，或者调用用不同编程语言实现的 Activity 时，这很有用。
+
+```java
+   // Workflow code
+    ActivityOptions activityOptions =
+        ActivityOptions.newBuilder()
+        .setStartToCloseTimeout(Duration.ofSeconds(3))
+        .setTaskQueue("simple-queue-node")
+        .build();
+
+    ActivityStub activity = Workflow.newUntypedActivityStub(activityOptions);
+    activity.execute("ComposeGreeting", String.class, "Hello World", "Spanish");
+```
+
+### 异步调用 Activity
+
+有时 Workflow 需要并行执行某些操作。
+Temporal Java SDK 提供了 `Async` 类，其中包含用于异步调用任何 Activity 的静态方法。
+这些调用返回一个类型为 `Promise` 的结果，类似于 Java 的 `Future` 和 `CompletionStage`。
+调用 Activity 时，对有返回值的 Activity 使用 `Async.function`，对返回 void 的 Activity 使用 `Async.procedure`。
+
+在以下异步 Activity 调用示例中，方法引用被传递给 `Async.function`，然后是 Activity 参数。
+
+```java
+Promise<String> localNamePromise = Async.function(activities::download, sourceBucket, sourceFile);
+```
+
+以下示例展示如何并行调用两个 Activity 方法 "download" 和 "upload" 处理多个文件。
+
+```java
+  public void processFile(Arguments args) {
+    List<Promise<String>> localNamePromises = new ArrayList<>();
+    List<String> processedNames = null;
+    try {
+      // Download all files in parallel.
+      for (String sourceFilename : args.getSourceFilenames()) {
+        Promise<String> localName =
+            Async.function(activities::download, args.getSourceBucketName(), sourceFilename);
+        localNamePromises.add(localName);
+      }
+      List<String> localNames = new ArrayList<>();
+      for (Promise<String> localName : localNamePromises) {
+        localNames.add(localName.get());
+      }
+      processedNames = activities.processFiles(localNames);
+
+      // Upload all results in parallel.
+      List<Promise<Void>> uploadedList = new ArrayList<>();
+      for (String processedName : processedNames) {
+        Promise<Void> uploaded =
+            Async.procedure(
+                activities::upload,
+                args.getTargetBucketName(),
+                args.getTargetFilename(),
+                processedName);
+        uploadedList.add(uploaded);
+      }
+      // Wait for all uploads to complete.
+      Promise.allOf(uploadedList).get();
+    } finally {
+      for (Promise<String> localNamePromise : localNamePromises) {
+        // Skip files that haven't completed downloading.
+        if (localNamePromise.isCompleted()) {
+          activities.deleteLocalFile(localNamePromise.get());
+        }
+      }
+      if (processedNames != null) {
+        for (String processedName : processedNames) {
+          activities.deleteLocalFile(processedName);
+        }
+      }
+    }
+  }
+```
+
+### Activity 执行上下文
+
+`ActivityExecutionContext` 是一个默认传递给每个 Activity 实现的上下文对象。
+您可以通过 `Activity.getExecutionContext()` 在您的 Activity 实现中访问它。
+
+它提供 getter 来访问有关调用 Activity 的 Workflow 的信息。
+请注意，Activity 上下文信息存储在线程局部变量中。
+因此，`getExecutionContext()` 的调用只能在调用 Activity 函数的线程内成功。
+
+以下是使用 `ActivityExecutionContext` 的示例：
+
+```java
+public class FileProcessingActivitiesImpl implements FileProcessingActivities {
+
+  @Override
+  public String download(String bucketName, String remoteName, String localName) {
+
+    ActivityExecutionContext ctx = Activity.getExecutionContext();
+    ActivityInfo info = ctx.getInfo();
+
+    log.info("namespace=" +  info.getActivityNamespace());
+    log.info("workflowId=" + info.getWorkflowId());
+    log.info("runId=" + info.getRunId());
+    log.info("activityId=" + info.getActivityId());
+    log.info("activityTimeout=" + info.getStartToCloseTimeout();
+
+    return downloadFileFromS3(bucketName, remoteName, localDirectory + localName);
+  }
+    ...
+}
+```
+
+有关获取 Activity 执行结果的详细信息，请参阅 [Activity 执行结果](#activity-execution-result)。
+
+## 设置必需的 Activity 超时 {#required-timeout}
+
+Activity 执行语义依赖于几个参数。
+唯一需要设置的值是 [计划到关闭超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout) 或 [开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)。
+这些值在 Activity Options 中设置。
+
+从 [`ActivityOptions.Builder`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/activity/ActivityOptions.Builder.html) 类设置您的 Activity 超时。
+
+可用的超时：
+
+- ScheduleToCloseTimeout()
+- ScheduleToStartTimeout()
+- StartToCloseTimeout()
+
+您可以在 Workflow 实现中使用 `ActivityStub` 设置 Activity Options，或在 Worker 中使用 `WorkflowImplementationOptions` 为每个 Activity 设置。
+
+以下使用 `ActivityStub`。
+
+```java
+GreetingActivities activities = Workflow.newActivityStub(GreetingActivities.class,
+                ActivityOptions.newBuilder()
+                        .setScheduleToCloseTimeout(Duration.ofSeconds(5))
+                        // .setStartToCloseTimeout(Duration.ofSeconds(2)
+                        // .setScheduletoCloseTimeout(Duration.ofSeconds(20))
+                        .build());
+```
+
+以下使用 `WorkflowImplementationOptions`。
+
+```java
+WorkflowImplementationOptions options =
+            WorkflowImplementationOptions.newBuilder()
+                    .setActivityOptions(
+                            ImmutableMap.of(
+                                    "GetCustomerGreeting",
+                                    // Set Activity Execution timeout
+                                    ActivityOptions.newBuilder()
+                                        .setScheduleToCloseTimeout(Duration.ofSeconds(5))
+                                        // .setStartToCloseTimeout(Duration.ofSeconds(2))
+                                        // .setScheduleToStartTimeout(Duration.ofSeconds(5))
+                                        .build()))
+                    .build();
+```
+
+:::note
+
+如果您使用 `WorkflowImplementationOptions.setActivityOptions()` 为每个 Activity 类型定义选项，然后在 Workflow 中使用 `ActivityStub` 再次专门设置它们会覆盖此设置。
+
+:::
+
+## Java ActivityOptions 参考 {#activity-options-reference}
+
+使用 [`ActivityOptions`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/activity/ActivityOptions.Builder.html) 配置如何调用 Activity 执行。
+
+您可以在 Workflow 实现中使用 `ActivityStub` 设置 Activity Options，或在 Worker 中使用 `WorkflowImplementationOptions` 为每个 Activity 设置。
+请注意，如果您使用 `WorkflowImplementationOptions.setActivityOptions()` 为每个 Activity 类型定义选项，然后在 Workflow 中使用 `ActivityStub` 再次专门设置它们会覆盖此设置。
+
+下表列出了可以为 Activity 调用配置的所有 `ActivityOptions`。
+
+| 选项                                                          | 要求（如果未指定 `StartToCloseTimeout`） | 类型                     |
+| ------------------------------------------------------------ | -------------------------------------- | ------------------------ |
+| [`setScheduleToCloseTimeout`](#scheduletoclosetimeout)       | 是（如果未指定 `StartToCloseTimeout`） | Duration                 |
+| [`setScheduleToStartTimeout`](#scheduletostarttimeout)       | 否                                     | Duration                 |
+| [`setStartToCloseTimeout`](#starttoclosetimeout)             | 是（如果未指定 `ScheduleToCloseTimeout`） | Duration                 |
+| [`setHeartbeatTimeout`](#heartbeattimeout)                   | 否                                     | Duration                 |
+| [`setTaskQueue`](#taskqueue)                                 | 否                                     | String                   |
+| [`setRetryOptions`](#retryoptions)                            | 否                                     | RetryOptions             |
+| [`setCancellationType`](#setcancellationtype)                | 否                                     | ActivityCancellationType |
+
+### ScheduleToCloseTimeout
+
+要设置 [计划到关闭超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout)，请使用 [`ActivityOptions.newBuilder.setScheduleToCloseTimeout​`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/activity/ActivityOptions.Builder.html)。
+
+必须设置此或 `StartToCloseTimeout`。
+
+- 类型：`Duration`
+- 默认值：无限。
+  请注意，如果在 Workflow 中定义了 `WorkflowRunTimeout` 和/或 `WorkflowExecutionTimeout`，当达到其中一个或两个超时值时，所有 Activity 重试都将停止。
+
+您可以在 Workflow 实现中使用 `ActivityStub` 设置 Activity Options，或在 Worker 中使用 `WorkflowImplementationOptions` 为每个 Activity 设置。
+请注意，如果您使用 `WorkflowImplementationOptions.setActivityOptions()` 为每个 Activity 类型定义选项，然后在 Workflow 中使用 `ActivityStub` 再次专门设置它们会覆盖此设置。
+
+- 使用 `ActivityStub`
+
+  ```java
+  GreetingActivities activities = Workflow.newActivityStub(GreetingActivities.class,
+                  ActivityOptions.newBuilder()
+                          .setScheduleToCloseTimeout(Duration.ofSeconds(5))
+                          .build());
+  ```
+
+- 使用 `WorkflowImplementationOptions`
+
+  ```java
+  WorkflowImplementationOptions options =
+              WorkflowImplementationOptions.newBuilder()
+                      .setActivityOptions(
+                              ImmutableMap.of(
+                                      "GetCustomerGreeting",
+                                      ActivityOptions.newBuilder()
+                                          .setScheduleToCloseTimeout(Duration.ofSeconds(5))
+                                          .build()))
+                      .build();
+  ```
+
+### ScheduleToStartTimeout
+
+要设置 [计划到开始超时](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout)，请使用 [`ActivityOptions.newBuilder.setScheduleToStartTimeout​`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/activity/ActivityOptions.Builder.html)。
+
+- 类型：`Duration`
+- 默认值：无限。此超时不可重试。
+
+您可以在 Workflow 实现中使用 `ActivityStub` 设置 Activity Options，或在 Worker 中使用 `WorkflowImplementationOptions` 为每个 Activity 设置。
+请注意，如果您使用 `WorkflowImplementationOptions.setActivityOptions()` 为每个 Activity 类型定义选项，然后在 Workflow 中使用 `ActivityStub` 再次专门设置它们会覆盖此设置。
+
+- 使用 `ActivityStub`
+
+  ```java
+  GreetingActivities activities = Workflow.newActivityStub(GreetingActivities.class,
+                  ActivityOptions.newBuilder()
+                          .setScheduleToStartTimeout(Duration.ofSeconds(5))
+                          // note that either StartToCloseTimeout or ScheduleToCloseTimeout are
+                          // required when setting Activity options.
+                          .setScheduletoCloseTimeout(Duration.ofSeconds(20))
+                          .build());
+  ```
+
+- 使用 `WorkflowImplementationOptions`
+
+  ```java
+  WorkflowImplementationOptions options =
+             WorkflowImplementationOptions.newBuilder()
+                      .setActivityOptions(
+                              ImmutableMap.of(
+                                "GetCustomerGreeting",
+                                ActivityOptions.newBuilder()
+                                    .setScheduleToStartTimeout(Duration.ofSeconds(5))
+                                    .build()))
+                      .build();
+  ```
+
+### StartToCloseTimeout
+
+要设置 [开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)，请使用 [`ActivityOptions.newBuilder.setStartToCloseTimeout​`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/activity/ActivityOptions.Builder.html)。
+
+必须设置此或 `ScheduleToClose`。
+
+- 类型：`Duration`
+- 默认值：默认为 [`ScheduleToCloseTimeout`](#scheduletoclosetimeout) 值
+
+您可以在 Workflow 实现中使用 `ActivityStub` 设置 Activity Options，或在 Worker 中使用 `WorkflowImplementationOptions` 为每个 Activity 设置。
+请注意，如果您使用 `WorkflowImplementationOptions.setActivityOptions()` 为每个 Activity 类型定义选项，然后在 Workflow 中使用 `ActivityStub` 再次专门设置它们会覆盖此设置。
+
+- 使用 `ActivityStub`
+
+  ```java
+  GreetingActivities activities = Workflow.newActivityStub(GreetingActivities.class,
+              ActivityOptions.newBuilder()
+                      .setStartToCloseTimeout(Duration.ofSeconds(2))
+                      .build());
+  ```
+
+- 使用 `WorkflowImplementationOptions`
+
+  ```java
+  WorkflowImplementationOptions options =
+              WorkflowImplementationOptions.newBuilder()
+                      .setActivityOptions(
+                              ImmutableMap.of(
+                                "EmailCustomerGreeting",
+                                      ActivityOptions.newBuilder()
+                                            // Set Activity Execution timeout (single run)
+                                            .setStartToCloseTimeout(Duration.ofSeconds(2))
+                                            .build())))
+                      .build();
+  ```
+
+### HeartbeatTimeout
+
+要设置 [心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout)，请使用 [`ActivityOptions.newBuilder.setHeartbeatTimeout`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/activity/ActivityOptions.Builder.html)。
+
+- 类型：`Duration`
+- 默认值：无
+
+您可以在 Workflow 实现中使用 `ActivityStub` 设置 Activity Options，或在 Worker 中使用 `WorkflowImplementationOptions` 为每个 Activity 设置。
+请注意，如果您使用 `WorkflowImplementationOptions.setActivityOptions()` 为每个 Activity 类型定义选项，然后在 Workflow 中使用 `ActivityStub` 再次专门设置它们会覆盖此设置。
+
+- 使用 `ActivityStub`
+
+  ```java
+  private final GreetingActivities activities =
+      Workflow.newActivityStub(
+          GreetingActivities.class,
+          ActivityOptions.newBuilder()
+              // note that either StartToCloseTimeout or ScheduleToCloseTimeout are
+              // required when setting Activity options.
+              .setStartToCloseTimeout(Duration.ofSeconds(5))
+              .setHeartbeatTimeout(Duration.ofSeconds(2))
+              .build());
+  ```
+
+- 使用 `WorkflowImplementationOptions`
+
+  ```java
+  WorkflowImplementationOptions options =
+              WorkflowImplementationOptions.newBuilder()
+                      .setActivityOptions(
+                              ImmutableMap.of(
+                                "EmailCustomerGreeting",
+                                      ActivityOptions.newBuilder()
+                                          // note that either StartToCloseTimeout or ScheduleToCloseTimeout are
+                                          // required when setting Activity options.
+                                            .setStartToCloseTimeout(Duration.ofSeconds(5))
+                                            .setHeartbeatTimeout(Duration.ofSeconds(2))
+                                            .build())))
+                      .build();
+  ```
+
+### TaskQueue
+
+- 类型：`String`
+- 默认值：默认为启动 Workflow 时使用的 Task Queue。
+
+- 使用 `ActivityStub`
+
+  ```java
+  GreetingActivities activities = Workflow.newActivityStub(GreetingActivities.class,
+                  ActivityOptions.newBuilder()
+                          // note that either StartToCloseTimeout or ScheduleToCloseTimeout are required when
+                          // setting Activity options.
+                          .setStartToCloseTimeout(Duration.ofSeconds(5))
+                          .setTaskQueue("yourTaskQueue")
+                          .build());
+  ```
+
+- 使用 `WorkflowImplementationOptions`
+
+  ```java
+  WorkflowImplementationOptions options =
+              WorkflowImplementationOptions.newBuilder()
+                      .setActivityOptions(
+                              ImmutableMap.of(
+                                "EmailCustomerGreeting",
+                                      ActivityOptions.newBuilder()
+                                            // note that either StartToCloseTimeout or ScheduleToCloseTimeout are
+                                            // required when setting Activity options.
+                                            .setStartToCloseTimeout(Duration.ofSeconds(5))
+                                            .setTaskQueue("yourTaskQueue")
+                                            .build())))
+                      .build();
+  ```
+
+请参阅 [Task Queue](/task-queue)
+
+### RetryOptions
+
+要设置重试策略（在 Java 中称为 [重试选项](/encyclopedia/retry-policies)），请使用 [`ActivityOptions.newBuilder.setRetryOptions()`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/activity/ActivityOptions.Builder.html)。
+
+- 类型：`RetryOptions`
+- 默认值：服务器定义的 Activity 重试策略。
+
+- 使用 `ActivityStub`
+
+  ```java
+  private final ActivityOptions options =
+      ActivityOptions.newBuilder()
+          // note that either StartToCloseTimeout or ScheduleToCloseTimeout are
+          // required when setting Activity options.
+          .setStartToCloseTimeout(Duration.ofSeconds(5))
+          .setRetryOptions(
+              RetryOptions.newBuilder()
+                  .setInitialInterval(Duration.ofSeconds(1))
+                  .setMaximumInterval(Duration.ofSeconds(10))
+                  .build())
+          .build();
+  ```
+
+- 使用 `WorkflowImplementationOptions`
+
+  ```java
+  WorkflowImplementationOptions options =
+          WorkflowImplementationOptions.newBuilder()
+                 .setActivityOptions(
+                      ImmutableMap.of(
+                          "EmailCustomerGreeting",
+                          ActivityOptions.newBuilder()
+                                // note that either StartToCloseTimeout or ScheduleToCloseTimeout are
+                                // required when setting Activity options.
+                                .setStartToCloseTimeout(Duration.ofSeconds(5))
+                                .setRetryOptions(
+                                      RetryOptions.newBuilder()
+                                          .setDoNotRetry(NullPointerException.class.getName())
+                                          .build())
+                                .build())))
+                .build();
+  ```
+
+### setCancellationType
+
+- 类型：`ActivityCancellationType`
+- 默认值：`ActivityCancellationType.TRY_CANCEL`
+
+- 使用 `ActivityStub`
+
+  ```java
+  private final GreetingActivities activities =
+    Workflow.newActivityStub(
+        GreetingActivities.class,
+        ActivityOptions.newBuilder()
+            .setCancellationType(ActivityCancellationType.WAIT_CANCELLATION_COMPLETED)
+            .build());
+  ```
+
+- 使用 `WorkflowImplementationOptions`
+
+  ```java
+  WorkflowImplementationOptions options =
+          WorkflowImplementationOptions.newBuilder()
+                 .setActivityOptions(
+                      ImmutableMap.of(
+                          "EmailCustomerGreeting",
+                          ActivityOptions.newBuilder()
+                                .setCancellationType(ActivityCancellationType.WAIT_CANCELLATION_COMPLETED)
+                                .build())))
+                .build();
+  ```
+
+## 获取 Activity 执行的结果 {#activity-execution-result}
+
+调用生成 [Activity 执行](/activity-execution) 的操作会产生 [ScheduleActivityTask](/references/commands#scheduleactivitytask) Command，并为 Workflow 提供一个 Awaitable。
+Workflow 执行可以阻止进度直到结果通过 Awaitable 可用，或者继续进行，在结果可用时使用它。
+
+要获取异步调用的 Activity 方法的结果，请使用 `Promise` 的 `get` 方法阻塞，直到 Activity 方法结果可用。
+
+有时 Activity 执行生命周期超出同步方法调用范围。
+例如，请求可以被放入队列，稍后回复到来并由不同的 Worker 进程拾取。
+整个请求-回复交互可以建模为单个 Activity。
+
+要指示 Activity 在其方法返回时不应完成，请从原始 Activity 线程调用 `ActivityExecutionContext.doNotCompleteOnReturn()`。
+
+然后，当回复到来时，使用 `ActivityCompletionClient` 完成 Activity。
+要将 Activity 调用与其完成相关联，请使用 `TaskToken` 或 Workflow 和 Activity Id。
+
+以下是使用 `ActivityExecutionContext.doNotCompleteOnReturn()` 的示例：
+
+```java
+public class FileProcessingActivitiesImpl implements FileProcessingActivities {
+
+  public String download(String bucketName, String remoteName, String localName) {
+
+    ActivityExecutionContext ctx = Activity.getExecutionContext();
+
+    // Used to correlate reply
+    byte[] taskToken = ctx.getInfo().getTaskToken();
+
+    asyncDownloadFileFromS3(taskToken, bucketName, remoteName, localDirectory + localName);
+    ctx.doNotCompleteOnReturn();
+
+    // Return value is ignored when doNotCompleteOnReturn was called.
+    return "ignored";
+  }
+  ...
+}
+```
+
+当下载完成时，下载服务可能能够完成 Activity，或者从不同的进程失败它，例如：
+
+```java
+  public <R> void completeActivity(byte[] taskToken, R result) {
+    completionClient.complete(taskToken, result);
+  }
+
+  public void failActivity(byte[] taskToken, Exception failure) {
+    completionClient.completeExceptionally(taskToken, failure);
+  }
+```

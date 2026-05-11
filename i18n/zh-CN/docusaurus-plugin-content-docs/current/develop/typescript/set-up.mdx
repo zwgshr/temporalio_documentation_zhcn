@@ -1,0 +1,314 @@
+---
+id: set-up-your-local-typescript
+title: 使用 TypeScript SDK 设置本地环境
+sidebar_label: 快速开始
+description: 配置本地开发环境以开始使用 Temporal 进行开发
+keywords:
+  - set up
+  - getting started
+  - typescript sdk
+tags:
+  - developer guide
+  - TypeScript SDK
+  - setup
+  - getting started
+hide_table_of_contents: true
+---
+
+import { SetupSteps, SetupStep, CodeSnippet } from '@site/src/components/elements/SetupSteps';
+import { CallToAction } from '@site/src/components/elements/CallToAction';
+
+# 快速开始
+
+配置本地开发环境以开始使用 Temporal 进行开发。
+
+<SetupSteps>
+<SetupStep code={
+  <>
+    <p>TypeScript SDK 需要 Node.js 20 或更高版本。</p>
+    <p>按照<a href="https://nodejs.org/en/download/" target="_blank">官方 Node.js 说明</a>通过包管理器安装 Node.js。</p>
+  </>
+}>
+## 安装 Node.js
+
+TypeScript SDK 需要 Node.js 20 或更高版本。按照官方 Node.js 说明通过包管理器安装 Node.js。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+<CodeSnippet language="bash">
+npx @temporalio/create@latest ./my-app
+</CodeSnippet>
+
+<p>当提示选择示例时，选择 <strong>hello-world</strong> 示例。</p>
+</>
+}>
+
+## 安装 Temporal TypeScript SDK
+
+您可以使用 Temporal SDK 创建新项目：
+
+如果您使用 `npx @temporalio/create` 创建新项目，所需的 SDK 包将自动安装。
+
+要将 Temporal 添加到现有项目，请手动安装所需的包
+`npm install @temporalio/client @temporalio/worker @temporalio/workflow`。
+
+接下来，您将为开发配置本地 Temporal Service。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+<Tabs>
+<TabItem value="macos" label="macOS" default>
+
+        <p>使用 Homebrew 安装 Temporal CLI：</p>
+        <CodeSnippet language="bash">
+        brew install temporal
+        </CodeSnippet>
+      </TabItem>
+
+      <TabItem value="windows" label="Windows">
+        <p>下载适合您架构的 Temporal CLI 压缩包：</p>
+        <ul>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=windows&arch=amd64">Windows amd64</a></li>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=windows&arch=arm64">Windows arm64</a></li>
+        </ul>
+        <p>解压它并将 <code>temporal.exe</code> 添加到您的 PATH。</p>
+      </TabItem>
+
+      <TabItem value="linux" label="Linux">
+        <p>下载适合您架构的 Temporal CLI：</p>
+        <ul>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=linux&arch=amd64">Linux amd64</a></li>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=linux&arch=arm64">Linux arm64</a></li>
+        </ul>
+        <p>解压压缩包并将 <code>temporal</code> 二进制文件移动到您的 PATH，例如：</p>
+        <CodeSnippet language="bash">
+        sudo mv temporal /usr/local/bin
+        </CodeSnippet>
+      </TabItem>
+    </Tabs>
+
+</>
+}>
+## 安装 Temporal CLI
+
+在本地机器上获取开发版 Temporal Service 的最快方法是使用 [Temporal CLI](https://docs.temporal.io/cli)。
+
+选择您的操作系统安装 Temporal CLI。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<p>安装后，打开一个新的终端窗口并启动开发服务器：</p>
+
+<CodeSnippet language="bash">temporal server start-dev</CodeSnippet>
+
+<div className="port-info">
+<h4>更改 Web UI 端口</h4>
+<p>在某些示例或教程中，Temporal Web UI 可能在不同的端口上。要更改 Web UI 的端口，请在启动服务器时使用 <code>--ui-port</code> 选项：</p>
+<CodeSnippet language="bash">
+temporal server start-dev --ui-port 8080
+</CodeSnippet>
+<p>Temporal Web UI 现在可以在 http://localhost:8080 访问。</p>
+</div>
+</>
+}>
+
+## 启动开发服务器
+
+安装 Temporal CLI 并将其添加到 PATH 后，打开一个新的终端窗口并运行以下命令。
+
+此命令启动本地 Temporal Service。它启动 Web UI，创建默认命名空间，并使用内存数据库。
+
+Temporal Service 将在 localhost:7233 上可用。Temporal Web UI 将在 http://localhost:8233 上可用。
+
+在您学习教程和其他项目时，让本地 Temporal Service 保持运行。您可以随时按 CTRL+C 停止 Temporal Service。
+
+安装完所有内容后，您就可以在本地机器上使用 Temporal 构建应用程序了。
+
+</SetupStep>
+</SetupSteps>
+
+## 运行 Hello World：测试您的安装
+
+现在让我们通过创建和运行一个包含工作流和活动的完整 Temporal 应用程序来验证您的设置是否正常工作。
+
+此测试将确认：
+
+- Temporal TypeScript SDK 已正确安装
+- 您的本地 Temporal Service 正在运行
+- 您可以成功创建和执行工作流和活动
+- 组件之间的通信正常运行
+
+### 1. 创建活动
+
+创建活动文件（activities.ts）：
+
+```ts
+export async function greet(name: string): Promise<string> {
+  return `Hello, ${name}!`;
+}
+```
+
+活动是一个执行单个明确定义操作的普通函数或方法（无论是短期还是长期运行），通常涉及与外部世界的交互，例如发送电子邮件、发出网络请求、写入数据库或调用 API，这些操作容易失败。如果活动失败，Temporal 会根据您的配置自动重试。
+
+### 2. 创建工作流
+
+创建工作流文件（workflows.ts）：
+
+```ts
+import { proxyActivities } from '@temporalio/workflow';
+// 只导入活动类型
+import type * as activities from './activities';
+
+const { greet } = proxyActivities<typeof activities>({
+  startToCloseTimeout: '1 minute',
+});
+
+/** 一个简单调用活动的工作流 */
+export async function example(name: string): Promise<string> {
+  return await greet(name);
+}
+```
+
+工作流编排活动并包含应用程序逻辑。Temporal 工作流具有弹性。即使底层基础设施发生故障，它们也可以运行并持续多年。如果应用程序本身崩溃，Temporal 会自动重新创建其故障前状态，以便它可以从中断处继续。
+
+### 3. 创建并运行 Worker
+
+创建 Worker 文件（worker.ts）：
+
+```ts
+import { NativeConnection, Worker } from '@temporalio/worker';
+import * as activities from './activities';
+
+async function run() {
+  // 步骤 1：与 Temporal server 建立连接。
+  //
+  // Worker 代码使用 `@temporalio/worker.NativeConnection`。
+  // （但在您的应用程序代码中它是 `@temporalio/client.Connection`。）
+  const connection = await NativeConnection.connect({
+    address: 'localhost:7233',
+    // TLS 和 gRPC 元数据配置放在这里。
+  });
+  try {
+    // 步骤 2：向 Worker 注册工作流和活动。
+    const worker = await Worker.create({
+      connection,
+      namespace: 'default',
+      taskQueue: 'hello-world',
+      // 使用路径注册工作流，因为它们在单独的 JS 上下文中运行。
+      workflowsPath: require.resolve('./workflows'),
+      activities,
+    });
+
+    // 步骤 3：开始在 `hello-world` 队列上接受任务
+    //
+    // Worker 运行直到遇到意外错误或进程收到注册在
+    // SDK Runtime 对象上的关闭信号。
+    //
+    // 默认情况下，worker 日志通过 Runtime 日志记录器写入 STDERR，级别为 INFO。
+    //
+    // 参见 https://typescript.temporal.io/api/classes/worker.Runtime#install 来自定义这些默认值。
+    await worker.run();
+  } finally {
+    // Worker 停止后关闭连接
+    await connection.close();
+  }
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+```
+
+运行 Worker 并保持此终端运行：
+
+```bash
+npm run start
+```
+
+在定义活动和活动后，您需要一个 Worker 来执行它们。Worker 轮询您配置它轮询的任务队列，寻找要执行的工作。一旦 Worker 从任务队列中取出工作流或活动任务，它就会执行该任务。
+
+Worker 是 Temporal 应用程序的关键部分，因为它们实际上是执行工作流和活动中定义的任务的组件。有关 Worker 的更多信息，请参阅[理解 Temporal](/evaluate/understanding-temporal#workers) 和 [Worker 深入探讨](/workers)。
+
+### 4. 执行工作流
+
+现在您的 Worker 正在运行，是时候启动工作流执行了。
+
+最后一步将验证一切正常工作，文件名为 `client.ts`。
+
+创建一个名为 `client.ts` 的单独文件。
+
+```ts
+import { Client, Connection } from '@temporalio/client';
+import { nanoid } from 'nanoid';
+import { example } from './workflows';
+
+async function run() {
+  // 连接到默认服务器位置
+  const connection = await Connection.connect({ address: 'localhost:7233' });
+  // 在生产中，传递选项以配置 TLS 和其他设置：
+  // {
+  //   address: 'foo.bar.tmprl.cloud',
+  //   tls: {}
+  // }
+
+  const client = new Client({
+    connection,
+    // namespace: 'foo.bar', // 如果未指定则连接到 'default' 命名空间
+  });
+
+  const handle = await client.workflow.start(example, {
+    taskQueue: 'hello-world',
+    // 类型推断有效！args: [name: string]
+    args: ['Temporal'],
+    // 在实践中，使用有意义的业务 ID，如 customerId 或 transactionId
+    workflowId: 'workflow-' + nanoid(),
+  });
+  console.log(`Started workflow ${handle.workflowId}`);
+
+  // 可选：等待 client 结果
+  console.log(await handle.result()); // Hello, Temporal!
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+```
+
+然后运行：
+
+```bash
+npm run workflow
+```
+
+### 验证成功
+
+如果一切正常工作，您应该看到：
+
+- Worker 处理工作流和活动
+- 输出：`Workflow result: Hello, Temporal!`
+- [Temporal Web UI](http://localhost:8233) 中的工作流执行详情
+
+<details>
+<summary><strong>有关工作流执行的更多详细信息</strong></summary>
+
+- Temporal 客户端不会显式关闭。
+- 要启用 TLS，请将 `tls` 选项设置为 `true` 以获取默认设置，或传递 [`TLSConfig`](https://typescript.temporal.io/api/interfaces/worker.TLSConfig) 以进行自定义配置。
+- 调用 `client.workflow.start()` 和 `client.workflow.execute()` 会向 Temporal Server 发送命令，在指定的任务队列上调度新的工作流执行。
+- 如果您使用 `client.workflow.start()` 启动工作流，您可以选择随时使用 `handle.result()` 等待结果。
+- 使用 `client.workflow.execute()` 不需要使用工作流句柄。
+
+</details>
+
+<CallToAction href="https://learn.temporal.io/getting_started/typescript/first_program_in_typescript/">
+  <h3>下一步：运行您的第一个 Temporal 应用程序</h3>
+  <p>使用 Temporal TypeScript SDK 创建基本工作流并运行它</p>
+</CallToAction>

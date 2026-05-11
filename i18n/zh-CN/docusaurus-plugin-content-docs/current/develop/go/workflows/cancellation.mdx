@@ -1,0 +1,197 @@
+---
+id: cancellation
+title: 取消工作流 - Go SDK
+sidebar_label: 取消
+description:
+  在 Temporal 工作流和活动中处理取消，设置活动心跳超时，以及从 Go 中的 Temporal Client 发送取消请求。
+toc_max_heading_level: 4
+keywords:
+  - cancellation
+  - go sdk
+  - overview
+tags:
+  - Workflows
+  - Go SDK
+  - Temporal SDKs
+---
+
+本页面涵盖以下内容：
+
+- 如何在工作流中处理取消请求。
+- 如何设置活动心跳超时。
+- 如何在活动中监听和处理取消请求。
+- 如何从 Temporal Client 发送取消请求。
+- 取消后的心跳。
+
+## 在工作流中处理取消 {#handle-cancellation-in-workflow}
+
+工作流定义可以借助 Go 的 `defer` 和 `workflow.NewDisconnectedContext` API 来处理执行取消请求。在工作流定义中，有一个特殊的活动用于在执行被取消时进行清理。
+
+如果工作流收到取消请求，但所有活动都优雅地处理了取消，且/或没有跳过任何活动，则工作流状态将为完成。完全取决于业务流程和用例的需求来决定是否要返回取消错误以显示已取消状态，或者无论取消是否已传播到和/或跳过的活动，都显示完成状态。
+
+<!--SNIPSTART go-features-cancellation-workflow {"selectedLines": ["14-15", "18", "20-38", "41", "43-45", "47-50"]}-->
+[sample-apps/go/features/cancellation/workflow.go](https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/cancellation/workflow.go)
+```go
+// ...
+// YourWorkflow 是一个展示如何被取消的工作流定义。
+func YourWorkflow(ctx workflow.Context) error {
+// ...
+	activityOptions := workflow.ActivityOptions{
+// ...
+		HeartbeatTimeout:    5 * time.Second,
+		// 设置 WaitForCancellation 为 true 以使工作流等待返回
+		// 直到所有进行中的活动完成、失败或接受取消。
+		WaitForCancellation: true,
+	}
+	defer func() {
+		// 此逻辑确保仅在存在取消错误时才执行清理
+		if !errors.Is(ctx.Err(), workflow.ErrCanceled) {
+			return
+		}
+		// 为了在工作流收到取消请求后执行活动
+		// 它必须获取一个新的断开连接上下文
+		newCtx, _ := workflow.NewDisconnectedContext(ctx)
+		// 此活动仅在以下情况下执行
+		err := workflow.ExecuteActivity(newCtx, a.CleanupActivity).Get(ctx, nil)
+		if err != nil {
+			logger.Error("CleanupActivity failed", "Error", err)
+		}
+	}()
+// ...
+	err := workflow.ExecuteActivity(ctx, a.ActivityToBeCanceled).Get(ctx, &result)
+// ...
+	// 调用执行活动预计会返回 "canceled" 错误。
+	// 并且活动执行被跳过。
+	err = workflow.ExecuteActivity(ctx, a.ActivityToBeSkipped).Get(ctx, nil)
+// ...
+	// 返回任何错误。
+	// 如果返回 CanceledError，工作流将变为 Canceled 状态。
+	return err
+}
+```
+<!--SNIPEND-->
+
+## 在活动中处理取消 {#handle-cancellation-in-an-activity}
+
+**如何在 Go 中的活动中处理取消。**
+
+确保活动正在发送心跳以接收取消请求并停止执行。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/cancellation/activity.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+// ActivityToBeCanceled 是将响应取消请求的活动
+func (a *Activities) ActivityToBeCanceled(ctx context.Context) (string, error) {
+// ...
+	// for select 语句是在活动中监听取消的常用方法
+	for {
+		select {
+		case <-time.After(1 * time.Second):
+			logger.Info("Heartbeating...")
+			activity.RecordHeartbeat(ctx, "")
+		// 监听 ctx.Done() 以了解取消请求是否已传播到活动。
+		case <-ctx.Done():
+			logger.Info("This Activity is canceled!")
+			return "I am canceled by Done", nil
+		}
+	}
+}
+// ...
+```
+
+## 请求取消 {#request-cancellation}
+
+**如何在 Go 中请求取消工作流和活动。**
+
+使用 `CancelWorkflow` API 通过其 Id 取消工作流执行。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/cancellation/cancel/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+func main() {
+// ...
+	// 调用 CancelWorkflow API 取消工作流
+	// 在此调用中，我们仅依赖工作流 Id。
+	// 但也可以提供 Run Id 以确保取消正确的 工作流。
+	err = temporalClient.CancelWorkflow(context.Background(), cancellation.WorkflowId, "")
+	if err != nil {
+		log.Fatalln("Unable to cancel Workflow Execution", err)
+	}
+// ...
+}
+```
+
+## 取消后的心跳
+
+有时您可能希望在取消发出后继续运行活动。您可能希望完全忽略取消并继续活动执行，包括心跳，或者您可能希望在取消后发送最后一次心跳。即使在工作流被取消时上下文已取消，您仍然可以发送活动心跳。
+
+当您在取消发生后调用 `activity.RecordHeartbeat` 时，会记录一条
+`WARN RecordActivityHeartbeat with error Error context canceled` 消息，并且会从调用中返回一个 `context canceled` 错误。但是心跳**已经**被发送。
+
+## 重置工作流执行 {#reset}
+
+重置工作流执行会终止当前工作流执行，并从您在事件历史中指定的点开始一个新的工作流执行。当工作流由于非确定性错误或其他问题而阻塞无法完成时，请使用重置。
+
+当您重置工作流时，重置点之前的事件历史会被复制到新的工作流执行，工作流会从该点继续执行当前代码。重置仅在您已修复根本问题（如移除非确定性代码）时有效。重置点之后的任何进度都将被丢弃。重置时请提供原因，因为它会被记录在事件历史中。
+
+<Tabs>
+
+<TabItem value="web-ui" label="Web UI">
+
+1. 导航到工作流执行详情页面，
+2. 点击右上角下拉菜单中的 **Reset** 按钮，
+3. 选择要重置到的事件 ID，
+4. 提供重置的原因，
+5. 确认重置。
+
+Web UI 显示可用的重置点，并在重置完成后创建到新工作流执行的链接。
+
+</TabItem>
+
+<TabItem value="cli" label="Temporal CLI">
+
+使用 `temporal workflow reset` 命令重置工作流执行：
+
+```bash
+temporal workflow reset \
+    --workflow-id <workflow-id> \
+    --event-id <event-id> \
+    --reason "Reason for reset"
+```
+
+例如：
+
+```bash
+temporal workflow reset \
+    --workflow-id my-background-check \
+    --event-id 4 \
+    --reason "Fixed non-deterministic code"
+```
+
+默认情况下，该命令会重置 `default` 命名空间中的最新工作流执行。使用 `--run-id` 重置特定的运行。使用 `--namespace` 指定不同的命名空间：
+
+```bash
+temporal workflow reset \
+    --workflow-id my-background-check \
+    --event-id 4 \
+    --reason "Fixed non-deterministic code" \
+    --namespace my-namespace \
+    --tls-cert-path /path/to/cert.pem \
+    --tls-key-path /path/to/key.pem
+```
+
+重置后监控新的工作流执行以确保其成功完成。
+
+</TabItem>
+
+</Tabs>

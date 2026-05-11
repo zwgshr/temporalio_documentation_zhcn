@@ -1,0 +1,215 @@
+---
+id: worker-tuning-reference
+title: Worker 调优快速参考
+sidebar_label: Worker 调优参考
+description: Temporal SDK 间 Worker 配置默认值快速参考，按资源类型（计算、内存、IO）组织，每个资源类型的关键指标。
+toc_max_heading_level: 4
+keywords:
+  - worker tuning
+  - worker configuration
+  - sdk defaults
+  - worker metrics
+  - performance
+tags:
+  - Workers
+  - Performance
+  - Reference
+---
+
+本页面提供了 Temporal SDK 间 Worker 配置选项及其默认值的快速参考。
+将此指南与全面的 [Worker 性能](/develop/worker-performance) 文档一起使用，以获取详细的调优指导。
+
+Worker 性能受三种主要资源约束：
+
+| 资源 | 描述 |
+| ---------- | ------------- |
+| **计算** | CPU 绑定操作、并发任务执行 |
+| **内存** | 工作流缓存、线程池 |
+| **IO** | 到 Temporal Service 的网络调用、轮询 |
+
+## Worker 工作原理
+
+Worker 从 Temporal Cloud 或自托管 Temporal Service 轮询 [任务队列](/task-queue)，执行任务，并返回结果。
+
+```
+┌─────────────────┐     Poll for Tasks       ┌──────────────────┐
+│   - Worker      │ ◄─────────────────────── │ Temporal Service │
+│   - Workflows   │                          │                  │
+│   - Activities  │ ───────────────────────► │                  │
+└─────────────────┘   Respond with results   └──────────────────┘
+```
+
+多个 Worker 可以轮询同一个任务队列，提供水平可扩展性。
+
+### Worker 故障恢复工作原理
+
+当 Worker 崩溃或遇到主机故障时：
+
+1. 工作流任务超时
+2. 另一个可用的 Worker 拾取任务
+3. 新 Worker 重放事件历史记录以重建状态
+4. 执行从离开的地方继续
+
+有关 Worker 架构的更多详细信息，请参阅[什么是 Temporal Worker？](/workers)
+
+## 计算设置
+
+计算设置控制 Worker 可以同时执行的任务数量。
+
+### 计算配置选项
+
+| 设置 | 描述 |
+| --------- | ------------- |
+| `MaxConcurrentWorkflowTaskExecutionSize` | 最大并发工作流任务数 |
+| `MaxConcurrentActivityTaskExecutionSize` | 最大并发活动任务数 |
+| `MaxConcurrentLocalActivityTaskExecutionSize` | 最大并发本地活动数 |
+| `MaxWorkflowThreadCount` / `workflowThreadPoolSize` | 用于工作流执行的线程池 |
+
+### SDK 计算默认值
+
+| SDK | MaxConcurrentWorkflowTaskExecutionSize | MaxConcurrentActivityTaskExecutionSize | MaxConcurrentLocalActivityTaskExecutionSize | MaxWorkflowThreadCount |
+| ----- | ---------------------------------------- | ---------------------------------------- | --------------------------------------------- | ---------------------- |
+| **Go** | 1,000 | 1,000 | 1,000 | - |
+| **Java** | 200 | 200 | 200 | 600 |
+| **TypeScript** | 40 | 100 | 100 | 1 (reuseV8Context) |
+| **Python** | 100 | 100 | 100 | - |
+| **.NET** | 100 | 100 | 100 | - |
+
+### 基于资源的槽供应商
+
+您可以使用根据 CPU 和内存利用率自动调整可用任务槽的基于资源的槽供应商，而不是固定槽计数。
+有关实现详细信息，请参阅[槽供应商](/develop/worker-performance#slot-suppliers)。
+
+## 内存设置
+
+内存设置控制工作流缓存大小和线程池分配。
+
+### 内存配置选项
+
+| 设置 | 描述 |
+| --------- | ------------- |
+| `MaxCachedWorkflows` / `StickyWorkflowCacheSize` | 缓存中的工作流数量 |
+| `MaxWorkflowThreadCount` | 线程池大小 |
+| `reuseV8Context` (TypeScript) | 重用工作流的 V8 上下文 |
+
+### SDK 内存默认值
+
+| SDK | MaxCachedWorkflows / StickyWorkflowCacheSize |
+| ----- | ---------------------------------------------- |
+| **Go** | 10,000 |
+| **Java** | 600 |
+| **TypeScript** | 动态（例如，4 GiB RAM 为 2000） |
+| **Python** | 1,000 |
+| **.NET** | 10,000 |
+
+有关缓存调优指导，请参阅[工作流缓存调优](/develop/worker-performance#workflow-cache-tuning)。
+
+## IO 设置
+
+IO 设置控制任务队列交互的轮询器数量和速率限制。
+
+### IO 配置选项
+
+| 设置 | 描述 |
+| --------- | ------------- |
+| `MaxConcurrentWorkflowTaskPollers` | 并发工作流轮询器数量 |
+| `MaxConcurrentActivityTaskPollers` | 并发活动轮询器数量 |
+| `Namespace APS` | 命名空间每秒操作限制 |
+| `TaskQueueActivitiesPerSecond` | 每个任务队列的活动速率限制 |
+
+### SDK IO 默认值
+
+| SDK | MaxConcurrentWorkflowTaskPollers | MaxConcurrentActivityTaskPollers | Namespace APS | TaskQueueActivitiesPerSecond |
+| ----- | ---------------------------------- | ---------------------------------- | --------------- | ------------------------------ |
+| **Go** | 2 | 2 | 400 | Unlimited |
+| **Java** | 5 | 5 | - | - |
+| **TypeScript** | 10 | 10 | - | - |
+| **Python** | 5 | 5 | - | - |
+| **.NET** | 5 | 5 | - | - |
+
+### 轮询器自动扩展
+
+使用轮询器自动扩展根据工作负载自动调整并发轮询数量。
+有关配置详细信息，请参阅[配置轮询器选项](/develop/worker-performance#configuring-poller-options)。
+
+## 按资源类型分类的指标参考
+
+使用这些指标识别瓶颈并指导调优决策。
+有关完整指标参考，请参阅 [SDK 指标](/references/sdk-metrics)。
+
+### 计算相关指标
+
+| Worker 配置选项 | SDK 指标 |
+| ----------------------------- | ------------ |
+| `MaxConcurrentWorkflowTaskExecutionSize` | [`worker_task_slots_available {worker_type = WorkflowWorker}`](/references/sdk-metrics#worker_task_slots_available) |
+| `MaxConcurrentActivityTaskExecutionSize` | [`worker_task_slots_available {worker_type = ActivityWorker}`](/references/sdk-metrics#worker_task_slots_available) |
+| `MaxWorkflowThreadCount` | [`workflow_active_thread_count`](/references/sdk-metrics#workflow_active_thread_count)（仅限 Java） |
+| CPU 密集型逻辑 | [`workflow_task_execution_latency`](/references/sdk-metrics#workflow_task_execution_latency) |
+
+还要监控您机器的 CPU 消耗（例如，Kubernetes 中的 `container_cpu_usage_seconds_total`）。
+
+### 内存相关指标
+
+| Worker 配置选项 | SDK 指标 |
+| ----------------------------- | ------------ |
+| `StickyWorkflowCacheSize` | [`sticky_cache_total_forced_eviction`](/references/sdk-metrics#sticky_cache_total_forced_eviction)、[`sticky_cache_size`](/references/sdk-metrics#sticky_cache_size)、[`sticky_cache_hit`](/references/sdk-metrics#sticky_cache_hit)、[`sticky_cache_miss`](/references/sdk-metrics#sticky_cache_miss) |
+
+还要监控您机器的内存消耗（例如，Kubernetes 中的 `container_memory_usage_bytes`）。
+
+### IO 相关指标
+
+| Worker 配置选项 | SDK 指标 |
+| ----------------------------- | ------------ |
+| `MaxConcurrentWorkflowTaskPollers` | [`num_pollers {poller_type = workflow_task}`](/references/sdk-metrics#num_pollers) |
+| `MaxConcurrentActivityTaskPollers` | [`num_pollers {poller_type = activity_task}`](/references/sdk-metrics#num_pollers) |
+| 网络延迟 | [`request_latency {namespace, operation}`](/references/sdk-metrics#request_latency) |
+
+### 任务队列指标
+
+| 指标 | 描述 |
+| -------- | ------------- |
+| [`poll_success_sync_count`](/cloud/metrics/reference#temporal_cloud_v0_poll_success_sync_count) | 同步匹配率（立即分配给 Worker 的任务） |
+| [`approximate_backlog_count`](/cloud/metrics/openmetrics/metrics-reference#temporal_cloud_v1_approximate_backlog_count) | 任务队列中近似任务数 |
+
+任务队列统计信息也可通过 `DescribeTaskQueue` API 获取：
+- `ApproximateBacklogCount`
+- `ApproximateBacklogAge`
+- `TasksAddRate`
+- `TasksDispatchRate`
+- `BacklogIncreaseRate`
+
+有关任务队列指标的更多信息，请参阅[可用的任务队列信息](/develop/worker-performance#task-queue-metrics)。
+
+### 故障指标
+
+| 指标 | 描述 |
+| -------- | ------------- |
+| [`long_request_failure`](/references/sdk-metrics#long_request_failure) | 长运行操作（轮询、历史记录检索）的故障 |
+| [`request_failure`](/references/sdk-metrics#request_failure) | 标准操作（任务完成响应）的故障 |
+
+常见故障代码：
+- `RESOURCE_EXHAUSTED` - 超过速率限制
+- `DEADLINE_EXCEEDED` - 操作超时
+- `NOT_FOUND` - 资源未找到
+
+## Worker 调优提示
+
+1. **在生产前进行负载测试**：在真实负载下验证您的配置。
+2. **基础设施很重要**：Worker 不是在真空中运行的。考虑网络延迟、数据库性能和外部服务依赖。
+3. **调优和观察**：进行增量更改，在进行其他调整之前监控指标。
+4. **识别瓶颈**：使用[约束理论](https://en.wikipedia.org/wiki/Theory_of_constraints)。改进非瓶颈资源不会改善整体吞吐量。
+
+有关详细调优指导，请参阅：
+- [Worker 性能](/develop/worker-performance)
+- [Worker 部署和性能最佳实践](/best-practices/worker)
+- [性能瓶颈故障排除](/troubleshooting/performance-bottlenecks)
+
+## 相关资源
+
+- [什么是 Temporal Worker？](/workers) - 概念概述
+- [Worker 性能](/develop/worker-performance) - 全面的调优指南
+- [Worker 部署和性能](/best-practices/worker) - 最佳实践
+- [SDK 指标参考](/references/sdk-metrics) - 完整指标文档
+- [Worker Versioning](/production-deployment/worker-deployments/worker-versioning) - 安全部署
+- [生产中的 Worker](https://temporal.io/blog/workers-in-production) - 博客文章
+- [Worker 调优简介](https://temporal.io/blog/an-introduction-to-worker-tuning) - 博客文章

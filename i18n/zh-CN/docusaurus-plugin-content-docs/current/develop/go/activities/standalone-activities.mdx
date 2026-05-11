@@ -1,0 +1,429 @@
+---
+id: standalone-activities
+title: 独立活动 - Go SDK
+sidebar_label: 独立活动
+toc_max_heading_level: 4
+keywords:
+  - standalone activity
+  - activity execution
+  - execute activity
+  - activity handle
+  - list activities
+  - count activities
+  - go sdk
+tags:
+  - Activities
+  - Temporal Client
+  - Go SDK
+  - Temporal SDKs
+description: 使用 Temporal Go SDK 独立执行活动，无需工作流。
+---
+
+:::tip 支持、稳定性和依赖信息
+
+Temporal Go SDK 对 [独立活动](/standalone-activity) 的支持处于
+[公开预览版](/evaluate/development-production-features/release-stages#public-preview)。
+
+:::
+
+独立活动是独立运行的活动执行，不受工作流编排。而不是使用 `workflow.ExecuteActivity()` 从工作流定义中启动活动，您可以直接使用 `client.ExecuteActivity()` 从 Temporal Client 启动独立活动。
+
+活动定义和 Worker 注册与常规活动相同，只有执行路径不同。
+
+本页涵盖以下内容：
+
+- [开始使用独立活动](#get-started)
+- [定义您的活动](#define-activity)
+- [运行注册了活动的 Worker](#run-worker)
+- [执行独立活动](#execute-activity)
+- [获取独立活动的结果](#get-activity-result)
+- [获取现有独立活动的句柄](#get-activity-handle)
+- [列出独立活动](#list-activities)
+- [统计独立活动](#count-activities)
+- [使用 Temporal Cloud 运行独立活动](#run-standalone-activities-temporal-cloud)
+
+:::note
+
+本文档使用来自
+[standalone-activity/helloworld](https://github.com/temporalio/samples-go/tree/main/standalone-activity/helloworld) 的源代码。
+
+:::
+
+## 开始使用独立活动 {#get-started}
+
+前提条件：
+
+- **[Go](https://go.dev/dl/)** 1.22+
+
+- **[Temporal Go SDK](https://docs.temporal.io/develop/go/core-application#install-a-temporal-sdk)**（v1.41.0 或更高版本）
+
+- **Temporal CLI** v1.7.0 或更高版本
+
+  使用 Homebrew 安装：
+
+  ```bash
+  brew install temporal
+  ```
+
+  或参阅 [Temporal CLI 安装指南](/cli#install) 获取其他平台。
+
+  验证安装：
+
+  ```bash
+  temporal --version
+  ```
+
+启动 Temporal 开发服务器：
+
+```
+temporal server start-dev
+```
+
+此命令自动启动带有 Web UI 的 Temporal 开发服务器，并创建 `default` 命名空间。
+它使用内存数据库，因此不要将其用于实际用例。
+
+:::info Temporal Cloud
+
+本页上的所有代码示例都使用
+[`envconfig.MustLoadDefaultClientOptions()`](https://pkg.go.dev/go.temporal.io/sdk/contrib/envconfig)
+配置 Temporal Client 连接。它响应[环境
+变量](/references/client-environment-configuration) 和 [TOML 配置
+文件](/references/client-environment-configuration)，因此相同的代码可以针对本地开发
+服务器和 Temporal Cloud 运行，无需更改。请参阅下面的[使用 Temporal
+Cloud 运行独立活动](#run-standalone-activities-temporal-cloud)。
+
+:::
+
+Temporal Server 现在应该在 `localhost:7233` 上可用于客户端连接，而
+Temporal Web UI 现在应该可以在 [http://localhost:8233](http://localhost:8233) 访问。独立
+活动可从页面顶部左侧附近的导航栏项获取：
+
+<img src="/img/standalone-activities-ui-nav.png" alt="Standalone Activities Web UI nav bar item" height="336" />
+
+克隆 [samples-go](https://github.com/temporalio/samples-go) 存储库以进行跟进：
+
+```
+git clone https://github.com/temporalio/samples-go.git
+cd samples-go
+```
+
+示例项目的结构如下：
+
+```
+standalone-activity/helloworld/
+├── activity.go
+├── worker/
+│   └── main.go
+└── starter/
+    └── main.go
+```
+
+## 定义您的活动 {#define-activity}
+
+在共享文件中定义您的活动，以便 Worker 和 starter 都可以引用它。
+
+[standalone-activity/helloworld/activity.go](https://github.com/temporalio/samples-go/blob/main/standalone-activity/helloworld/activity.go)
+
+```go
+package helloworld
+
+import (
+	"context"
+	"go.temporal.io/sdk/activity"
+)
+
+func Activity(ctx context.Context, name string) (string, error) {
+	logger := activity.GetLogger(ctx)
+	logger.Info("Activity", "name", name)
+	return "Hello " + name + "!", nil
+}
+```
+
+## 运行注册了活动的 Worker {#run-worker}
+
+为独立活动运行 Worker 与为工作流驱动的活动运行 Worker 相同——您创建一个
+Worker，注册活动，并调用 `Run()`。Worker 不需要知道活动是从工作流还是作为独立活动调用的。
+
+有关 Worker 设置和配置选项的更多详细信息，请参阅[如何在 Go 中开发 Worker](/develop/go/workers/run-worker-process#develop-worker)。
+
+[standalone-activity/helloworld/worker/main.go](https://github.com/temporalio/samples-go/blob/main/standalone-activity/helloworld/worker/main.go)
+
+```go
+package main
+
+import (
+	"github.com/temporalio/samples-go/standalone-activity/helloworld"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/contrib/envconfig"
+	"go.temporal.io/sdk/worker"
+	"log"
+)
+
+func main() {
+	c, err := client.Dial(envconfig.MustLoadDefaultClientOptions())
+	if err != nil {
+		log.Fatalln("Unable to create client", err)
+	}
+	defer c.Close()
+
+	w := worker.New(c, "standalone-activity-helloworld", worker.Options{})
+
+	w.RegisterActivity(helloworld.Activity)
+
+	err = w.Run(worker.InterruptCh())
+	if err != nil {
+		log.Fatalln("Unable to start worker", err)
+	}
+}
+```
+
+打开一个新的终端，导航到 `samples-go` 目录，并运行 Worker：
+
+```
+go run standalone-activity/helloworld/worker/main.go
+```
+
+保持此终端运行 - Worker 需要保持运行以处理活动。
+
+## 执行独立活动 {#execute-activity}
+
+使用 [`client.ExecuteActivity()`](https://pkg.go.dev/go.temporal.io/sdk/client#Client) 启动独立活动
+执行。这是从应用程序代码（例如 starter 程序）调用的，而不是从工作流定义内部调用。
+
+`ExecuteActivity` 返回一个 [`ActivityHandle`](https://pkg.go.dev/go.temporal.io/sdk/client#ActivityHandle)，您可以使用它来获取结果、描述、取消或终止活动。
+
+以下 starter 程序演示了如何执行独立活动、获取其结果、列出活动和统计活动：
+
+[standalone-activity/helloworld/starter/main.go](https://github.com/temporalio/samples-go/blob/main/standalone-activity/helloworld/starter/main.go)
+
+```go
+package main
+
+import (
+	"context"
+	"github.com/temporalio/samples-go/standalone-activity/helloworld"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/contrib/envconfig"
+	"log"
+	"time"
+)
+
+func main() {
+	c, err := client.Dial(envconfig.MustLoadDefaultClientOptions())
+	if err != nil {
+		log.Fatalln("Unable to create client", err)
+	}
+	defer c.Close()
+
+	activityOptions := client.StartActivityOptions{
+		ID:        "standalone_activity_helloworld_ActivityID",
+		TaskQueue: "standalone-activity-helloworld",
+		ScheduleToCloseTimeout: 10 * time.Second,
+	}
+
+	handle, err := c.ExecuteActivity(context.Background(), activityOptions, helloworld.Activity, "Temporal")
+	if err != nil {
+		log.Fatalln("Unable to execute activity", err)
+	}
+
+	log.Println("Started standalone activity", "ActivityID", handle.GetID(), "RunID", handle.GetRunID())
+
+	var result string
+	err = handle.Get(context.Background(), &result)
+	if err != nil {
+		log.Fatalln("Unable get standalone activity result", err)
+	}
+	log.Println("Activity result:", result)
+
+	resp, err := c.ListActivities(context.Background(), client.ListActivitiesOptions{
+		Query: "TaskQueue = 'standalone-activity-helloworld'",
+	})
+	if err != nil {
+		log.Fatalln("Unable to list activities", err)
+	}
+
+	log.Println("ListActivity results")
+	for info, err := range resp.Results {
+		if err != nil {
+			log.Fatalln("Error iterating activities", err)
+		}
+		log.Printf("\tActivityID: %s, Type: %s, Status: %v\n",
+			info.ActivityID, info.ActivityType, info.Status)
+	}
+
+	resp1, err := c.CountActivities(context.Background(), client.CountActivitiesOptions{
+		Query: "TaskQueue = 'standalone-activity-helloworld'",
+	})
+	if err != nil {
+		log.Fatalln("Unable to count activities", err)
+	}
+
+	log.Println("Total activities:", resp1.Count)
+}
+```
+
+您可以将活动作为函数引用或字符串活动类型名称传递：
+
+```go
+handle, err := c.ExecuteActivity(ctx, options, helloworld.Activity, "arg1")
+
+// 使用字符串类型名称
+handle, err := c.ExecuteActivity(ctx, options, "Activity", "arg1")
+```
+
+`client.StartActivityOptions` 需要 `ID`、`TaskQueue`，以及 `ScheduleToCloseTimeout` 或 `StartToCloseTimeout` 之一。有关完整的选项集，请参阅 API 参考中的 [`StartActivityOptions`](https://pkg.go.dev/go.temporal.io/sdk/client#StartActivityOptions)。
+
+要运行 starter：
+
+1. 确保 Temporal Server 正在运行（来自上面的[开始使用](#get-started)步骤）。
+2. 确保 Worker 正在运行（来自上面的[运行 Worker](#run-worker)步骤）。
+3. 打开一个新的终端，导航到 `samples-go` 目录，并运行：
+
+```
+go run standalone-activity/helloworld/starter/main.go
+```
+
+或使用 Temporal CLI 执行独立活动：
+
+```bash
+temporal activity execute \
+  --type Activity \
+  --activity-id standalone_activity_helloworld_ActivityID \
+  --task-queue standalone-activity-helloworld \
+  --schedule-to-close-timeout 10s \
+  --input '"Temporal"'
+```
+
+## 获取独立活动的结果 {#get-activity-result}
+
+使用 `ActivityHandle.Get()` 阻塞直到活动完成并检索其结果。这类似于调用
+`WorkflowRun` 上的 `Get()`。
+
+```go
+var result string
+err = handle.Get(context.Background(), &result)
+if err != nil {
+	log.Fatalln("Activity failed", err)
+}
+log.Println("Activity result:", result)
+```
+
+如果活动成功完成，结果将反序列化为提供的指针。如果活动失败，失败将作为错误返回。
+
+或使用 Temporal CLI 通过活动 ID 等待结果：
+
+```bash
+temporal activity result --activity-id standalone_activity_helloworld_ActivityID
+```
+
+## 获取现有独立活动的句柄 {#get-activity-handle}
+
+使用 `client.GetActivityHandle()` 创建到先前启动的独立活动的句柄。这类似于
+对工作流执行的 `client.GetWorkflow()`。
+
+需要 `ActivityID` 和 `RunID`。
+
+```go
+handle := c.GetActivityHandle(client.GetActivityHandleOptions{
+	ActivityID: "standalone_activity_helloworld_ActivityID",
+	RunID:      "the-run-id",
+})
+
+// 使用句柄获取结果、描述、取消或终止
+var result string
+err := handle.Get(context.Background(), &result)
+if err != nil {
+	log.Fatalln("Unable to get activity result", err)
+}
+```
+
+## 列出独立活动 {#list-activities}
+
+使用 [`client.ListActivities()`](https://pkg.go.dev/go.temporal.io/sdk/client#Client) 列出与 [列表过滤器](/list-filter) 查询匹配的独立活动
+执行。结果包含一个迭代器，产生
+[`ActivityExecutionInfo`](https://pkg.go.dev/go.temporal.io/sdk/client#ActivityExecutionInfo) 条目。
+
+这些 API 仅返回独立活动执行。运行在工作流内的活动不包括在内。
+
+```go
+resp, err := c.ListActivities(context.Background(), client.ListActivitiesOptions{
+	Query: "TaskQueue = 'standalone-activity-helloworld'",
+})
+if err != nil {
+	log.Fatalln("Unable to list activities", err)
+}
+
+for info, err := range resp.Results {
+	if err != nil {
+		log.Fatalln("Error iterating activities", err)
+	}
+	log.Printf("ActivityID: %s, Type: %s, Status: %v\n",
+		info.ActivityID, info.ActivityType, info.Status)
+}
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity list
+```
+
+`Query` 字段接受与工作流可见性相同的 [列表过滤器](/list-filter) 语法。例如，
+`"ActivityType = 'Activity' AND Status = 'Running'"`。
+
+
+## 统计独立活动 {#count-activities}
+
+使用 [`client.CountActivities()`](https://pkg.go.dev/go.temporal.io/sdk/client#Client) 统计与 [列表过滤器](/list-filter) 查询匹配的独立活动
+执行。这返回执行（运行中、
+已完成、失败等）的总数——而不是排队任务的数量。它的工作方式与统计工作流执行相同。
+
+```go
+resp, err := c.CountActivities(context.Background(), client.CountActivitiesOptions{
+	Query: "TaskQueue = 'standalone-activity-helloworld'",
+})
+if err != nil {
+	log.Fatalln("Unable to count activities", err)
+}
+
+log.Println("Total activities:", resp.Count)
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity count
+```
+
+## 使用 Temporal Cloud 运行独立活动 {#run-standalone-activities-temporal-cloud}
+
+本页上的代码示例使用 `envconfig.MustLoadDefaultClientOptions()`，因此相同的代码
+适用于 Temporal Cloud——只需通过环境变量或 TOML
+配置文件配置连接。无需更改代码。
+
+有关连接到 Temporal Cloud 的分步指南，包括命名空间创建、证书
+生成和 Cloud UI 中的身份验证设置，请参阅
+[连接到 Temporal Cloud](/develop/go/client/temporal-client#connect-to-temporal-cloud)。
+
+### 使用 mTLS 连接
+
+使用 Temporal Cloud 命名空间设置中的值设置以下环境变量：
+
+```
+export TEMPORAL_ADDRESS=<your-namespace>.<your-account-id>.tmprl.cloud:7233
+export TEMPORAL_NAMESPACE=<your-namespace>.<your-account-id>
+export TEMPORAL_TLS_CLIENT_CERT_PATH='path/to/your/client.pem'
+export TEMPORAL_TLS_CLIENT_KEY_PATH='path/to/your/client.key'
+```
+
+### 使用 API 密钥连接
+
+使用 Temporal Cloud API 密钥设置中的值设置以下环境变量：
+
+```
+export TEMPORAL_ADDRESS=<region>.<cloud_provider>.api.temporal.io:7233
+export TEMPORAL_NAMESPACE=<your-namespace>.<your-account-id>
+export TEMPORAL_API_KEY=<your-api-key>
+```
+
+然后按前面部分所示运行 Worker 和 starter 代码。

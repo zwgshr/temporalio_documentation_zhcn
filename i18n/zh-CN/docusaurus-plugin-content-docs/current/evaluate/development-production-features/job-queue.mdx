@@ -1,0 +1,66 @@
+---
+id: job-queue
+title: 任务队列
+sidebar_label: 任务队列
+description: 独立活动添加了将任何 Temporal 活动作为顶级原语执行的能力，无需完整的工作流开销。
+keywords:
+  - job queue
+  - job system
+  - standalone activities
+  - background jobs
+  - durable execution
+tags:
+  - Features
+  - Standalone Activities
+---
+
+import { RelatedReadContainer, RelatedReadItem } from '@site/src/components';
+
+## 什么是任务队列？
+
+任务是单个、离散的工作单元，在后台异步运行，例如发送电子邮件、处理 webhook、同步数据或可靠地执行单个函数。
+
+任务队列是管理这些任务的系统：接受工作、分派给 worker、失败时重试，并提供正在运行和失败任务的可见性。
+
+**独立活动是 Temporal 的任务队列。**
+
+它们允许您将 Temporal 活动用作后台作业，以及使用相同的活动作为工作流中的步骤。您只需编写一次活动，就可以将其作为后台作业或作为多步骤工作流的一部分运行。
+
+在底层，独立活动使用 Temporal 的[任务队列](/task-queue)将工作分派给 Worker。
+
+Temporal 提供比传统任务队列更强的保证、更好的可见性和更多控制——同时对于高容量使用场景保持成本效益，并为多步骤工作流编排提供清晰的升级路径。
+
+### 概述
+
+独立活动添加了将任何 Temporal 活动作为顶级活动执行来进行持久作业处理的能力。
+
+#### 统一编程模型和 worker 部署
+
+- 一次编写活动，随处使用——使用统一的活动编程模型
+- 可选的心跳支持为长时运行作业进行 checkpoint
+- 部署到活动 Worker 一次，即可独立调用或在工作流中调用
+
+#### 执行生命周期
+
+- 作业作为独立活动执行提交
+- 每个作业都通过 Temporal 可靠性持久保存，因此作业不会丢失
+- 作业按优先级、公平性、去重和无队头阻塞进行调度
+- Worker 轮询任务队列并执行活动（您运行自己的 Worker）
+- Temporal 确保重试、超时和指数退避策略得到执行
+
+#### 可观测性和生命周期控制
+
+- 完整的作业可见性（列表、搜索），包括详细的执行状态、重试次数、错误和结果
+- OpenMetrics 支持
+- 生命周期控制：取消、暂停、取消暂停、重置、终止
+- 手动完成用于外部集成和值班管理
+
+## 下一步
+
+了解有关[独立活动概念、特性和限制](/standalone-activity)的更多信息，或跳转到特定语言的快速入门：
+
+- [Go SDK - 独立活动快速入门和代码示例](/develop/go/activities/standalone-activities)
+- [Python SDK - 独立活动快速入门和代码示例](/develop/python/activities/standalone-activities)
+- [.NET SDK - 独立活动快速入门和代码示例](/develop/dotnet/activities/standalone-activities)
+- [Java SDK - 独立活动快速入门和代码示例](/develop/java/activities/standalone-activities)
+- [TypeScript SDK - 独立活动快速入门和代码示例](/develop/typescript/activities/standalone-activities)

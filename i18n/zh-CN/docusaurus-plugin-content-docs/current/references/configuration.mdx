@@ -1,0 +1,554 @@
+---
+id: configuration
+title: Temporal Cluster 配置参考
+sidebar_label: Cluster 配置
+description: 使用 development.yaml 文件配置 Temporal Cluster，设置全局参数、指标、安全性、持久化和服务角色，确保简化的设置和管理流程。
+toc_max_heading_level: 4
+keywords:
+  - reference
+tags:
+  - Reference
+---
+
+Temporal Cluster 的大部分行为通过 `development.yaml` 文件进行配置，可能包含以下顶层部分：
+
+- [`global`](#global)
+- [`persistence`](#persistence)
+- [`log`](#log)
+- [`clusterMetadata`](#clustermetadata)
+- [`services`](#services)
+- [`publicClient`](#publicclient)
+- [`archival`](#archival)
+- [`namespaceDefaults`](#namespacedefaults)
+- [`dcRedirectionPolicy`](#dcredirectionpolicy)
+- [`dynamicConfigClient`](#dynamicconfigclient)
+
+更改 `development.yaml` 文件中的任何属性都需要重启进程才能生效。
+配置解析代码可在[此处](https://github.com/temporalio/temporal/blob/main/common/config/config.go)获取。
+
+## global
+
+`global` 部分包含进程级配置。以下是最小配置的示例（可选参数已注释掉）。
+
+```yaml
+global:
+  membership:
+    broadcastAddress: '127.0.0.1'
+  metrics:
+    prometheus:
+      framework: 'tally'
+      listenAddress: '127.0.0.1:8000'
+```
+
+### membership
+
+`membership` 部分控制以下成员层参数。
+
+#### maxJoinDuration
+
+服务尝试加入 gossip 层失败前的时间。
+
+默认值为 10s。
+
+#### broadcastAddress
+
+用于 gossip 协议与同一 Cluster 中的其他主机通信以获取成员信息。
+使用对 Cluster 中其他主机可访问的 IP 地址。
+如果 Cluster 中只有一台主机，可以使用 127.0.0.1。
+检查 `net.ParseIP` 以获取支持的语法，仅支持 IPv4。
+
+### metrics
+
+配置 Cluster 的指标子系统。
+使用提供程序名称作为键来配置特定提供程序。
+
+- [`statsd`](#statsd)
+- `prometheus`
+- `m3`
+
+#### prefix
+
+要应用于所有传出指标的前缀。
+
+#### tags
+
+要作为每个指标的一部分报告的键值对集合。
+
+#### excludeTags
+
+从标签名称字符串到标签值字符串列表的映射。
+这对于排除可能具有无界限基数的某些标签很有用。
+值字符串列表可用于将排除的标签的白名单值继续包含。
+例如，如果您想排除 `task_queue` 因为它具有无界限基数，但您仍希望查看 `task_queue` 的白名单值。
+
+#### statsd
+
+:::caution
+
+Temporal 本身不支持 `statsd`。
+
+:::
+
+`statsd` 部分支持以下设置：
+
+- `hostPort`：statsd 服务器的 host:port。
+- `prefix`：向 `statsd` 报告时的特定前缀。
+- `flushInterval`：发送数据包的最大间隔。（默认值 300ms）。
+- `flushBytes`：指定您希望发送的最大 UDP 数据包大小。（默认值 1432 字节）。
+
+#### prometheus
+
+`prometheus` 部分支持以下设置：
+
+- `framework`：要使用的框架，目前支持 `opentelemetry` 和 `tally`，默认值为 `tally`。我们计划在其 API 稳定后切换默认值为 `opentelemetry`。
+- `listenAddress`：Prometheus 抓取指标的地址。
+  Temporal Server 使用 Prometheus 客户端 API，`listenAddress` 配置用于监听指标。
+- `handlerPath`：抓取工具的指标处理程序路径；默认值为 `/metrics`。
+
+#### m3
+
+`m3` 部分支持以下设置：
+
+- `hostPort`：M3 服务器的 host:port。
+- `service`：此客户端发送的服务标签。
+- `queue`：M3 报告器队列大小，默认值为 4k。
+- `packetSize`：M3 报告器最大数据包大小，默认值为 32k。
+
+### pprof
+
+- `port`：如果指定，将在列出的端口上启动进程时初始化 pprof。
+
+### tls
+
+`tls` 部分控制网络通信的 SSL/TLS 设置，包含两个子部分 `internode` 和 `frontend`。
+`internode` 部分管理角色之间的内部服务通信，而 `frontend` 管理 SDK 客户端与 Frontend Service 角色的通信。
+
+每个子部分都包含 `server` 部分和 `client` 部分。
+`server` 包含以下参数：
+
+- `certFile`：包含要使用的 PEM 编码公钥的证书文件的路径。
+- `keyFile`：包含要使用的 PEM 编码私钥的密钥文件的路径。
+- `requireClientAuth`：布尔值——在连接时需要客户端使用证书进行身份验证，也称为双向 TLS。
+- `clientCaFiles`：包含您希望信任用于客户端身份验证的证书颁发机构的 PEM 编码公钥的文件路径列表。如果未启用 `requireClientAuth`，则忽略此值。
+
+:::tip
+
+请参阅[服务器示例仓库](https://github.com/temporalio/samples-server/tree/master/tls)获取示例 TLS 配置。
+
+:::
+
+以下是启用 SDK 与 Frontend API 之间服务器 TLS (https) 的示例：
+
+```yaml
+global:
+  tls:
+    frontend:
+      server:
+        certFile: /path/to/cert/file
+        keyFile: /path/to/key/file
+      client:
+        serverName: dnsSanInFrontendCertificate
+```
+
+请注意，`client` 部分通常需要提供，以通过 `serverName` 字段指定预期存在于所呈现服务器证书中的 DNS SubjectName；这是必需的，因为 Temporal 使用 IP 到 IP 通信。
+如果您的服务器证书包含适当的 IP Subject Alternative Names，则可以避免指定此项。
+
+此外，当客户端主机不信任服务器使用的 Root CA 时，需要提供 `rootCaFiles` 字段。
+以下示例扩展了上述示例，手动指定 Frontend Services 使用的 Root CA：
+
+```yaml
+global:
+  tls:
+    frontend:
+      server:
+        certFile: /path/to/cert/file
+        keyFile: /path/to/key/file
+      client:
+        serverName: dnsSanInFrontendCertificate
+        rootCaFiles:
+          - /path/to/frontend/server/CA/files
+```
+
+以下是使用双向 TLS 对前端和节点间通信进行完全安全保护的额外示例，并手动指定 CA：
+
+```yaml
+global:
+  tls:
+    internode:
+      server:
+        certFile: /path/to/internode/cert/file
+        keyFile: /path/to/internode/key/file
+        requireClientAuth: true
+        clientCaFiles:
+          - /path/to/internode/serverCa
+      client:
+        serverName: dnsSanInInternodeCertificate
+        rootCaFiles:
+          - /path/to/internode/serverCa
+    frontend:
+      server:
+        certFile: /path/to/frontend/cert/file
+        keyFile: /path/to/frontend/key/file
+        requireClientAuth: true
+        clientCaFiles:
+          - /path/to/internode/serverCa
+          - /path/to/sdkClientPool1/ca
+          - /path/to/sdkClientPool2/ca
+      client:
+        serverName: dnsSanInFrontendCertificate
+        rootCaFiles:
+          - /path/to/frontend/serverCa
+```
+
+**注意：** 如果启用了客户端身份验证，则 `internode.server` 证书用作服务之间的客户端证书。这增加了以下要求：
+
+- 必须在所有角色上指定 `internode.server` 证书，即使对于仅前端配置也是如此。
+- 节点间服务器证书必须使用**无**扩展密钥用法或**同时**使用 ServerAuth 和 ClientAuth EKU 来颁发。
+- 如果您的证书颁发机构不受信任（例如上例中），则需要在以下位置指定节点间服务器 Ca：
+
+  - `internode.server.clientCaFiles`
+  - `internode.client.rootCaFiles`
+  - `frontend.server.clientCaFiles`
+
+## persistence
+
+`persistence` 部分保存数据存储/持久化层的配置。
+以下示例显示了使用 Cassandra 的密码保护 Cluster 的最小规范。
+
+```yaml
+persistence:
+  defaultStore: default
+  visibilityStore: cass-visibility # 主 Visibility 存储。
+  secondaryVisibilityStore: es-visibility # 添加的辅助 Visibility 存储以启用双 Visibility。
+  numHistoryShards: 512
+  datastores:
+    default:
+      cassandra:
+        hosts: '127.0.0.1'
+        keyspace: 'temporal'
+        user: 'username'
+        password: 'password'
+    cass-visibility:
+      cassandra:
+        hosts: '127.0.0.1'
+        keyspace: 'temporal_visibility'
+    es-visibility:
+      elasticsearch:
+        version: 'v7'
+        logLevel: 'error'
+        url:
+          scheme: 'http'
+          host: '127.0.0.1:9200'
+        indices:
+          visibility: temporal_visibility_v1_dev
+        closeIdleConnectionsInterval: 15s
+```
+
+以下顶层配置项是必需的：
+
+### numHistoryShards
+
+必需——初始化 Cluster 时要创建的历史分片数。
+
+**警告：** 此值是不可变的，在第一次运行后将是被忽略。
+请确保将此值设置得足够高，以随此 Cluster 最坏情况峰值负载进行扩展。
+
+### defaultStore
+
+必需——Temporal 服务器应使用的数据存储定义的名称。
+
+### visibilityStore
+
+必需——用于在 Temporal Cluster 上设置 [Visibility](/temporal-service/visibility) 的主数据存储定义的名称。
+
+### secondaryVisibilityStore
+
+可选——用于在 Temporal Cluster 上设置 [双 Visibility](/dual-visibility) 的辅助数据存储定义的名称。
+
+### datastores
+
+必需——包含要引用的命名数据存储定义。
+
+每个定义都有一个声明名称的标题（即上面的 `default:` 和 `visibility:`），其中包含数据存储定义。
+
+数据存储定义必须是 `cassandra` 或 `sql`。
+
+#### cassandra
+
+`cassandra` 数据存储定义可以包含以下值：
+
+- `hosts`：必需——逗号分隔的 Cassandra 端点，例如 "192.168.1.2,192.168.1.3,192.168.1.4"。
+- `port`：默认值 9042——`gocql` 客户端用于连接的 Cassandra 端口。
+- `user`：`gocql` 客户端用于身份验证的 Cassandra 用户名。
+- `password`：`gocql` 客户端用于身份验证的 Cassandra 密码。
+- `keyspace`：必需——Cassandra 密钥空间。
+- `datacenter`：Cassandra 的数据中心过滤器参数。
+- `maxConns`：此数据存储的单个 TLS 配置的最大连接数。
+- `tls`：参见下面的 TLS。
+
+#### sql
+
+`sql` 数据存储定义可以包含以下值：
+
+- `user`：用于身份验证的用户名。
+- `password`：用于身份验证的密码。
+- `pluginName`：必需——SQL 数据库类型。
+  - 有效值：`mysql` 或 `postgres`。
+- `databaseName`：必需——要连接的 SQL 数据库的名称。
+- `connectAddr`：必需——数据库的远程地址，例如 "192.168.1.2"。
+- `connectProtocol`：必需——与 `connectAddr` 配合使用的协议。
+  - 有效值：`tcp` 或 `unix`
+- `connectAttributes`：作为连接 `data_source_name` URL 的一部分发送的键值属性映射。
+- `maxConns`：此数据存储的最大连接数。
+- `maxIdleConns`：此数据存储的最大空闲连接数。
+- `maxConnLifetime`：连接可以存活的最长时间。
+- `tls`——参见下面的 TLS。
+
+#### tls
+
+`tls` 和 `mtls` 部分可以包含以下值：
+
+- `enabled`：布尔值。
+- `serverName`：托管数据存储的服务器名称。
+- `certFile`：证书文件的路径。
+- `keyFile`：密钥文件的路径。
+- `caFile`：ca 文件的路径。
+- `enableHostVerification`：布尔值——`true` 以验证主机名和服务器证书（如通配符 for Cassandra Cluster）。此选项基本上是 `InSecureSkipVerify` 的倒数。有关更多信息，请参见 http://golang.org/pkg/crypto/tls/ 中的 `InSecureSkipVerify`。
+
+注意：`certFile` 和 `keyFile` 根据服务器配置是可选的，但必须同时省略这两个字段以避免使用客户端证书。
+
+## log
+
+`log` 部分是可选的，包含以下可能的值：
+
+- `stdout`：布尔值——如果输出需要进入标准输出，则为 `true`。
+- `level`：设置日志级别。
+  - 有效值——debug、info、warn、error 或 fatal，默认为 info。
+- `outputFile`：输出日志文件的路径。
+
+## clusterMetadata
+
+`clusterMetadata` 包含本地 Cluster 信息。这些信息用于[多 Cluster 复制](/temporal-service/multi-cluster-replication)。
+
+`clusterMetadata` 部分的示例：
+
+```yaml
+clusterMetadata:
+  enableGlobalNamespace: true
+  failoverVersionIncrement: 10
+  masterClusterName: 'active'
+  currentClusterName: 'active'
+  clusterInformation:
+    active:
+      enabled: true
+      initialFailoverVersion: 0
+      rpcAddress: '127.0.0.1:7233'
+  #replicationConsumer:
+  #type: kafka
+```
+
+- `currentClusterName`：必需——当前 Cluster 的名称。**警告：** 此值是不可变的，在第一次运行后将是被忽略。
+- `enableGlobalNamespace`：默认值：`false`。
+- `replicationConsumer`：确定使用哪种方法消费复制任务。类型可以是 `kafka` 或 `rpc`。
+- `failoverVersionIncrement`：故障转移发生时每个 Cluster 版本的增量。
+- `masterClusterName`：主 Cluster 名称，只有主 Cluster 可以注册/更新命名空间。所有 Cluster 都可以进行命名空间故障转移。
+- `clusterInformation`：包含本地 Cluster 名称到 `ClusterInformation` 定义的映射。本地 Cluster 名称应与 `currentClusterName` 保持一致。`ClusterInformation` 部分包括：
+  - `enabled`：布尔值——远程 Cluster 是否已启用复制。
+  - `initialFailoverVersion`
+  - `rpcAddress`：指示远程服务地址 (host:port)。主机可以是 DNS 名称。使用 `dns:///` 前缀可以启用 DNS 名称之间的轮询。
+
+## services
+
+`services` 部分包含按服务角色类型键控的配置。
+支持四种服务角色：
+
+- `frontend`
+- `matching`
+- `worker`
+- `history`
+
+以下是 `services` 下 `frontend` 服务定义的最简示例：
+
+```yaml
+services:
+  frontend:
+    rpc:
+      grpcPort: 8233
+      membershipPort: 8933
+      bindOnIP: '0.0.0.0'
+```
+
+每个服务标题下定义了两个部分：
+
+### rpc
+
+必需
+
+`rpc` 包含与服务交互方式相关的设置。支持以下值：
+
+- `grpcPort`：gRPC 监听的端口。
+- `membershipPort`：用于与同一 Cluster 中的其他主机通信以获取成员信息的端口。
+  每个服务应使用不同的端口。
+  如果您的环境中有多个 Temporal Cluster（例如 Kubernetes），并且它们可以相互访问网络，则每个 Cluster 应使用不同的成员端口。
+- `bindOnLocalHost`：确定是否使用 `127.0.0.1` 作为监听地址。
+- `bindOnIP`：用于在特定 IP 上绑定服务，或 `0.0.0.0`。
+  检查 `net.ParseIP` 以获取支持的语法，仅支持 IPv4，与 `BindOnLocalHost` 选项互斥。
+
+**注意：** 端口值目前预期在所有主机上的角色类型中保持一致。
+
+## publicClient
+
+`publicClient` 是必需的部分，描述 Worker 连接到 Temporal 服务器进行后台服务器维护所需的配置。
+
+- `hostPort`：可达 Temporal 前端的 IPv4 主机端口或 DNS 名称，[参考](https://github.com/grpc/grpc/blob/master/doc/naming.md)
+
+示例：
+
+```yaml
+publicClient:
+  hostPort: 'localhost:8933'
+```
+
+使用 `dns:///` 前缀可以启用 DNS 名称之间的轮询。
+
+## archival
+
+可选
+
+归档是设置[归档存储](/temporal-service/archival)所需的可选配置。
+可以在 `history` 和 `visibility` 数据上启用。
+
+以下列表描述了 `history` 和 `visibility` 数据上每个配置的支持值。
+
+- `state`：归档设置的状态。支持值为 `enabled`、`disabled`。此值必须为 `enabled` 才能在 Cluster 中任何命名空间使用归档。
+  - `enabled`：在 Cluster 设置中启用归档。设置为 `enabled` 时，必须提供 `URI` 和 `namespaceDefaults` 值。
+  - `disabled`：在 Cluster 设置中禁用归档。设置为 `disabled` 时，`enableRead` 值必须设置为 `false`，并且在 `namespaceDefaults` 下，`state` 必须设置为 `disabled`，且 `provider` 和 `URI` 字段不设置任何值。
+- `enableRead`：支持值为 `true` 或 `false`。设置为 `true` 以允许从归档的 Event History 数据进行读取操作。
+- `provider`：数据应归档到的位置。子提供程序配置为 `filestore`、`gstorage`、`s3` 或 `your_custom_provider`。默认配置指定 `filestore`。
+
+示例：
+
+- 要在 Cluster 配置中启用归档：
+
+  ```yaml
+  # Cluster 级归档配置已启用
+  archival:
+    # Event History 配置
+    history:
+      # History 服务数据已启用归档。
+      state: 'enabled'
+      enableRead: true
+      # 命名空间可以使用本地 filestore 提供程序或 Google Cloud 提供程序。
+      provider:
+        filestore:
+          fileMode: '0666'
+          dirMode: '0766'
+        gstorage:
+          credentialsPath: '/tmp/gcloud/keyfile.json'
+    # 归档 Visibility 数据的配置。
+    visibility:
+      # Visibility 数据已启用归档。
+      state: 'enabled'
+      enableRead: true
+      provider:
+        filestore:
+          fileMode: '0666'
+          dirMode: '0766'
+  ```
+
+- 要在 Cluster 配置中禁用归档：
+
+  ```yaml
+  # Cluster 级归档配置已禁用
+  archival:
+    history:
+      state: 'disabled'
+      enableRead: false
+    visibility:
+      state: 'disabled'
+      enableRead: false
+
+    namespaceDefaults:
+      archival:
+        history:
+          state: 'disabled'
+        visibility:
+          state: 'disabled'
+  ```
+
+有关归档设置的更多详细信息，请参阅[设置归档](/self-hosted-guide/archival#set-up-archival)。
+
+## namespaceDefaults
+
+可选
+
+使用 `namespaceDefaults` 为 `history` 和 `visibility` 数据设置每个命名空间的默认归档配置。
+
+- `state`：归档的默认状态。支持值为 `enabled` 或 `disabled`。
+- `URI`：命名空间的默认 URI。
+
+有关在归档中设置命名空间默认值的更多详细信息，请参阅[在归档设置中创建归档命名空间](/self-hosted-guide/archival#create-an-archiving-namespace)
+
+示例：
+
+```yaml
+# 如果创建时未提供，则为命名空间的默认值。
+namespaceDefaults:
+  # 归档默认值。
+  archival:
+    # Event History 默认值。
+    history:
+      state: 'enabled'
+      # 新命名空间将默认为本地提供程序。
+      URI: 'file:///tmp/temporal_archival/development'
+    visibility:
+      state: 'disabled'
+      URI: 'file:///tmp/temporal_vis_archival/development'
+```
+
+## dcRedirectionPolicy
+
+可选
+
+包含可用于跨数据中心复制的前端数据中心 API 重定向策略。
+
+支持的值：
+
+- `policy`：支持值为 `noop`、`selected-apis-forwarding` 和 `all-apis-forwarding`。
+  - `noop`：不设置值或设置 `noop` 表示不重定向。这是默认值。
+  - `selected-apis-forwarding`：根据命名空间设置到活动 Cluster 的以下 API 转发。
+    - `StartWorkflowExecution`
+    - `SignalWithStartWorkflowExecution`
+    - `SignalWorkflowExecution`
+    - `RequestCancelWorkflowExecution`
+    - `TerminateWorkflowExecution`
+    - `QueryWorkflow`
+  - `all-apis-forwarding`：在活动 Cluster 上设置命名空间的所有 API 转发。
+
+示例：
+
+```yaml
+#...
+dcRedirectionPolicy:
+  policy: 'selected-apis-forwarding'
+#...
+```
+
+## dynamicConfigClient
+
+可选
+
+用于设置 Cluster 的基于文件的[动态配置](/temporal-service/configuration#dynamic-configuration) 客户端的配置。
+
+如果指定动态配置，则需要此设置。支持的配置值如下：
+
+- `filepath`：指定存储动态配置 YAML 文件的路径。路径应相对于根目录。
+- `pollInterval`：基于文件的客户端轮询检查动态配置更新的间隔。您可以设置的最小周期为 5 秒。
+
+示例：
+
+```yaml
+dynamicConfigClient:
+  filepath: 'config/dynamicconfig/development-cass.yaml'
+  pollInterval: '10s'
+```

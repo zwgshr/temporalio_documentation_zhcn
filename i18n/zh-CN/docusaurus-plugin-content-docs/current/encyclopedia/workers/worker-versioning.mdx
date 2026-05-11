@@ -1,0 +1,157 @@
+---
+id: worker-versioning
+title: Worker Versioning
+sidebar_label: Worker Versioning
+description: 了解 Worker Versioning 背后的概念及其工作细节。
+slug: /worker-versioning
+toc_max_heading_level: 4
+keywords:
+  - versioning
+  - workers
+  - safe deploys
+  - draining
+  - inheritance
+  - pinning
+tags:
+  - Versioning
+  - Workers
+---
+
+本页面定义了一些在 [Worker Versioning](/production-deployment/worker-deployments/worker-versioning) 中使用的底层概念：
+
+- [Worker Deployment](#deployments)
+- [Worker Deployment Version](#deployment-versions)
+- [Versioning Behaviors](#versioning-behaviors)
+- [Versioning Definitions](#versioning-definitions)
+- [Versioning Statuses](#versioning-statuses)
+- [Continue-as-new、子 Workflow 和重试语义](#inheritance-semantics)
+
+## Worker Deployment {#deployments}
+
+Worker Deployment 是一个逻辑服务，将相似的 Worker 分组在一起进行统一管理。
+每个 Deployment 有一个名称（如您的服务名称），并通过一系列 Worker Deployment Version 支持版本控制。
+
+## Worker Deployment Version {#deployment-versions}
+
+Worker Deployment Version 代表 Worker Deployment 的一次迭代。
+每个 Deployment Version 由 deployment name 和 Build ID 标识。
+deployment name 跨版本对相关 Worker 进行分组，Build ID 标识您的 Worker 代码的特定发布。
+每个 Deployment Version 由共享相同代码构建和环境的 Worker 组成。
+当 Worker 开始轮询 Workflow 和 Activity 任务时，它会向 Temporal Server 报告其 Deployment Version。
+
+## Versioning Behaviors {#versioning-behaviors}
+
+您可以使用 SDK 或 CLI 在 Workflow 配置中声明每个 Workflow 类型的 **Versioning Behavior**，可以是 Pinned 或 Auto-Upgrade。
+
+要了解有关实现 Worker Versioning 的更多信息，请参阅我们的 [生产环境中的 Worker Versioning](production-deployment/worker-deployments/worker-versioning) 页面。
+
+### Pinned Workflows {#pinned}
+
+**Pinned** Workflow 保证在单个 Worker Deployment Version 上完成。您可以通过添加额外的 Pinned 参数在注册时将 Workflow Type 标记为 pinned。如果需要将 pinned Workflow 移到新版本，请使用 [`temporal workflow update-options`](/cli/workflow#update-options)。
+
+### Auto-Upgrade Workflows {#auto-upgrade}
+
+**Auto-Upgrade** Workflow 会在您更改当前版本时自动移动到最新的 Worker Deployment Version。Auto-upgrade Workflow 不限于单个 Deployment Version，需要手动保持重放安全，即通过 [patching](/workflow-definition#workflow-versioning)。
+
+### Activity 在不同版本间的行为
+
+在处理 Worker Deployment 版本时，需要考虑 Activity 的一些场景。
+
+- Activity 通常在其 Workflow 的 Worker Deployment Version 上启动，这意味着：
+  - 对于 Pinned Workflow，Activity 在 pinned 版本上启动。
+  - 对于 Auto-Upgrade Workflow，Activity 在 Workflow 的 Target Worker Deployment Version 上启动。在这种情况下，如果 Target Version 与上次使用的 Version 不同，Workflow Execution 会在启动 Activity 之前立即移动到其 Target Version。Workflow 的 Target Worker Deployment Version 取决于 Workflow 的 Task Queue 的 Current 或 Ramping Version，以及 Ramp Percentage 和 Workflow ID。
+
+有一种例外情况会存在 **Independent Activities**。Independent Activities 是 Worker Versioning 特有的，它们在自己的 Task Queue 的 Current 或 Ramping Version 上启动，独立于其 Workflow。
+
+- 对于 Pinned Workflow，Independent Activities 是指在与调用 Workflow 的 Pinned Worker Deployment Version 不属于同一 Task Queue 上启动的 Activity。
+- 对于 Auto-Upgrade Workflow，Independent Activities 是指在与调用 Workflow 的 Target Worker Deployment Version 不属于同一 Task Queue 上启动的 Activity。
+
+由于 Independent Activities 不是 Workflow 版本的一部分，它们可以通过几种不同的方式运行：
+
+- Activity Task Queue 在仅具有 Independent Activity 的单独 Worker Deployment 中运行。
+- Independent Activity 在未版本化的 Task Queue 中。
+- Independent Activity 在具有自己的 Workflow 的单独 Worker Deployment 中，但其他 Workflow 重用来自其他 Worker Deployment 的 Activity。
+
+## Versioning Definitions
+
+- **Current Worker Deployment Version**：Workflow 被路由到的版本，除非它们之前被固定在不同的版本上。其他版本可以继续轮询，以允许 pinned Workflow 完成执行，或者在您需要回滚的情况下。如果未指定当前版本，默认为未版本化。
+- **Ramping Worker Deployment Version**：可配置百分比的 Workflow 被路由到的版本，除非它们之前被固定在不同的版本上。ramp 百分比可以在 [0, 100] 范围内。不在 Ramping Version 上的 Workflow 将转到 Current Version。如果未指定 Ramping Version，100% 的新 Workflow 和 Auto-Upgrade Workflow 将转到 Current Version。
+- **Target Worker Deployment Version**：您的 Workflow 接下来将升级到的版本。这可能是 Deployment 的 Current Version 或 Ramping Version。例如，如果一个 Auto-Upgrade Workflow 在 Version A 上运行，Current Version 是 B，并且有 5% 的 ramp 到 C，那么它的 Target Version 是 B 的概率为 95%，是 C 的概率为 5%。Workflow ID 决定 Workflow 是落在 95% 组还是 5% 组。
+
+## Versioning Statuses {#versioning-statuses}
+
+Worker Deployment Version 经历以下状态：
+
+1. **Inactive**：该版本存在，因为具有该版本的 Worker 已轮询服务器。如果此版本从未变为 Active，它将永远不会处于 Draining 或 Drained 状态。
+2. **Active**：该版本是 Current 或 Ramping，因此它接受新的 Workflow 和现有的 auto-upgrade Workflow。
+3. **Draining**：该版本上有开放的 pinned Workflow 在运行，但已停止是 Current 或 Ramping，通常是因为部署了新版本。在没有开放的 pinned Workflow 的短时间内也可能是 Draining，因为排水状态只是定期更新。
+4. **Drained**：该版本正在排水，现在在其上运行的所有 pinned Workflow 都已关闭。Closed Workflow 如果在其 [Retention Period](https://docs.temporal.io/temporal-service/temporal-server#retention-period) 内被 [Queried](https://docs.temporal.io/sending-messages#sending-queries)，并且具有该版本的 Worker 仍在轮询，则仍可能重新运行某些代码路径。
+
+## Continue-as-new、子 Workflow 和重试语义 {#inheritance-semantics}
+
+当 Workflow 启动新运行（例如通过 continue-as-new 或重试）时，新运行可能继承其版本化行为。本节解释继承在不同 Workflow 执行模式中如何工作。
+
+### Workflow 启动新运行的方式
+
+Workflow 可以通过以下方式启动新运行：
+
+- 启动一个 [子 Workflow](https://docs.temporal.io/child-workflows)
+- 调用 [Continue-As-New](https://docs.temporal.io/workflow-execution/continue-as-new)
+- 根据其 [Retry Policy](https://docs.temporal.io/encyclopedia/retry-policies) 重试
+- 启动 [Cron Job](https://docs.temporal.io/cron-job) 的另一次迭代（已被 [Schedules](https://docs.temporal.io/schedule) 取代）
+
+### 继承规则概述
+
+Auto-upgrade Workflow 永远不会继承版本。
+默认情况下，Pinned workflows 会将其版本传递给任何 Pinned 子级。
+
+本节提供有关特定继承场景的更多详细信息。
+
+### 按场景继承
+
+#### 子 Workflow
+
+**当父级是 Pinned 时：**
+
+- 如果子级的 Task Queue 属于该版本，则子级继承父级的版本
+- 子级的第一个 Workflow 任务在与父级相同的版本中执行
+- 如果子级也是 Pinned：子级在其整个生命周期内保持对继承版本的 Pinned
+- 如果子级是 Auto-Upgrade：在第一个任务完成后，子级的行为变为 Auto-Upgrade
+- 如果子级的 Task Queue 不在与父级相同的 Worker Deployment 中：不发生继承，子级在其 task queue 的 Current Version 上启动
+
+**当父级是 Auto-upgrade 时：**
+
+- 子级不继承初始 Versioning Behavior
+- 子级像所有新 Workflow 执行一样在其 Worker Deployment 的 Current Version 上启动
+
+#### Continue-As-New
+
+**当原始 Workflow 是 Pinned 时：**
+
+- Pinned 版本在 Continue-As-New 链中继承
+- 如果新运行的 Task Queue 不在与原始 Workflow 相同的 Worker Deployment 中：不发生继承，新运行在其 task queue 的 Current Version 上启动
+
+**当原始 Workflow 是 Auto-upgrade 时：**
+
+- 不发生版本继承
+
+#### 重试
+
+**继承条件（必须全部满足）：**
+
+- 重试的运行在重试时实际上是 pinned 的
+- 重试的运行在启动时继承了 pinned 版本（即，它是 pinned 父级的子级，或者是 pinned 运行的 Continue-As-New）
+- 重试的运行正在继承版本的 Task Queue 上运行
+
+**当条件不满足时：**
+
+- 不发生版本继承
+
+#### Cron Jobs
+
+- **永不继承**版本化行为或版本
+
+### Versioning Override 继承
+
+- 如果覆盖是 pinned，**并且**新 Workflow 的 Task Queue 属于覆盖版本，则子级、cron、重试和 continue-as-new 继承源运行的覆盖
+- 覆盖继承单独评估，并在继承的基础版本之上优先

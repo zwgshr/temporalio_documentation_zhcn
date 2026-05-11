@@ -1,0 +1,927 @@
+---
+id: plugins-guide
+title: 插件指南
+sidebar_label: 插件指南
+description: 为 AI 代理创建插件的最佳实践
+toc_max_heading_level: 4
+hide_table_of_contents: false
+keywords:
+  - ai agents
+  - best practices
+tags:
+  - Best Practices
+  - AI Agents
+---
+
+import SdkTabs from '@site/src/components';
+
+# 插件
+
+插件是一种抽象，允许您自定义 Temporal Worker 设置的各个方面，包括注册工作流和活动定义、修改 Worker 和客户端选项等。使用插件，您可以构建可重用的开源库或为您的公司的工程师构建附加组件。
+
+本指南将教您如何创建插件，并为平台工程师提供有关使用和管理 Temporal 原语的一般指导。
+
+以下是插件的一些常见用例：
+
+- AI 代理 SDK
+- 可观察性、追踪或日志中间件
+- 添加可靠的内置功能，例如 LLM 调用、消息系统和支付基础设施
+- 加密或合规中间件
+
+## 如何构建插件
+
+构建插件的推荐方式是使用 `SimplePlugin`。这种抽象将处理人们想要编写的大多数插件。
+
+### 示例插件
+
+如果您喜欢通过动手编写代码来学习，请查看一些现有插件。
+
+- Temporal 的 Python SDK 附带了一个 OpenAI Agents SDK 插件
+- Temporal 客户端和 Worker Pydantic AI 插件
+- Temporal 的 TypeScript SDK 附带了一个 OpenTelemetry 插件
+
+## 您可以在插件中向用户提供的内容
+
+您可以通过插件向用户提供许多功能。以下是您可以做的一些事情的简短列表。
+
+- 内置活动
+- 工作流友好型库
+- 内置工作流
+- 内置 Nexus 操作
+- 自定义数据转换器
+- 拦截器
+- 上下文传播器
+
+### 内置活动
+
+您可以提供内置活动，供用户从其工作流中调用。查看活动页面以获取有关它们如何工作的更多详细信息。
+
+在制作活动插件时，请参阅创建活动的最佳实践。
+
+#### 超时和重试策略
+
+Temporal 的活动重试机制为应用程序提供了持久执行的好处。请参阅活动重试策略解释以获取更多详细信息。
+
+<SdkTabs hideUnsupportedLanguages>
+  <SdkTabs.Python>
+    {/* SNIPSTART python-plugin-activity */}
+[features/snippets/plugins/plugins.py](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.py)
+```py
+@activity.defn
+async def some_activity() -> None:
+    return None
+
+
+plugin = SimplePlugin("organization.PluginName", activities=[some_activity])
+```
+    {/* SNIPEND */}
+  </SdkTabs.Python>
+  <SdkTabs.Go>
+    {/* SNIPSTART go-plugin-activity */}
+[features/snippets/plugins/plugins.go](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.go)
+```go
+func SomeActivity(ctx context.Context) error {
+	// 活动实现
+	return nil
+}
+
+func createActivityPlugin() (*temporal.SimplePlugin, error) {
+	return temporal.NewSimplePlugin(temporal.SimplePluginOptions{
+		Name: "organization.PluginName",
+		RunContextBefore: func(ctx context.Context, options temporal.SimplePluginRunContextBeforeOptions) error {
+			options.Registry.RegisterActivityWithOptions(
+				SomeActivity,
+				activity.RegisterOptions{Name: "SomeActivity"},
+			)
+			return nil
+		},
+	})
+}
+```
+    {/* SNIPEND */}
+  </SdkTabs.Go>
+  <SdkTabs.Java>
+    {/* SNIPSTART java-plugin-activity */}
+[features/snippets/plugins/plugins.java](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.java)
+```java
+@ActivityInterface
+public interface SomeActivity {
+  @ActivityMethod
+  void someActivity();
+}
+
+public class SomeActivityImpl implements SomeActivity {
+  @Override
+  public void someActivity() {
+    // 活动实现
+  }
+}
+
+SimplePlugin activityPlugin =
+    SimplePlugin.newBuilder("organization.PluginName")
+        .registerActivitiesImplementations(new SomeActivityImpl())
+        .build();
+```
+    {/* SNIPEND */}
+  </SdkTabs.Java>
+  <SdkTabs.TypeScript>
+    {/* SNIPSTART typescript-plugins-activity */}
+[features/snippets/plugins/plugins.ts](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.ts)
+```ts
+const activity = async () => 'activity';
+const plugin = new SimplePlugin({
+  name: 'organization.PluginName',
+  activities: {
+    pluginActivity: activity,
+  },
+});
+```
+    {/* SNIPEND */}
+  </SdkTabs.TypeScript>
+  <SdkTabs.DotNet>
+    {/* SNIPSTART dotnet-plugins-activity */}
+[features/snippets/plugins/plugins.cs](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.cs)
+```cs
+[Activity]
+static void SomeActivity() => throw new NotImplementedException();
+
+SimplePlugin activityPlugin = new SimplePlugin(
+    "organization.PluginName",
+    new SimplePluginOptions() { }.AddActivity(SomeActivity));
+```
+    {/* SNIPEND */}
+  </SdkTabs.DotNet>
+  <SdkTabs.Ruby>
+    {/* SNIPSTART ruby-plugin-activity */}
+[features/snippets/plugins/plugins.rb](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.rb)
+```rb
+def some_activity
+  # 活动实现
+end
+
+plugin = Temporalio::SimplePlugin.new(
+  name: 'organization.PluginName',
+  activities: [method(:some_activity)]
+)
+```
+    {/* SNIPEND */}
+  </SdkTabs.Ruby>
+</SdkTabs>
+
+### 工作流友好型库
+
+如果您想为工作流内部使用提供库，您可以抽象出一些 Temporal 特定的细节。您的库将调用您在插件中包含的元素，例如活动、子工作流、信号、更新、查询、Nexus 操作、拦截器、数据转换器以及任何其他遵循以下要求的代码：
+
+- 任何在工作流上下文中运行的代码必须是确定性的，这意味着它在重放时产生相同的命令和结果。例如，不要调用系统时间 API、生成随机值，或从工作流上下文代码执行直接网络和文件 I/O；将该工作移到活动或 Nexus 操作中。
+- 请参阅可观察性以避免在工作流重放时重复观察副作用。
+- 将其他副作用放在活动或本地活动中。这有助于您的工作流处理重启、恢复或在不同于最初开始的进程中执行而不会失去正确性或状态一致性。
+- 请参阅测试您的插件以编写检查副作用问题的测试。
+- 它应该快速运行，因为它可能在长时间的工作流执行期间重放很多次。更昂贵的代码应该放在活动或 Nexus 操作中。
+
+插件应允许用户将工作流分解为活动，以及在需要时分解为子工作流和 Nexus 调用。这使用户能够通过重试和超时进行细粒度控制，通过 Temporal UI 进行调试能力，通过重置、暂停和取消进行操作，以及用于效率和可恢复性的记忆化，以及使用任务队列和 Worker 进行扩展。
+
+用户使用工作流进行：
+
+- 编排和决策
+- 通过消息传递进行交互
+- 追踪和可观察性
+
+#### 对库进行更改
+
+您的用户可能希望在工作流跨 Worker 代码部署运行时保持其工作流运行。如果他们的部署包含新版本的插件，您对插件的更改可能会破坏在新版本部署之前启动的工作流代码。这可能是由于插件中代码更改导致的非确定性行为。
+
+请参阅测试您的插件以了解如何测试这一点。而且，如果您进行实质性更改，您需要使用补丁。
+
+#### Python 中使用插件的工作流库示例
+
+- `OpenAIAgentsPlugin` 的实现
+- 重放测试示例
+
+### 内置工作流
+
+您可以在 `SimplePlugin` 中提供内置工作流。它可以作为子工作流或独立调用。当您想提供比活动更复杂的功能时，可以考虑：
+
+- 使用直接在最终用户工作流中运行的工作流库
+- 添加子工作流
+
+在以下条件下考虑添加子工作流：
+
+- 该子级应该比父级存活更长时间。
+- 否则，工作流事件历史在父工作流中无法扩展。
+- 当您希望子级具有独立于父级状态的独立工作流 ID 以便可以独立操作（取消、终止、暂停）时。
+
+任何工作流都可以作为独立工作流或子工作流运行，因此在 `SimplePlugin` 中注册子工作流与注册任何工作流相同。
+
+<SdkTabs hideUnsupportedLanguages>
+  <SdkTabs.Python>
+    {/* SNIPSTART python-plugin-workflow */}
+[features/snippets/plugins/plugins.py](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.py)
+```py
+@workflow.defn
+class HelloWorkflow:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        return f"Hello, {name}!"
+
+
+plugin = SimplePlugin("organization.PluginName", workflows=[HelloWorkflow])
+```
+    {/* SNIPEND */}
+  </SdkTabs.Python>
+  <SdkTabs.Go>
+    {/* SNIPSTART go-plugin-workflow */}
+[features/snippets/plugins/plugins.go](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.go)
+```go
+func HelloWorkflow(ctx workflow.Context, name string) (string, error) {
+	return "Hello, " + name + "!", nil
+}
+
+func createWorkflowPlugin() (*temporal.SimplePlugin, error) {
+	return temporal.NewSimplePlugin(temporal.SimplePluginOptions{
+		Name: "organization.PluginName",
+		RunContextBefore: func(ctx context.Context, options temporal.SimplePluginRunContextBeforeOptions) error {
+			options.Registry.RegisterWorkflowWithOptions(
+				HelloWorkflow,
+				workflow.RegisterOptions{Name: "HelloWorkflow"},
+			)
+			return nil
+		},
+	})
+}
+```
+    {/* SNIPEND */}
+  </SdkTabs.Go>
+  <SdkTabs.Java>
+    {/* SNIPSTART java-plugin-workflow */}
+[features/snippets/plugins/plugins.java](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.java)
+```java
+@WorkflowInterface
+public interface HelloWorkflow {
+  @WorkflowMethod
+  String run(String name);
+}
+
+public static class HelloWorkflowImpl implements HelloWorkflow {
+  @Override
+  public String run(String name) {
+    return "Hello, " + name + "!";
+  }
+}
+
+SimplePlugin workflowPlugin =
+    SimplePlugin.newBuilder("organization.PluginName")
+        .registerWorkflowImplementationTypes(HelloWorkflowImpl.class)
+        .build();
+```
+    {/* SNIPEND */}
+  </SdkTabs.Java>
+  <SdkTabs.DotNet>
+    {/* SNIPSTART dotnet-plugins-workflow */}
+[features/snippets/plugins/plugins.cs](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.cs)
+```cs
+[Workflow]
+class SimpleWorkflow
+{
+    [WorkflowRun]
+    public Task<string> RunAsync(string name) => Task.FromResult($"Hello, {name}!");
+}
+
+SimplePlugin workflowPlugin = new SimplePlugin(
+    "organization.PluginName",
+    new SimplePluginOptions() { }.AddWorkflow<SimpleWorkflow>());
+```
+    {/* SNIPEND */}
+  </SdkTabs.DotNet>
+  <SdkTabs.Ruby>
+    {/* SNIPSTART ruby-plugin-workflow */}
+[features/snippets/plugins/plugins.rb](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.rb)
+```rb
+class HelloWorkflow < Temporalio::Workflow::Definition
+  def execute(name)
+    "Hello, #{name}!"
+  end
+end
+
+plugin = Temporalio::SimplePlugin.new(
+  name: 'organization.PluginName',
+  workflows: [HelloWorkflow]
+)
+```
+    {/* SNIPEND */}
+  </SdkTabs.Ruby>
+</SdkTabs>
+
+### 内置 Nexus 操作
+
+Nexus 调用类似于活动从工作流中使用，您可以了解有关 Temporal Nexus 的更多信息。与活动一样，Nexus 操作输入和返回值必须可序列化。
+
+<SdkTabs hideUnsupportedLanguages>
+  <SdkTabs.Python>
+    {/* SNIPSTART python-plugin-nexus */}
+[features/snippets/plugins/plugins.py](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.py)
+```py
+@nexusrpc.service
+class WeatherService:
+    get_weather_nexus_operation: nexusrpc.Operation[WeatherInput, Weather]
+
+
+@nexusrpc.handler.service_handler(service=WeatherService)
+class WeatherServiceHandler:
+    @nexusrpc.handler.sync_operation
+    async def get_weather_nexus_operation(
+        self, ctx: nexusrpc.handler.StartOperationContext, input: WeatherInput
+    ) -> Weather:
+        return Weather(
+            city=input.city,
+            temperature_range="14-20C",
+            conditions="Sunny with wind.",
+        )
+
+
+plugin = SimplePlugin(
+    "organization.PluginName", nexus_service_handlers=[WeatherServiceHandler()]
+)
+```
+    {/* SNIPEND */}
+  </SdkTabs.Python>
+  <SdkTabs.Go>
+    {/* SNIPSTART go-plugin-nexus */}
+[features/snippets/plugins/plugins.go](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.go)
+```go
+type WeatherInput struct {
+	City string `json:"city"`
+}
+
+type Weather struct {
+	City             string `json:"city"`
+	TemperatureRange string `json:"temperatureRange"`
+	Conditions       string `json:"conditions"`
+}
+
+var WeatherService = nexus.NewService("weather-service")
+
+var GetWeatherOperation = nexus.NewSyncOperation(
+	"get-weather",
+	func(ctx context.Context, input WeatherInput, options nexus.StartOperationOptions) (Weather, error) {
+		return Weather{
+			City:             input.City,
+			TemperatureRange: "14-20C",
+			Conditions:       "Sunny with wind.",
+		}, nil
+	},
+)
+
+func createNexusPlugin() (*temporal.SimplePlugin, error) {
+	return temporal.NewSimplePlugin(temporal.SimplePluginOptions{
+		Name: "organization.PluginName",
+		RunContextBefore: func(ctx context.Context, options temporal.SimplePluginRunContextBeforeOptions) error {
+			options.Registry.RegisterNexusService(WeatherService)
+			return nil
+		},
+	})
+}
+```
+    {/* SNIPEND */}
+  </SdkTabs.Go>
+  <SdkTabs.Java>
+    {/* SNIPSTART java-plugin-nexus */}
+[features/snippets/plugins/plugins.java](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.java)
+```java
+// 示例 Nexus 服务实现
+public class WeatherService {
+  public Weather getWeather(WeatherInput input) {
+    return new Weather(input.getCity(), "14-20C", "Sunny with wind.");
+  }
+}
+
+public static class Weather {
+  private final String city;
+  private final String temperatureRange;
+  private final String conditions;
+
+  public Weather(String city, String temperatureRange, String conditions) {
+    this.city = city;
+    this.temperatureRange = temperatureRange;
+    this.conditions = conditions;
+  }
+
+  // Getters...
+}
+
+public static class WeatherInput {
+  private final String city;
+
+  public WeatherInput(String city) {
+    this.city = city;
+  }
+
+  public String getCity() {
+    return city;
+  }
+}
+
+SimplePlugin nexusPlugin =
+    SimplePlugin.newBuilder("organization.PluginName")
+        .registerNexusServiceImplementation(new WeatherService())
+        .build();
+```
+    {/* SNIPEND */}
+  </SdkTabs.Java>
+  <SdkTabs.TypeScript>
+    {/* SNIPSTART typescript-plugins-nexus */}
+[features/snippets/plugins/plugins.ts](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.ts)
+```ts
+const testServiceHandler = nexus.serviceHandler(
+  nexus.service('testService', {
+    testSyncOp: nexus.operation<string, string>(),
+  }),
+  {
+    async testSyncOp(_, input) {
+      return input;
+    },
+  },
+);
+const plugin = new SimplePlugin({
+  name: 'organization.PluginName',
+  nexusServices: [testServiceHandler],
+});
+```
+    {/* SNIPEND */}
+  </SdkTabs.TypeScript>
+  <SdkTabs.DotNet>
+    {/* SNIPSTART dotnet-plugins-nexus */}
+[features/snippets/plugins/plugins.cs](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.cs)
+```cs
+[NexusService]
+public interface IStringService
+{
+    [NexusOperation]
+    string DoSomething(string name);
+}
+
+[NexusServiceHandler(typeof(IStringService))]
+public class HandlerFactoryStringService
+{
+    private readonly Func<IOperationHandler<string, string>> handlerFactory;
+
+    public HandlerFactoryStringService(Func<IOperationHandler<string, string>> handlerFactory) =>
+        this.handlerFactory = handlerFactory;
+
+    [NexusOperationHandler]
+    public IOperationHandler<string, string> DoSomething() => handlerFactory();
+}
+
+SimplePlugin nexusPlugin = new SimplePlugin(
+    "organization.PluginName",
+    new SimplePluginOptions() { }.AddNexusService(new HandlerFactoryStringService(() =>
+        OperationHandler.Sync<string, string>((ctx, name) => $"Hello, {name}")))
+);
+```
+    {/* SNIPEND */}
+  </SdkTabs.DotNet>
+</SdkTabs>
+
+### 自定义数据转换器
+
+自定义数据转换器可以更改数据格式或提供压缩或加密。
+
+请注意，您可以使用现有的数据转换器，例如 Python 中的 `PydanticPayloadConverter`。
+
+<SdkTabs hideUnsupportedLanguages>
+  <SdkTabs.Python>
+    {/* SNIPSTART python-plugin-converter */}
+[features/snippets/plugins/plugins.py](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.py)
+```py
+def set_converter(converter: DataConverter | None) -> DataConverter:
+    if converter is None or converter == DataConverter.default:
+        return pydantic_data_converter
+    # 应该考虑与其他插件的交互，
+    # 因为这将覆盖数据转换器。
+    # 这可能意味着失败、警告或其他。
+    return converter
+
+
+plugin = SimplePlugin("organization.PluginName", data_converter=set_converter)
+```
+    {/* SNIPEND */}
+  </SdkTabs.Python>
+  <SdkTabs.Go>
+    {/* SNIPSTART go-plugin-converter */}
+[features/snippets/plugins/plugins.go](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.go)
+```go
+func createConverterPlugin() (*temporal.SimplePlugin, error) {
+	customConverter := converter.GetDefaultDataConverter() // 或您的自定义转换器
+
+	return temporal.NewSimplePlugin(temporal.SimplePluginOptions{
+		Name:          "organization.PluginName",
+		DataConverter: customConverter,
+	})
+}
+```
+    {/* SNIPEND */}
+  </SdkTabs.Go>
+  <SdkTabs.Java>
+    {/* SNIPSTART java-plugin-converter */}
+[features/snippets/plugins/plugins.java](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.java)
+```java
+SimplePlugin converterPlugin =
+    SimplePlugin.newBuilder("organization.PluginName")
+        .customizeDataConverter(
+            existingConverter -> {
+              // 自定义数据转换器
+              // 此示例保持现有转换器不变
+              // 在实践中，您可能需要用附加功能包装它
+              return existingConverter;
+            })
+        .build();
+```
+    {/* SNIPEND */}
+  </SdkTabs.Java>
+  <SdkTabs.TypeScript>
+    {/* SNIPSTART typescript-plugins-converter */}
+[features/snippets/plugins/plugins.ts](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.ts)
+```ts
+const codec: PayloadCodec = {
+  encode(_payloads: Payload[]): Promise<Payload[]> {
+    throw new Error();
+  },
+  decode(_payloads: Payload[]): Promise<Payload[]> {
+    throw new Error();
+  },
+};
+const plugin = new SimplePlugin({
+  name: 'organization.PluginName',
+  dataConverter: (converter: DataConverter | undefined) => ({
+    ...converter,
+    payloadCodecs: [...(converter?.payloadCodecs ?? []), codec],
+  }),
+});
+```
+    {/* SNIPEND */}
+  </SdkTabs.TypeScript>
+  <SdkTabs.DotNet>
+    {/* SNIPSTART dotnet-plugins-converter */}
+[features/snippets/plugins/plugins.cs](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.cs)
+```cs
+private class Codec : IPayloadCodec
+{
+    public Task<IReadOnlyCollection<Payload>> EncodeAsync(IReadOnlyCollection<Payload> payloads) => throw new NotImplementedException();
+    public Task<IReadOnlyCollection<Payload>> DecodeAsync(IReadOnlyCollection<Payload> payloads) => throw new NotImplementedException();
+}
+
+SimplePlugin converterPlugin = new SimplePlugin(
+    "organization.PluginName",
+    new SimplePluginOptions()
+    {
+        DataConverterOption = new SimplePluginOptions.SimplePluginOption<DataConverter>(
+            (converter) => converter with { PayloadCodec = new Codec() }
+        ),
+    });
+```
+    {/* SNIPEND */}
+  </SdkTabs.DotNet>
+  <SdkTabs.Ruby>
+    {/* SNIPSTART ruby-plugin-converter */}
+[features/snippets/plugins/plugins.rb](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.rb)
+```rb
+custom_converter = Temporalio::Converters::DataConverter.new(
+  payload_converter: Temporalio::Converters::PayloadConverter.default
+)
+
+plugin = Temporalio::SimplePlugin.new(
+  name: 'organization.PluginName',
+  data_converter: custom_converter
+)
+```
+    {/* SNIPEND */}
+  </SdkTabs.Ruby>
+</SdkTabs>
+
+### 拦截器
+
+拦截器是在各种调用（如活动、工作流和信号）之前和之后运行的中间件。您可以了解有关实现拦截器的更多详细信息。它们用于：
+
+- 创建副作用，例如日志和追踪。
+- 修改参数，例如添加授权或追踪传播的头。
+
+<SdkTabs hideUnsupportedLanguages>
+  <SdkTabs.Python>
+    {/* SNIPSTART python-plugin-interceptors */}
+[features/snippets/plugins/plugins.py](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.py)
+```py
+class SomeWorkerInterceptor(temporalio.worker.Interceptor):
+    pass  # 您的实现
+
+
+class SomeClientInterceptor(temporalio.client.Interceptor):
+    pass  # 您的实现
+
+
+plugin = SimplePlugin(
+    "organization.PluginName",
+    interceptors=[SomeWorkerInterceptor(), SomeClientInterceptor()],
+)
+```
+    {/* SNIPEND */}
+  </SdkTabs.Python>
+  <SdkTabs.Go>
+    {/* SNIPSTART go-plugin-interceptors */}
+[features/snippets/plugins/plugins.go](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.go)
+```go
+type SomeWorkerInterceptor struct {
+	interceptor.WorkerInterceptorBase
+}
+
+type SomeClientInterceptor struct {
+	interceptor.ClientInterceptorBase
+}
+
+func createInterceptorPlugin() (*temporal.SimplePlugin, error) {
+	return temporal.NewSimplePlugin(temporal.SimplePluginOptions{
+		Name:               "organization.PluginName",
+		WorkerInterceptors: []interceptor.WorkerInterceptor{&SomeWorkerInterceptor{}},
+		ClientInterceptors: []interceptor.ClientInterceptor{&SomeClientInterceptor{}},
+	})
+}
+```
+    {/* SNIPEND */}
+  </SdkTabs.Go>
+  <SdkTabs.Java>
+    {/* SNIPSTART java-plugin-interceptors */}
+[features/snippets/plugins/plugins.java](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.java)
+```java
+public class SomeWorkerInterceptor extends WorkerInterceptorBase {
+  // 您的 worker 拦截器实现
+}
+
+public class SomeClientInterceptor extends WorkflowClientInterceptorBase {
+  // 您的客户端拦截器实现
+}
+
+SimplePlugin interceptorPlugin =
+    SimplePlugin.newBuilder("organization.PluginName")
+        .addWorkerInterceptors(new SomeWorkerInterceptor())
+        .addClientInterceptors(new SomeClientInterceptor())
+        .build();
+```
+    {/* SNIPEND */}
+  </SdkTabs.Java>
+  <SdkTabs.TypeScript>
+    {/* SNIPSTART typescript-plugins-interceptors */}
+[features/snippets/plugins/plugins.ts](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.ts)
+```ts
+class MyWorkflowClientInterceptor implements WorkflowClientInterceptor {}
+
+class MyActivityInboundInterceptor implements ActivityInboundCallsInterceptor {}
+
+class MyActivityOutboundInterceptor implements ActivityOutboundCallsInterceptor {}
+
+const workflowInterceptorsPath = '';
+
+const plugin = new SimplePlugin({
+  name: 'organization.PluginName',
+  clientInterceptors: {
+    workflow: [new MyWorkflowClientInterceptor()],
+  },
+  workerInterceptors: {
+    client: {
+      workflow: [new MyWorkflowClientInterceptor()],
+    },
+    workflowModules: [workflowInterceptorsPath],
+    activity: [
+      (_: Context) => ({
+        inbound: new MyActivityInboundInterceptor(),
+        outbound: new MyActivityOutboundInterceptor(),
+      }),
+    ],
+  },
+});
+```
+    {/* SNIPEND */}
+  </SdkTabs.TypeScript>
+  <SdkTabs.DotNet>
+    {/* SNIPSTART dotnet-plugins-interceptors */}
+[features/snippets/plugins/plugins.cs](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.cs)
+```cs
+private class SomeClientInterceptor : IClientInterceptor
+{
+    public ClientOutboundInterceptor InterceptClient(
+        ClientOutboundInterceptor nextInterceptor) =>
+        throw new NotImplementedException();
+}
+
+private class SomeWorkerInterceptor : IWorkerInterceptor
+{
+    public WorkflowInboundInterceptor InterceptWorkflow(
+        WorkflowInboundInterceptor nextInterceptor) =>
+        throw new NotImplementedException();
+
+    public ActivityInboundInterceptor InterceptActivity(
+        ActivityInboundInterceptor nextInterceptor) =>
+        throw new NotImplementedException();
+}
+
+SimplePlugin interceptorPlugin = new SimplePlugin(
+    "organization.PluginName",
+    new SimplePluginOptions()
+    {
+        ClientInterceptors = new List<IClientInterceptor>() { new SomeClientInterceptor() },
+        WorkerInterceptors = new List<IWorkerInterceptor>() { new SomeWorkerInterceptor() },
+    });
+```
+    {/* SNIPEND */}
+  </SdkTabs.DotNet>
+  <SdkTabs.Ruby>
+    {/* SNIPSTART ruby-plugin-interceptors */}
+[features/snippets/plugins/plugins.rb](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.rb)
+```rb
+class SomeWorkerInterceptor
+  include Temporalio::Worker::Interceptor::Workflow
+
+  def intercept_workflow(next_interceptor)
+    # 您的拦截器实现
+    next_interceptor
+  end
+end
+
+class SomeClientInterceptor
+  include Temporalio::Client::Interceptor
+
+  def intercept_client(next_interceptor)
+    # 您的拦截器实现
+    next_interceptor
+  end
+end
+
+plugin = Temporalio::SimplePlugin.new(
+  name: 'organization.PluginName',
+  client_interceptors: [SomeClientInterceptor.new],
+  worker_interceptors: [SomeWorkerInterceptor.new]
+)
+```
+    {/* SNIPEND */}
+  </SdkTabs.Ruby>
+</SdkTabs>
+
+### 上下文传播器 {#context-propagators}
+
+上下文传播器通过 Temporal 头在工作流、活动和子工作流边界之间传递自定义键值数据（例如追踪 ID、租户 ID 或 auth 令牌）。有关它们如何工作的详细信息，请参阅上下文传播。
+
+通过插件注册的传播器会追加到用户或之前插件已设置的任何传播器。
+
+<SdkTabs hideUnsupportedLanguages>
+  <SdkTabs.Go>
+
+```go
+func createContextPropagatorPlugin() (*temporal.SimplePlugin, error) {
+    return temporal.NewSimplePlugin(temporal.SimplePluginOptions{
+        Name:               "organization.PluginName",
+        ContextPropagators: []workflow.ContextPropagator{NewMyPropagator()},
+    })
+}
+```
+
+  </SdkTabs.Go>
+</SdkTabs>
+
+### 不同语言的特殊注意事项
+
+每个 SDK 都有您应该注意的细微差别，以便您可以在代码中考虑它。
+
+#### Python
+
+您可以选择在 Python 中在沙箱中运行您的工作流。这让您在沙箱环境中运行工作流代码，以帮助防止应用程序中的非确定性错误。要与使用沙箱的用户配合使用，您的插件应指定它使用的工作流运行器。
+
+{/* SNIPSTART python-plugin-sandbox */}
+[features/snippets/plugins/plugins.py](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.py)
+```py
+def workflow_runner(runner: WorkflowRunner | None) -> WorkflowRunner:
+    if not runner:
+        raise ValueError("No WorkflowRunner provided to the plugin.")
+
+    # 如果在沙箱中，添加额外的透传
+    if isinstance(runner, SandboxedWorkflowRunner):
+        return dataclasses.replace(
+            runner,
+            restrictions=runner.restrictions.with_passthrough_modules("module"),
+        )
+    return runner
+
+
+plugin = SimplePlugin("organization.PluginName", workflow_runner=workflow_runner)
+```
+{/* SNIPEND */}
+
+#### TypeScript
+
+TypeScript 包无法提供内置工作流，因为 TypeScript SDK 从单个模块捆绑所有工作流代码。插件用户必须从他们自己的工作流模块导入和重新导出插件提供的工作流，以便捆绑包包含它们。
+
+使用提供工作流拦截器的插件的用户如果进行捆绑，应始终将插件提供给捆绑器。如果您不知道插件的确切功能，您始终可以提供它，因为它不会产生任何不利影响。
+
+{/* SNIPSTART typescript-plugins-bundler */}
+[features/snippets/plugins/plugins.ts](https://github.com/temporalio/features/blob/main/features/snippets/plugins/plugins.ts)
+```ts
+const bundle = await bundleWorkflowCode({
+  workflowsPath: require.resolve('./workflows'),
+  plugins: [plugin],
+});
+
+const worker = await Worker.create({
+  connection,
+  taskQueue: 'my-task-queue',
+  workflowBundle: bundle,
+  plugins: [plugin],
+});
+```
+{/* SNIPEND */}
+
+## 测试您的插件 {#testing-your-plugin}
+
+要测试您的插件，您需要编写正常的 Temporal 工作流测试，并将插件包含在您的客户端中。
+
+有两个特别关注的问题：版本测试（当您对插件进行更改时）和测试不良副作用。
+
+### 版本测试
+
+在向用户发布插件后对其进行更改时，我们建议您在每次重要更改时设置重放测试，以确保您不会为用户造成非确定性错误。
+
+### 副作用测试
+
+您的插件应该考虑工作流在与开始不同的进程中恢复和重放的情况，例如在间歇性故障后。
+
+您可以通过关闭工作流缓存来确保您不依赖本地副作用，这将意味着工作流每次都在从头重放：
+
+<SdkTabs hideUnsupportedLanguages>
+  <SdkTabs.Python>
+    {/* SNIPSTART python-worker-max-cached-workflows */}
+[features/snippets/worker/worker.py](https://github.com/temporalio/features/blob/main/features/snippets/worker/worker.py)
+```py
+worker = Worker(client, task_queue="task-queue", max_cached_workflows=0)
+```
+    {/* SNIPEND */}
+  </SdkTabs.Python>
+  <SdkTabs.Go>
+    {/* SNIPSTART go-worker-max-cached-workflows */}
+[features/snippets/worker/worker.go](https://github.com/temporalio/features/blob/main/features/snippets/worker/worker.go)
+```go
+worker.SetStickyWorkflowCacheSize(0)
+w := worker.New(c, "task-queue", worker.Options{})
+```
+    {/* SNIPEND */}
+  </SdkTabs.Go>
+  <SdkTabs.Java>
+    {/* SNIPSTART java-worker-max-cached-workflows */}
+[features/snippets/worker/worker.java](https://github.com/temporalio/features/blob/main/features/snippets/worker/worker.java)
+```java
+WorkerFactory factory =
+    WorkerFactory.newInstance(
+        client, WorkerFactoryOptions.newBuilder().setWorkflowCacheSize(0).build());
+Worker worker = factory.newWorker("task-queue");
+```
+    {/* SNIPEND */}
+  </SdkTabs.Java>
+  <SdkTabs.TypeScript>
+    {/* SNIPSTART typescript-worker-max-cached-workflows */}
+[features/snippets/worker/worker.ts](https://github.com/temporalio/features/blob/main/features/snippets/worker/worker.ts)
+```ts
+const worker = await Worker.create({
+  connection,
+  taskQueue: 'task-queue',
+  maxCachedWorkflows: 0,
+});
+```
+    {/* SNIPEND */}
+  </SdkTabs.TypeScript>
+  <SdkTabs.DotNet>
+    {/* SNIPSTART dotnet-worker-max-cached-workflows */}
+[features/snippets/worker/worker.cs](https://github.com/temporalio/features/blob/main/features/snippets/worker/worker.cs)
+```cs
+using var worker = new TemporalWorker(
+    client,
+    new TemporalWorkerOptions("task-queue")
+    {
+        MaxCachedWorkflows = 0
+    });
+```
+    {/* SNIPEND */}
+  </SdkTabs.DotNet>
+  <SdkTabs.Ruby>
+    {/* SNIPSTART ruby-worker-max-cached-workflows */}
+[features/snippets/worker/worker.rb](https://github.com/temporalio/features/blob/main/features/snippets/worker/worker.rb)
+```rb
+worker = Temporalio::Worker.new(
+  client: client,
+  task_queue: 'task-queue',
+  max_cached_workflows: 0
+)
+```
+    {/* SNIPEND */}
+  </SdkTabs.Ruby>
+</SdkTabs>
+
+在这种重放机制中，您应该测试重复副作用或其他类型的失败。在测试重复副作用时，仅有每次递增一次的计数器可能是不够的，因为活动可能会重试。相反，请考虑以下模式：
+
+- 在工作流历史中计算预期活动类型的 `ActivityTaskScheduled` 事件（每个预期调用一个，独立于重试），
+- 或在并发安全集合中累积活动 ID 并对其大小进行断言（不同的预定活动获得不同的 ID；同一预定活动的重试共享一个）。
+
+对全局变量的副作用进行测试更加困难，因此最好完全避免这种做法。

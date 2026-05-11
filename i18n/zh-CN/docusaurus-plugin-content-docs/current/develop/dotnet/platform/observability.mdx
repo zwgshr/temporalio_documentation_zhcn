@@ -1,0 +1,224 @@
+---
+id: observability
+title: 可观测性 -.NET SDK
+sidebar_label: 可观测性
+description: 探索 Temporal SDK 可观测性功能，包括指标、追踪、日志记录和可见性。追踪 Workflow 执行、设置 Prometheus 端点、自定义指标、配置追踪等。
+toc_max_heading_level: 4
+keywords:
+  - client
+  - code sample
+  - developer guide
+  - guide context
+  - how to
+  - logging
+  - dotnet
+  - dotnet sdk
+  - sdk
+  - search attribute
+  - workflow
+  - observability
+tags:
+  - .Net SDK
+  - Temporal SDKs
+  - Observability
+  - Search Attributes
+  - Workflows
+---
+
+本页面涵盖与查看应用程序状态相关的功能，包括：
+
+- [指标](#metrics)
+- [追踪](#tracing)
+- [日志记录](#logging)
+- [可见性](#visibility)
+
+可观测性功能指南涵盖了查看 [Temporal 应用程序](/temporal#temporal-application)当前状态的各种方法。
+这包括查看由 [Temporal 平台](/temporal#temporal-platform)追踪的 [Workflow 执行](/workflow-execution)以及任何指定 Workflow 执行的状态的方法，无论是当前还是在执行的某个时间点。
+
+## 发出指标 {#metrics}
+
+每个 Temporal SDK 都能够从 Client 或 Worker 进程发出一组可选的指标。
+有关可以发出的指标的完整列表，请参阅 [SDK 指标参考](/references/sdk-metrics)。
+
+- 有关 Prometheus 和 Grafana 集成的概述，请参阅[监控](/self-hosted-guide/monitoring)指南。
+- 有关指标列表，请参阅 [SDK 指标参考](/references/sdk-metrics)。
+- 有关使用 .NET SDK 公开指标的端到端示例，请参阅 [samples-dotnet](https://github.com/temporalio/samples-dotnet/tree/main/src/OpenTelemetry) 仓库。
+
+.NET 中的指标在 `TemporalRuntime` 的 `Telemetry` 属性的 `Metrics` 属性上配置。该对象应该全局创建，并且应该用于所有客户端；因此，您应该在任何其他 Temporal 代码之前配置此选项。
+
+### 设置 Prometheus 端点
+
+以下示例在端口 `9000` 上公开 Prometheus 端点。
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Runtime;
+
+var runtime = new TemporalRuntime(new()
+{
+    Telemetry = new() { Metrics = new() { Prometheus = new("0.0.0.0:9000") } },
+});
+var client = await Temporalio.ConnectAsync(new("localhost:7233") { Runtime = runtime });
+```
+
+### 设置自定义指标计
+
+可以在遥测选项上设置自定义指标计，以编程方式处理指标。
+[Temporalio.Extensions.DiagnosticSource](https://github.com/temporalio/sdk-dotnet/tree/main/src/Temporalio.Extensions.DiagnosticSource) 扩展提供了一个自定义指标计实现，将所有指标发送到 [System.Diagnostics.Metrics.Meter](https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.metrics.meter) 实例。
+
+```csharp
+using System.Diagnostics.Metrics;
+using Temporalio.Client;
+using Temporalio.Extensions.DiagnosticSource;
+using Temporalio.Runtime;
+
+// Create .NET meter
+using var meter = new Meter("My.Meter");
+// Can create MeterListener or OTel meter provider here...
+
+// Create Temporal runtime with a custom metric meter for that meter
+var runtime = new TemporalRuntime(new()
+{
+    Telemetry = new()
+    {
+        Metrics = new() { CustomMetricMeter = new CustomMetricMeter(meter) },
+    },
+});
+var client = await Temporalio.ConnectAsync(new("localhost:7233") { Runtime = runtime });
+```
+
+## 设置追踪 {#tracing}
+
+追踪允许您查看 Workflow 及其 Activity、Nexus Operations 和任何子 Workflow 的调用图。
+
+要在 .NET 中配置 OpenTelemetry 追踪，请使用 [Temporalio.Extensions.OpenTelemetry](https://github.com/temporalio/sdk-dotnet/tree/main/src/Temporalio.Extensions.OpenTelemetry) 扩展。
+
+[`Temporalio.Extensions.OpenTelemetry.TracingInterceptor`](https://dotnet.temporal.io/api/Temporalio.Extensions.OpenTelemetry.TracingInterceptor.html) 类可以在客户端选项中设置为拦截器，或者如果您正在构建可重用库，则可以通过[插件](/develop/plugins-guide#intercepts)提供。
+
+当您的 Client 连接后，会为 Client 调用、Activity 和 Worker 上的 Workflow 调用创建跨度。
+跨度是通过服务器创建和序列化的，以给出 Workflow 执行的一个追踪。
+
+## 从 Workflow 记录日志 {#logging}
+
+日志记录使您能够在代码执行期间记录关键信息。
+日志创建审计跟踪并捕获有关 Workflow 操作的信息。
+适当的日志级别取决于您的特定需求。
+在开发或故障排除期间，您可能使用 debug 甚至 trace。
+在生产中，您可能使用 info 或 warn 以避免过多的日志量。
+
+日志记录器支持以下日志级别：
+
+| 级别   | 用途                                                                                                       |
+| ------ | ---------------------------------------------------------------------------------------------------------- |
+| `TRACE` | 最详细的日志级别，用于非常细粒度的信息。                                                                     |
+| `DEBUG` | 详细信息，通常用于调试目的。                                                                                |
+| `INFO`  | 关于应用程序操作的一般信息。                                                                                |
+| `WARN`  | 表示可能有害的情况或不影响应用程序运行的小问题。                                                             |
+| `ERROR` | 表示可能仍允许应用程序继续运行的错误条件。                                                                   |
+
+Temporal SDK 核心通常使用 `WARN` 作为其默认日志级别。
+
+日志记录使用 .NET 标准日志 API。
+`LoggerFactory` 可以在客户端中设置。
+以下示例显示在控制台上记录日志并将级别设置为 `Information`。
+
+```csharp
+var client = await TemporalClient.ConnectAsync(new("localhost:7233")
+{
+    LoggerFactory = LoggerFactory.Create(builder =>
+        builder.
+            AddSimpleConsole(options => options.TimestampFormat = "[HH:mm:ss] ").
+            SetMinimumLevel(LogLevel.Information)),
+});
+```
+
+您可以使用 `Workflow.Logger` 从 Workflow 记录日志，它是 .NET 的 `ILogger` 的实例。
+
+```csharp
+Workflow.Logger.LogInformation("Given name: {Name}", name);
+```
+
+## 使用可见性 API {#visibility}
+
+在 Temporal 平台中，"可见性"一词指的是使操作员能够查看当前存在于 Temporal 服务中的 Workflow 执行的子系统和 API。
+
+### 使用搜索属性 {#search-attributes}
+
+检索 Workflow 执行的典型方法是按其 Workflow Id。
+
+但是，有时您会希望基于另一个属性检索一个或多个 Workflow 执行。例如，假设您想获取在某个时间范围内失败的所有特定类型的 Workflow 执行，以便您可以使用相同的参数启动新的执行。
+
+您可以使用[搜索属性](/search-attribute)做到这一点。
+
+- [默认搜索属性](/search-attribute#default-search-attribute)（如 `WorkflowType`、`StartTime` 和 `ExecutionStatus`）会自动添加到 Workflow 执行。
+- [自定义搜索属性](/search-attribute#custom-search-attribute)可以包含其自己的特定领域数据（如 `customerId` 或 `numItems`）。
+
+使用自定义搜索属性的步骤如下：
+
+- 在 CLI 或 Web UI 中的 Temporal 服务中创建新的搜索属性。
+  - 例如：`temporal operator search-attribute create --name CustomKeywordField --type Text`
+    - 将 `CustomKeywordField` 替换为您的搜索属性名称。
+    - 将 `Text` 替换为与您的搜索属性关联的类型值：`Text` | `Keyword` | `Int` | `Double` | `Bool` | `Datetime` | `KeywordList`
+- 为 Workflow 执行设置搜索属性的值：
+  - 在 Client 端，通过在启动执行时将其作为选项包含。
+  - 在 Workflow 内部，通过调用 `UpsertTypedSearchAttributes`。
+- 读取搜索属性的值：
+  - 在 Client 端，通过在 `WorkflowHandle` 上调用 `Describe`。
+  - 在 Workflow 内部，通过查看 `WorkflowInfo`。
+- 使用[列表过滤器](/list-filter)按搜索属性查询 Workflow 执行：
+  - [在 Temporal CLI 中](/cli/operator#list-2)
+  - 在代码中，通过调用 `ListWorkflowsAsync`。
+
+### 列出 Workflow 执行 {#list-workflow-executions}
+
+使用 Client 上的 [ListWorkflowsAsync()](https://dotnet.temporal.io/api/Temporalio.Client.ITemporalClient.html#Temporalio_Client_ITemporalClient_ListWorkflowsAsync_System_String_Temporalio_Client_WorkflowListOptions_) 方法，并将[列表过滤器](/list-filter)作为参数传递以过滤列出的 Workflow。
+结果是一个异步可枚举的。
+
+```csharp
+await foreach (var wf in client.ListWorkflowsAsync("WorkflowType='GreetingWorkflow'"))
+{
+    Console.WriteLine("Workflow: {0}", wf.Id);
+}
+```
+
+### 设置自定义搜索属性 {#custom-search-attributes}
+
+在 Temporal 服务中创建自定义搜索属性后（使用 `temporal operator search-attribute create` 或 Cloud UI），您可以在启动 Workflow 时设置自定义搜索属性的值。
+
+要设置自定义搜索属性，请对 `StartWorkflowAsync` 或 `ExecuteWorkflowAsync` 的 `WorkflowOptions` 使用 `TypedSearchAttributes` 属性。
+类型化搜索属性是使用构建器创建的 `SearchAttributeCollection`。
+
+```csharp
+// This only needs to be created once, so it is common to make it a static readonly even though we
+// create inline here for demonstration
+var myKeywordAttributeKey = SearchAttributeKey.CreateKeyword("MyKeywordAttribute");
+
+// Start workflow with the search attribute collection
+var handle = await client.StartWorkflowAsync(
+    (MyWorkflow wf) => wf.RunAsync(),
+    new(id: "my-workflow-id", taskQueue: "my-task-queue")
+    {
+        TypedSearchAttributes = new SearchAttributeCollection.Builder().
+            Set(myKeywordAttributeKey, "SomeKeywordValue").
+            ToSearchAttributeCollection(),
+    });
+```
+
+### Upsert 搜索属性 {#upsert-search-attributes}
+
+您可以 upsert 搜索属性，以从 Workflow 代码内添加、更新或删除搜索属性。
+
+要 upsert 自定义搜索属性，请使用一组更新调用 [`UpsertTypedSearchAttributes()`](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html#Temporalio_Workflows_Workflow_UpsertTypedSearchAttributes_Temporalio_Workflows_SearchAttributeUpdate___) 方法。
+可以预定义密钥以供重用。
+
+```csharp
+// These only need to be created once, so it is common to make them static readonly even though we
+// create inline here for demonstration
+var myKeywordAttributeKey = SearchAttributeKey.CreateKeyword("MyKeywordAttribute");
+var myTextAttributeKey = SearchAttributeKey.CreateText("MyTextAttribute");
+
+// Add/Update the keyword one and remove the text one
+Workflow.UpsertTypedSearchAttributes(
+    myKeywordAttributeKey.ValueSet("SomeKeywordValue"),
+    myTextAttributeKey.ValueUnset());
+```

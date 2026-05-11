@@ -1,0 +1,249 @@
+---
+id: cancellation
+title: 取消 - .NET SDK
+sidebar_label: 取消
+description:
+  使用 Temporal SDK 在 .NET 中中断 Workflow 执行。取消用于优雅停止；终止用于强制停止。
+  高效处理 Workflow 和 Activity 中的取消。
+toc_max_heading_level: 4
+keywords:
+  - 中断 Workflow 执行
+  - 取消 Workflow
+  - 终止 Workflow
+  - Temporal 取消
+  - Temporal 终止
+  - Workflow 执行
+  - Temporal Client
+  - Activity 心跳超时
+  - 取消请求
+  - Workflow 取消令牌
+  - .NET 中的取消
+  - 异步终止
+  - 异步取消
+  - Workflow 句柄
+  - Temporal .NET
+  - Temporal dotnet
+  - Workflow 管理
+  - 在 Workflow 中处理取消
+  - 在 Activity 中处理取消
+  - 请求取消
+  - Workflow 代码示例
+tags:
+  - Workflows
+  - .Net SDK
+  - Temporal SDKs
+---
+
+本页面展示如何中断 Workflow 执行。
+
+您可以通过以下方式之一中断 Workflow 执行：
+
+- [取消](#cancellation)：取消 Workflow 提供了优雅停止 Workflow 执行的方式。
+- [终止](#termination)：终止 Workflow 会强制停止 Workflow 执行。
+
+终止 Workflow 会强制停止 Workflow 执行。此操作类似于杀死进程。
+
+- 系统在 Workflow 历史中记录 `WorkflowExecutionTerminated` 事件。
+- 终止会强制立即停止 Workflow 执行。
+- Workflow 代码没有机会处理终止。
+- 不会调度 Workflow 任务。
+
+在大多数情况下，取消是首选，因为它允许 Workflow 优雅地完成。仅当 Workflow 卡住且无法正常取消时才使用终止。
+
+## 取消 {#cancellation}
+
+要让 Workflow 及其 Activity 能够被取消，请执行以下操作：
+
+- 在 Workflow 内处理取消请求。
+- 设置 Activity 心跳超时。
+- 在 Activity 内监听和处理取消请求。
+- 从 Temporal Client 发送取消请求。
+
+### 在 Workflow 中处理取消 {#handle-cancellation-in-workflow}
+
+可以编写 Workflow 定义来响应取消请求。通常会在取消时运行一个 Activity 来执行清理。
+
+对 Workflow 的取消请求会取消 `Workflow.CancellationToken`。此令牌隐式用于 Workflow 内的所有调用（例如计时器、Activity 等），因此取消会传播到它们以进行处理和冒泡。
+
+```csharp
+[WorkflowRun]
+public async Task RunAsync()
+{
+    try
+    {
+        // 这个 Workflow 是否等待 Activity 处理取消取决于 CancellationType 选项。
+        // 我们这里使用默认值，它发送取消但不等待处理。
+        await Workflow.ExecuteActivityAsync(
+            (MyActivities a) => a.MyNormalActivity(),
+            new() { ScheduleToCloseTimeout = TimeSpan.FromMinutes(5) });
+    }
+    catch (Exception e) when (TemporalException.IsCanceledException(e))
+    {
+        // 上面的 "when" 子句是因为我们只想将逻辑应用于取消，但这种清理可以在任何/所有异常上完成。
+        Workflow.Logger.LogError(e, "Cancellation occurred, performing cleanup");
+
+        // 调用清理 Activity。如果这抛出异常，它会吞下原始异常，我们可以接受。
+        // 这可以更改为仅记录失败并让原始取消继续。
+        // Workflow.CancellationToken 上的默认令牌现在被标记为已取消，
+        // 所以我们传递一个不同的。在这里使用 CancellationToken.None，
+        // 因为清理 Activity 本身不需要可取消；如果需要（例如，您想从超时或另一个信号取消清理），
+        // 请创建一个新的独立 CancellationTokenSource 并传递其 Token。
+        await Workflow.ExecuteActivityAsync(
+            (MyActivities a) => a.MyCancellationCleanupActivity(),
+            new()
+            {
+                ScheduleToCloseTimeout = TimeSpan.FromMinutes(5),
+                CancellationToken = CancellationToken.None,
+            });
+
+        // 重新抛出取消
+        throw;
+    }
+}
+```
+
+### 在 Activity 中处理取消 {#handle-cancellation-in-an-activity}
+
+确保 Activity [发送心跳](/develop/dotnet/activities/timeouts#activity-heartbeats) 以接收取消请求并停止执行。
+还要确保在从 Workflow 调用时在 Activity Options 上设置了 [心跳超时](/develop/dotnet/activities/timeouts#heartbeat-timeout)。
+Activity 取消请求会取消 `ActivityExecutionContext` 上的 `CancellationToken`。
+
+```csharp
+[Activity]
+public async Task MyActivityAsync()
+{
+    // 这是一个模拟工作的朴素循环，但类似的 heartbeat/取消逻辑也适用于其他场景
+    while (true)
+    {
+        // 发送心跳
+        ActivityExecutionContext.Current.Heartbeat();
+
+        // 做一些工作，传递取消令牌
+        await Task.Delay(1000, ActivityExecutionContext.Current.CancellationToken);
+    }
+}
+```
+
+### 请求取消 {#request-cancellation}
+
+使用 `WorkflowHandle` 上的 `CancelAsync` 取消 Workflow 执行。
+
+```csharp
+// 通过 workflow ID 获取 workflow 句柄。这可以通过传递 run ID 来特定于某个运行。
+// 这也可以只是从 StartWorkflowAsync 返回的句柄。
+var handle = myClient.GetWorkflowHandle("my-workflow-id");
+
+// 发送取消。这在服务器收到取消时返回。等待句柄的结果以等待取消被应用。
+await handle.CancelAsync();
+```
+
+#### 如何请求 Activity 取消
+
+默认情况下，Activity 在 Workflow 取消时会自动取消，因为 Workflow 取消令牌默认被 Activity 使用。
+要明确发出取消，可以创建一个新的取消令牌。
+
+```csharp
+[WorkflowRun]
+public async Task RunAsync()
+{
+    // 创建一个链接到 workflow 取消的源。如果我们不想将其与 workflow 取消关联，
+    // 可以创建一个新的源。
+    using var cancelActivitySource = CancellationTokenSource.CreateLinkedTokenSource(
+        Workflow.CancellationToken);
+
+    // 启动 Activity。这个 Workflow 是否等待 Activity 处理取消取决于 CancellationType 选项。
+    // 我们这里使用默认值，它发送取消但不等待处理。
+    var activityTask = Workflow.ExecuteActivityAsync(
+        (MyActivities a) => a.MyNormalActivity(),
+        new()
+        {
+            ScheduleToCloseTimeout = TimeSpan.FromMinutes(5),
+            CancellationToken = cancelActivitySource.Token;
+        });
+    activityTask.Start();
+
+    // 等待 5 分钟，然后取消它
+    await Workflow.DelayAsync(TimeSpan.FromMinutes(5));
+    cancelActivitySource.Cancel();
+
+    // 等待 Activity，这将抛出取消，这将使 Workflow 失败
+    await activityTask;
+}
+```
+
+## 终止 {#termination}
+
+要在 .NET 中终止 Workflow 执行，请在 Workflow 句柄上使用 [TerminateAsync()](https://dotnet.temporal.io/api/Temporalio.Client.WorkflowHandle.html#Temporalio_Client_WorkflowHandle_TerminateAsync_System_String_Temporalio_Client_WorkflowTerminateOptions_) 方法。
+
+```csharp
+// 通过 workflow ID 获取 workflow 句柄。这可以通过传递 run ID 来特定于某个运行。
+// 这也可以只是从 StartWorkflowAsync 返回的句柄。
+var handle = myClient.GetWorkflowHandle("my-workflow-id");
+
+// 终止
+await handle.TerminateAsync();
+```
+
+Workflow 执行也可以直接从 WebUI 终止。在这种情况下，可以从 UI 记录自定义备注。
+
+## 重置 Workflow 执行 {#reset}
+
+重置 Workflow 执行会终止当前 Workflow 执行，并从您在事件历史中指定的点开始新的 Workflow 执行。
+当 Workflow 因非确定性错误或阻止其完成的其他问题而阻塞时，请使用重置。
+
+当您重置 Workflow 时，重置点之前的事件历史会复制到新的 Workflow 执行中，并且
+Workflow 会从该点使用当前代码恢复。仅当您已修复潜在问题（如
+删除非确定性代码）时，重置才有效。重置点之后的任何进度都将被丢弃。重置时提供原因，
+因为它会被记录在事件历史中。
+
+<Tabs>
+
+<TabItem value="web-ui" label="Web UI">
+
+1. 导航到 Workflow 执行详情页面，
+2. 点击右上角下拉菜单中的 **重置** 按钮，
+3. 选择要重置到的事件 ID，
+4. 提供重置的原因，
+5. 确认重置。
+
+Web UI 显示可用的重置点，并在重置完成后创建指向新 Workflow 执行的链接。
+
+</TabItem>
+
+<TabItem value="cli" label="Temporal CLI">
+
+使用 `temporal workflow reset` 命令重置 Workflow 执行：
+
+```bash
+temporal workflow reset \
+    --workflow-id <workflow-id> \
+    --event-id <event-id> \
+    --reason "Reason for reset"
+```
+
+例如：
+
+```bash
+temporal workflow reset \
+    --workflow-id my-background-check \
+    --event-id 4 \
+    --reason "Fixed non-deterministic code"
+```
+
+默认情况下，该命令重置 `default` 命名空间中的最新 Workflow 执行。使用 `--run-id` 重置特定运行。使用 `--namespace` 指定其他命名空间：
+
+```bash
+temporal workflow reset \
+    --workflow-id my-background-check \
+    --event-id 4 \
+    --reason "Fixed non-deterministic code" \
+    --namespace my-namespace \
+    --tls-cert-path /path/to/cert.pem \
+    --tls-key-path /path/to/key.pem
+```
+
+重置后监控新的 Workflow 执行以确保其成功完成。
+
+</TabItem>
+
+</Tabs>

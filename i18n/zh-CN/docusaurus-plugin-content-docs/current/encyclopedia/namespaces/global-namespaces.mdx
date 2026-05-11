@@ -1,0 +1,37 @@
+---
+id: global-namespaces
+title: 全局命名空间
+sidebar_label: 全局命名空间
+description: 本指南涵盖 Temporal 平台内全局命名空间的所有内容。
+slug: /global-namespace
+toc_max_heading_level: 4
+keywords:
+  - namespaces
+tags:
+  - Concepts
+  - Namespaces
+---
+
+本页面提供全局命名空间概述。
+
+## 什么是全局命名空间？ {#global-namespace}
+
+全局命名空间是[命名空间](/namespaces)，当设置[多集群复制](/temporal-service/multi-cluster-replication)时，它存在于多个集群中。
+
+- [如何注册全局命名空间](/cli/operator#create)
+- [如何更改全局命名空间的活跃集群](/cli/operator#update)
+
+全局命名空间功能使工作流执行能够在故障转移时通过另一个集群进行。
+
+全局命名空间可以复制到任意数量的集群，但在任何给定时间只能在一个集群中处于活跃状态。
+
+为了成功进行故障转移，Worker 进程必须在所有集群上轮询全局命名空间的任务。
+
+全局命名空间具有故障转移版本。
+因为可以从任何集群触发故障转移，所以故障转移版本可以防止在两个集群同时错误触发故障转移时发生某些冲突。
+
+只有活跃集群才分发[任务](/tasks#task)；但是，可能会出现某些冲突。
+与常规命名空间不同，常规命名空间为活动执行提供最多一次语义，全局命名空间只能支持至少一次语义（请参阅[冲突解决](/temporal-service/multi-cluster-replication#conflict-resolution)）。
+备用集群上的 Worker 进程处于空闲状态，直到发生故障转移并且其集群变为活跃。
+
+对非活跃集群发出的 Temporal Application API 调用会被拒绝，并返回 **NamespaceNotActiveError**，其中包含当前活跃集群的名称。Temporal Application 负责调用当前活跃的集群。

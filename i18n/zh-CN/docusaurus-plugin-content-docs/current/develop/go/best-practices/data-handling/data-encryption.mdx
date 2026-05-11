@@ -1,0 +1,133 @@
+---
+id: data-encryption
+title: 负载加密 - Go SDK
+sidebar_label: 负载加密
+slug: /develop/go/data-handling/data-encryption
+toc_max_heading_level: 2
+tags:
+  - Security
+  - Encryption
+  - Codec Server
+  - Go SDK
+  - Temporal SDKs
+description: 使用 Go SDK 中的自定义负载编解码器加密发送到 Temporal Service 和从其接收的数据。
+---
+
+Temporal 的安全模型围绕负载的客户端加密设计。
+客户端可以在将负载发送到服务器之前对其进行加密，并在从服务器接收后对其进行解密。
+这提供了高度机密性，因为 Temporal Server 本身对实际数据一无所知。
+它还为实现者提供了更多关于哪个客户端能够读取哪些数据的权力和自由。实现者可以使用密钥、算法或其他安全措施控制访问。
+
+Temporal 开发人员通过向其客户端提供自定义负载编解码器来添加负载的客户端加密。
+根据业务需求，负载加密的完整实现可能涉及选择适当的加密算法、管理加密密钥、限制部分用户查看负载输出，或这些的组合。
+
+服务器本身永远不会对负载添加加密。
+因此，除非实施了客户端加密，否则负载数据将以非加密形式持久化到数据存储，并且任何可以向 Temporal namespace 发出请求的客户端（包括 Temporal UI 和 CLI）都将能够读取 Workflow 中包含的负载。
+在处理敏感数据时，您应始终实施负载加密。
+
+## 使用自定义负载编解码器 {#custom-payload-codec}
+
+**第 1 步：创建自定义负载编解码器**
+
+创建自定义 [PayloadCodec](https://pkg.go.dev/go.temporal.io/sdk/converter#PayloadCodec) 实现，并在 `Encode` 和 `Decode` 函数中定义您的加密/压缩和解密/解压缩逻辑。
+
+负载编解码器将字节转换为字节。
+它必须在 [CodecDataConverter](https://pkg.go.dev/go.temporal.io/sdk/converter#CodecDataConverter) 的实例中使用，该实例包装数据转换器以进行 [负载](/dataconversion#payload) 转换，并在转换后的负载上应用 `PayloadCodec` 中的自定义编码和解码。
+
+以下示例来自[数据转换器示例](https://github.com/temporalio/samples-go/blob/main/codec-server/data_converter.go)，展示如何创建自定义 `NewCodecDataConverter`，用自定义 `PayloadCodec` 实例包装数据转换器。
+
+```go
+// Create an instance of Data Converter with your codec.
+var DataConverter = converter.NewCodecDataConverter(
+	converter.GetDefaultDataConverter(),
+	NewPayloadCodec(),
+)
+//...
+// Create an instance of PayloadCodec.
+func NewPayloadCodec() converter.PayloadCodec {
+	return &Codec{}
+}
+```
+
+在自定义 `PayloadCodec` 的 `Encode` 函数中实现您的加密/压缩逻辑，在 `Decode` 函数中实现解密/解压缩逻辑，如下例所示。
+
+```go
+// Codec implements converter.PayloadEncoder for snappy compression.
+type Codec struct{}
+
+// Encode implements converter.PayloadCodec.Encode.
+func (Codec) Encode(payloads []*commonpb.Payload) ([]*commonpb.Payload, error) {
+	result := make([]*commonpb.Payload, len(payloads))
+	for i, p := range payloads {
+		// Marshal proto
+		origBytes, err := p.Marshal()
+		if err != nil {
+			return payloads, err
+		}
+		// Compress
+		b := snappy.Encode(nil, origBytes)
+		result[i] = &commonpb.Payload{
+			Metadata: map[string][]byte{converter.MetadataEncoding: []byte("binary/snappy")},
+			Data:     b,
+		}
+	}
+
+	return result, nil
+}
+
+// Decode implements converter.PayloadCodec.Decode.
+func (Codec) Decode(payloads []*commonpb.Payload) ([]*commonpb.Payload, error) {
+	result := make([]*commonpb.Payload, len(payloads))
+	for i, p := range payloads {
+		// Decode only if it's our encoding
+		if string(p.Metadata[converter.MetadataEncoding]) != "binary/snappy" {
+			result[i] = p
+			continue
+		}
+		// Uncompress
+		b, err := snappy.Decode(nil, p.Data)
+		if err != nil {
+			return payloads, err
+		}
+		// Unmarshal proto
+		result[i] = &commonpb.Payload{}
+		err = result[i].Unmarshal(b)
+		if err != nil {
+			return payloads, err
+		}
+	}
+
+	return result, nil
+}
+```
+
+**第 2 步：设置数据转换器以使用自定义负载编解码器。**
+
+在使用自定义 `PayloadCodec` 和 `DataConverter` 实例在创建客户端的 `Dial` 客户端选项中设置它。
+
+以下示例展示如何从名为 `mycodecpackage` 的包中设置您的自定义数据转换器。
+
+```go
+//...
+c, err := client.Dial(client.Options{
+		// Set DataConverter here to ensure that Workflow inputs and results are
+		// encoded as required.
+		DataConverter: mycodecpackage.DataConverter,
+	})
+//...
+```
+
+- 数据**编码**由客户端使用 Temporal 或您的自定义实现提供的转换器和编解码器在将输入传递到 Temporal Cluster 时执行。例如，plain text 输入通常序列化为 JSON 对象，然后可以压缩或加密。
+- 数据**解码**可能由您的应用程序逻辑在 Workflow 或 Activities 中根据需要执行，但解码后的 Workflow 结果永远不会持久化回 Temporal Cluster。相反，它们以编码形式存储在 Cluster 上，您需要在使用 [temporal workflow show](/cli/workflow#show) 命令或浏览 Web UI 查看输出时提供额外参数。
+
+有关参考，请参阅[加密](https://github.com/temporalio/samples-go/tree/main/encryption)示例。
+
+### 使用编解码服务器
+
+编解码服务器是一个 HTTP 服务器，使用您的自定义编解码器逻辑远程解码您的数据。
+编解码服务器独立于 Temporal Cluster，并通过预定义端点解码您的加密负载。
+您在自己的环境中创建、操作和管理对编解码服务器的访问。
+Temporal CLI 和 Web UI 则提供内置钩子来调用编解码服务器以按需解码加密负载。
+有关如何设计和部署编解码服务器的信息，请参阅[编解码服务器](/production-deployment/data-encryption)文档。
+
+有关参考，请参阅[编解码服务器](https://github.com/temporalio/samples-go/tree/main/codec-server)示例。

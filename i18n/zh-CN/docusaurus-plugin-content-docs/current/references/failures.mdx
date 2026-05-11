@@ -1,0 +1,324 @@
+---
+id: failures
+title: Temporal Failure 参考
+sidebar_label: Failure
+description: Temporal 中的 Failure 表示系统中发生的各种错误类型，在 SDK 和 protobuf 消息中独特地进行分类和管理，影响 Workflow 和 Activity 操作。
+toc_max_heading_level: 4
+keywords:
+  - explanation
+  - failure
+  - term
+tags:
+  - Reference
+  - Failures
+  - Timeouts
+---
+
+Failure 是 Temporal 对系统中发生的各种类型错误的表示。
+
+有不同类型的 Failure，每种类型在 SDK 中有不同的类型，在 protobuf 消息中有不同的信息（用于与 Temporal Service 通信并出现在 [Event History](/workflow-execution/event#event-history) 中）。
+
+## Temporal Failure
+
+大多数 SDK 都有一个其他 Failure 扩展的基类：
+
+- TypeScript: [TemporalFailure](https://typescript.temporal.io/api/classes/common.TemporalFailure)
+- Java: [TemporalFailure](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/failure/TemporalFailure.html)
+- Python: [FailureError](https://python.temporal.io/temporalio.exceptions.FailureError.html)
+- PHP: [TemporalFailure](https://php.temporal.io/classes/Temporal-Exception-Failure-TemporalFailure.html)
+
+基 [Failure proto message](https://api-docs.temporal.io/#temporal.api.failure.v1.Failure) 具有以下字段：
+
+- `string message`
+- `string stack_trace`
+- `string source`: 源自的 SDK（例如 `"TypeScriptSDK"`）。在某些 SDK 中，此字段用于将调用栈重新水合到异常对象中。
+- `Failure cause`: 此 Failure 原因的 `Failure` 消息（如果适用）。
+- `Payload encoded_attributes`: 当使用 [Failure Converter](/failure-converter) 时，包含编码的 `message` 和 `stack_trace` 字段。
+
+## Application Failure
+
+Workflow、Activity 和 Nexus Operation 代码使用 Application Failure 来传达发生的应用程序特定失败。
+这是由用户代码创建和抛出的唯一 Temporal Failure 类型。
+
+- TypeScript: [ApplicationFailure](https://typescript.temporal.io/api/classes/common.ApplicationFailure)
+- Java: [ApplicationFailure](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/failure/ApplicationFailure.html)
+- Go: [ApplicationError](https://pkg.go.dev/go.temporal.io/sdk/temporal#ApplicationError)
+- Python: [ApplicationError](https://python.temporal.io/temporalio.exceptions.ApplicationError.html)
+- PHP: [ApplicationFailure](https://php.temporal.io/classes/Temporal-Exception-Failure-ApplicationFailure.html)
+- Proto: [ApplicationFailureInfo](https://api-docs.temporal.io/#temporal.api.failure.v1.ApplicationFailureInfo) 和 [Failure](https://api-docs.temporal.io/#temporal.api.failure.v1.Failure)
+
+### Workflow 中的错误
+
+Workflow 中的错误可能导致 **Workflow Task Failure**（Task 将重试）或 **Workflow Execution Failure**（Workflow 标记为失败）。
+
+只有扩展了 Temporal Failure 的 Workflow 异常才会导致 Workflow Execution 失败；所有其他异常都会导致 Workflow Task 失败并重试（在 Go 中，从 Workflow 返回的任何错误都会导致 Workflow Execution 失败，而 panic 会导致 Workflow Task 失败）。
+大多数类型的 Temporal Failure 由 Temporal Service 引发，例如当 Workflow 被取消时 [Cancelled Failure](#cancelled-failure) 或当 Activity 失败时 [Activity Failure](#activity-failure)。
+相比之下，你可以通过在 Workflow 定义代码中抛出 Application Failure（在 Go 中返回任何错误）来显式使 Workflow Execution 失败。
+
+#### Workflow Task Failures
+
+**Workflow Task Failure** 是处理 Workflow Task 时发生意外的失败情况。
+这可能是由 Workflow 代码中引发的非 Temporal 异常（Go 中的 panic）触发的。
+任何不扩展 Temporal 的 `FailureError` 异常的异常都被视为 Workflow Task Failure。
+这些类型的失败将导致 Workflow Task 被重试，直到达到
+Workflow Execution Timeout（默认情况下是无限的）。
+
+#### Workflow Execution Failures
+
+可以在 Workflow 中引发 `ApplicationError`（`FailureError` 的扩展）来使 Workflow Execution 失败。
+Workflow Execution 失败会将 Workflow Execution 置于"Failed"状态，不会再进行更多尝试来完成此执行。
+如果你要创建自定义异常，则需要扩展 [`ApplicationError`](https://docs.temporal.io/references/failures#application-failure) 类——[`FailureError`](https://docs.temporal.io/references/failures#temporal-failure) 的子类。
+
+### Activity 中的错误
+
+在 Activity 中，你可以抛出 Application Failure 或其他 Error 来使 Activity Task 失败。
+在后一种情况下，Error 会被转换为 Application Failure。
+在转换期间，设置以下 Application Failure 字段：
+
+- `type` 设置为 error 的类型名称。
+- `message` 设置为错误消息。
+- `non_retryable` 设置为 false。
+- `details` 保持未设置。
+- `cause` 是从 error 的 `cause` 属性转换的 Failure。
+- `next_retry_delay` 保持未设置。
+- 调用栈被复制。
+
+当 [Activity Execution](/activity-execution) 失败时，最后一个 Activity Task 的 Application Failure 是 [ActivityFailure](#activity-failure) 的 `cause` 字段。
+此 ActivityFailure 由 Workflow 对 Activity 的调用抛出，可以在 Workflow 定义中处理。
+
+### Nexus Operations 中的错误
+
+Nexus Operations 可以处于完成、失败、取消和超时状态。
+
+在底层，Nexus Operation 机制将 Operation 的生命周期分解为一个或多个 StartOperation 请求和完成回调，并在这些请求因可重试错误失败时自动重试它们。
+
+调用者机制强制执行 Workflow 指定的 schedule-to-close timeout，这是 Operation 转换到超时状态的唯一方式。
+
+当 operation handler 返回同步响应或错误时，或者当异步 Operation（例如由 workflow 支持的 operation）最终达到最终状态时，Operation 可能处于其他三种状态。
+
+Nexus Operation handler 可以返回可重试或不可重试的错误，以向调用者的 Nexus 机制指示是否重试给定请求。
+在向调用者发送响应之前超时的请求会自动重试。
+
+默认情况下，错误被视为可重试的，除非如下所述：
+
+- 不可重试的 Application Failures
+- 可以将 operation 解析为失败或取消的不成功 Operation 错误
+- 具有以下类型的 [Handler errors](https://github.com/nexus-rpc/api/blob/main/SPEC.md#predefined-handler-errors)：`BAD_REQUEST`、`UNAUTHENTICATED`、`UNAUTHORIZED`、`NOT_FOUND` 和 `RESOURCE_EXHAUSTED`
+
+#### Nexus Operation Task Failures
+
+Nexus Operation Task Failure 是处理 handler 中的 Nexus Operation Task 时发生意外的失败情况。
+这可能是由在 Nexus handler 代码中抛出未知错误触发的。
+这些类型的失败将导致 Nexus Operation Task 被重试。
+
+#### Nexus Operation Execution Failures
+
+Nexus Operation handler 可以抛出不可重试的 Application Failure 来使整个 Nexus Operation Execution 失败。
+Nexus Operation Execution 失败会将 Nexus Operation Execution 置于"Failed"状态，不会再进行更多尝试来完成 Nexus Operation。
+
+#### Workflow 错误的传播
+
+从 Nexus NewWorkflowRunOperation handler 抛出的 Application Errors 会自动传播到调用者作为不可重试的错误，并导致 Nexus Operation Execution 失败。
+
+#### 在 Nexus handler 中使用 Failure
+
+在 Nexus Operation handler 中，你可以抛出 Application Failure、Nexus Error 或其他 Error 来使单个 Nexus Operation Task 失败或使整个 Nexus Operation Execution 失败。
+
+未知错误会转换为可重试的 Application Failure。在转换期间，为 Application Failure 设置以下字段：
+
+- `non_retryable` 设置为 false。
+- `type` 设置为 error 的类型名称。
+- `message` 设置为错误消息。
+
+#### 可重试的失败
+
+可重试的 Nexus Operation Task 失败（例如未知错误）会使用内置 Retry Policy 自动重试。
+当 Nexus Task 失败时，调用者 Workflow 会在待处理的 Nexus Operation 上记录事件尝试失败，并设置以下字段：
+
+- `state` 设置为新状态，例如 BackingOff。
+- `attempt` 设置为递增的计数。
+- `next_attempt_schedule_time` 设置为 Nexus Task 将重试的时间。
+- `last_attempt_failure` 设置了以下字段：
+  - `message` 设置为错误消息。
+  - `failure_info` 设置为 Application Failure。
+
+例如，在 Nexus handler 中抛出的未知错误会显示为：
+
+```
+temporal workflow describe -w my-workflow-id
+...
+Pending Nexus Operations: 1
+
+  Endpoint                 myendpoint
+  Service                  my-hello-service
+  Operation                echo
+  OperationToken
+  State                    BackingOff
+  Attempt                  6
+  ScheduleToCloseTimeout   0s
+  NextAttemptScheduleTime  20 seconds from now
+  LastAttemptCompleteTime  11 seconds ago
+  LastAttemptFailure       {"message":"unexpected response status: "500 Internal Server Error": internal error","applicationFailureInfo":{}}
+```
+
+### 不可重试
+
+当 Activity 或 Workflow 抛出 Application Failure 时，Failure 的 `type` 字段会与 Retry Policy 的 [不可重试错误](/encyclopedia/retry-policies#non-retryable-errors) 列表进行匹配，以确定是否重试 Activity 或 Workflow。
+Activity 和 Workflow 也可以通过将 Application Failure 的 `non_retryable` 标志设置为 `true` 来避免重试。
+
+当 Nexus Operation handler 抛出 Application Failure 时，默认情况下会使用无法自定义的内置 Retry Policy 进行重试。
+Nexus Operation handler 可以通过将 Application Failure 的 `non_retryable` 标志设置为 true 来避免重试。
+当从 Nexus handler 返回不可重试的错误时，整个 Nexus Operation Execution 会失败，错误会作为 Nexus Operation Failure 返回给调用者的 Workflow Execution。
+
+### 设置下一次重试延迟 {#activity-next-retry-delay}
+
+通过为给定 Application Failure 设置下一次重试延迟，你可以告诉服务器在再次尝试 Activity 或 Workflow 之前等待该时间。
+这将覆盖 Retry Policy 为你的特定异常计算的任何结果。
+
+Java: [NextRetryDelay](/develop/java/activities/timeouts#activity-next-retry-delay)
+TypeScript: [nextRetryDelay](/develop/typescript/activities/timeouts#activity-next-retry-delay)
+PHP: [NextRetryDelay](/develop/php/activities/timeouts#activity-next-retry-delay)
+
+### Nexus 错误 {#nexus-errors}
+
+#### 默认映射
+
+默认情况下，从 Nexus Operation handler 抛出的 Application Failures 会根据 `non_retryable` 的设置映射到以下底层 Nexus Failures：
+
+| `non_retryable` | Nexus error                | HTTP status code          |
+| :-------------- | :------------------------- | :------------------------ |
+| false (default) | HandlerErrorTypeInternal   | 500 Internal Server Error |
+| true            | UnsuccessfulOperationError | 424 Failed Dependency     |
+
+#### 直接使用 Nexus 错误
+
+为了更好的语义和到外部 Nexus 调用者 HTTP 状态代码的映射（当支持时），我们建议 Nexus Operation handler 直接抛出 Nexus Error，其中包括以下具有关联重试语义的列表。
+
+例如，Nexus Go SDK 提供
+
+- `nexus.HandlerError(nexus.HandlerErrorType, msg)`
+- `nexus.UnsuccessfulOperationError{state, failure}`
+
+#### 可重试的 Nexus 错误
+
+| Nexus error type                  | `non_retryable` |
+| :-------------------------------- | :-------------- |
+| HandlerErrorTypeResourceExhausted | false           |
+| HandlerErrorTypeInternal          | false           |
+| HandlerErrorTypeNotImplemented    | false           |
+| HandlerErrorTypeUnavailable       | false           |
+
+#### 不可重试的 Nexus 错误
+
+| Nexus error type                | `non_retryable` |
+| :------------------------------ | :-------------- |
+| HandlerErrorTypeBadRequest      | true            |
+| HandlerErrorTypeUnauthenticated | true            |
+| HandlerErrorTypeUnauthorized    | true            |
+| HandlerErrorTypeNotFound        | true            |
+| UnsuccessfulOperationError      | true            |
+
+## Cancelled Failure
+
+当请求取消 Workflow、Activity 或 Nexus Operation 时，SDK 以特定于语言的方式向用户表示取消。
+例如，在 TypeScript 中，在某些情况下 Cancelled Failure 由 Workflow API 函数直接抛出，在其他情况下 Cancelled Failure 包装在不同的 Failure 中。
+要检查两种情况，TypeScript 有 [isCancellation](https://typescript.temporal.io/api/namespaces/workflow#iscancellation) 辅助函数。
+
+当 Workflow、Activity 或 Nexus Operation 成功取消时，Cancelled Failure 是 Activity Failure、Nexus Operation Failure 或"Workflow failed"错误的 `cause` 字段。
+
+- TypeScript: [CancelledFailure](https://typescript.temporal.io/api/classes/common.CancelledFailure)
+- Java: [CanceledFailure](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/failure/CanceledFailure.html)
+- Go: [CanceledError](https://pkg.go.dev/go.temporal.io/sdk/temporal#CanceledError)
+- Python: [CancelledError](https://python.temporal.io/temporalio.exceptions.CancelledError.html)
+- PHP: [CanceledFailure](https://php.temporal.io/classes/Temporal-Exception-Failure-CanceledFailure.html)
+- Proto: [CanceledFailureInfo](https://api-docs.temporal.io/#temporal.api.failure.v1.CanceledFailureInfo) 和 [Failure](https://api-docs.temporal.io/#temporal.api.failure.v1.Failure)
+
+## Activity Failure
+
+当 Activity 失败时，Activity Failure 被传送到 Workflow Execution。
+它包含有关失败和 Activity Execution 的信息；例如 Activity Type 和 Activity Id。
+失败的原因在 `cause` 字段中。
+例如，如果 Activity Execution 超时，则 `cause` 是 [Timeout Failure](#timeout-failure)。
+
+- TypeScript: [ActivityFailure](https://typescript.temporal.io/api/classes/common.ActivityFailure)
+- Java: [ActivityFailure](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/failure/ActivityFailure.html)
+- Go: [ActivityError](https://pkg.go.dev/go.temporal.io/sdk/temporal#ActivityError)
+- Python: [ActivityError](https://python.temporal.io/temporalio.exceptions.ActivityError.html)
+- PHP: [ActivityFailure](https://php.temporal.io/classes/Temporal-Exception-Failure-ActivityFailure.html)
+- Proto: [ActivityFailureInfo](https://api-docs.temporal.io/#temporal.api.failure.v1.ActivityFailureInfo) 和 [Failure](https://api-docs.temporal.io/#temporal.api.failure.v1.Failure)
+
+## Nexus Operation Failure
+
+当 Nexus Operation 失败时，Nexus Operation Failure 被传送到 Workflow Execution。
+它包含有关失败和 Nexus Operation Execution 的信息；例如 Nexus Operation 名称和 Nexus Operation token。
+失败的原因在 message 和 cause 中（通常是 Application Error 或 Canceled Error）。
+
+- Go: NexusOperationError
+- Proto: NexusOperationFailureInfo
+
+Nexus Operation Failure 包括以下字段：
+
+- Endpoint 设置为 endpoint 的名称。
+- Service 设置为 service 的名称。
+- Operation 设置为 operation 的名称。
+- Operation_token 如果是异步 operation 则设置，可用于执行其他操作如取消 operation。
+- Scheduled_event_id 设置为调度 operation 的调用者事件 id。
+- Message 设置为通用不成功错误消息。
+- Cause 设置为具有以下字段的底层 Application Failure：
+  - Non-retryable 设置为 true。
+  - Type 设置为 error 的类型名称。
+  - Message 设置为错误消息。
+- Nexus_error_code 设置为底层 Nexus 错误代码。
+
+## Child Workflow Failure
+
+当 Child Workflow Execution 失败时，Child Workflow Failure 被传送到 Workflow Execution。
+它包含有关失败和 Child Workflow Execution 的信息；例如 Workflow Type 和 Workflow Id。
+失败的原因在 `cause` 字段中。
+
+- TypeScript: [ChildWorkflowFailure](https://typescript.temporal.io/api/classes/common.ChildWorkflowFailure)
+- Java: [ChildWorkflowFailure](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/failure/ChildWorkflowFailure.html)
+- Go: [ChildWorkflowExecutionError](https://pkg.go.dev/go.temporal.io/sdk/temporal#ChildWorkflowExecutionError)
+- Python: [ChildWorkflowError](https://python.temporal.io/temporalio.exceptions.ChildWorkflowError.html)
+- PHP: [ChildWorkflowFailure](https://php.temporal.io/classes/Temporal-Exception-Failure-ChildWorkflowFailure.html)
+- Proto: [ChildWorkflowExecutionFailureInfo](https://api-docs.temporal.io/#temporal.api.failure.v1.ChildWorkflowExecutionFailureInfo) 和 [Failure](https://api-docs.temporal.io/#temporal.api.failure.v1.Failure)
+
+## Timeout Failure
+
+Timeout Failure 表示 Activity 或 Workflow 超时。
+
+当 Activity 超时时，它发出的最后一个 Heartbeat 详细信息被附加。
+
+- TypeScript: [TimeoutFailure](https://typescript.temporal.io/api/classes/common.TimeoutFailure)
+- Java: [TimeoutFailure](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/failure/TimeoutFailure.html)
+- Go: [TimeoutError](https://pkg.go.dev/go.temporal.io/sdk/temporal#TimeoutError)
+- Python: [TimeoutError](https://python.temporal.io/temporalio.exceptions.TimeoutError.html)
+- PHP: [TimeoutFailure](https://php.temporal.io/classes/Temporal-Exception-Failure-TimeoutFailure.html)
+- Proto: [TimeoutFailureInfo](https://api-docs.temporal.io/#temporal.api.failure.v1.TimeoutFailureInfo) 和 [Failure](https://api-docs.temporal.io/#temporal.api.failure.v1.Failure)
+
+## Terminated Failure
+
+当 Workflow 被终止时，Terminated Failure 用作错误的 `cause`，你会在以下位置之一收到该错误：
+
+- 在等待 Child Workflow 结果的 Workflow 内部。
+- 在 Client 上等待 Workflow 结果时。
+
+在 SDK 中：
+
+- TypeScript: [TerminatedFailure](https://typescript.temporal.io/api/classes/common.TerminatedFailure)
+- Java: [TerminatedFailure](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/failure/TerminatedFailure.html)
+- Go: [TerminatedError](https://pkg.go.dev/go.temporal.io/sdk/temporal#TerminatedError)
+- Python: [TerminatedError](https://python.temporal.io/temporalio.exceptions.TerminatedError.html)
+- PHP: [TerminatedFailure](https://php.temporal.io/classes/Temporal-Exception-Failure-TerminatedFailure.html)
+- Proto: [TerminatedFailureInfo](https://api-docs.temporal.io/#temporal.api.failure.v1.TerminatedFailureInfo) 和 [Failure](https://api-docs.temporal.io/#temporal.api.failure.v1.Failure)
+
+## Server Failure
+
+Server Failure 用于源自 Temporal Service 的错误。
+
+- TypeScript: [ServerFailure](https://typescript.temporal.io/api/classes/common.ServerFailure)
+- Java: [ServerFailure](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/failure/ServerFailure.html)
+- Go: [ServerError](https://pkg.go.dev/go.temporal.io/sdk/temporal#ServerError)
+- Python: [ServerError](https://python.temporal.io/temporalio.exceptions.ServerError.html)
+- PHP: [ServerFailure](https://php.temporal.io/classes/Temporal-Exception-Failure-ServerFailure.html)
+- Proto: [ServerFailureInfo](https://api-docs.temporal.io/#temporal.api.failure.v1.ServerFailureInfo) 和 [Failure](https://api-docs.temporal.io/#temporal.api.failure.v1.Failure)

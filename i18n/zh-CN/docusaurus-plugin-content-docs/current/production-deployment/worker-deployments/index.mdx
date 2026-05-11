@@ -1,0 +1,40 @@
+---
+id: index
+title: Temporal Worker 部署
+sidebar_label: Worker 部署
+description: 使用 Temporal 提供的工具和最佳实践，以编程方式扩展和部署 Temporal Worker 到常见的生产环境中。
+slug: /production-deployment/worker-deployments
+toc_max_heading_level: 4
+keywords:
+  - kubernetes
+  - scaling
+  - workers
+  - deploys
+  - versioning
+tags:
+  - Temporal Service
+  - Durable Execution
+---
+
+Temporal 的核心特性之一是您可以将 Worker 部署到任何基础设施上，只要您的 Workflow 和 Activity 代码能在那里运行。
+这样，您可以完全控制运行时环境，并能够灵活应对可能出现的安全或扩展需求，无论您使用的是 Temporal Cloud 还是自托管 Temporal Service。
+
+如果您刚刚开始学习、需要更多指导或想要复习 Temporal 概念，我们的[教程和课程](https://learn.temporal.io/)通过仅使用一个或两个 Temporal Worker 来演示核心功能，帮助您快速上手。
+一旦您理解了核心概念，本节的内容将帮助您了解实际生产部署中远超这些示例规模的场景。
+
+我们的 Worker 部署指南提供了 Temporal 产品功能文档，帮助您更轻松地扩展和修订 Workflow。
+
+[Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)是安全部署新 Workflow 代码的推荐默认方式。它允许您将 Workflow 固定到单个版本的 Worker 上，这些版本被称为 Worker Deployment Version。
+
+如果您的环境尚不支持版本化 Worker 部署，您可以回退到修补 Workflow 代码的方式。
+但是，新的生产部署应尽可能优先使用 Worker 版本控制。
+
+您可以选择使用 Temporal [Worker Controller](/production-deployment/worker-deployments/kubernetes-controller) 来以编程方式管理和扩展 Kubernetes Pod 中的 Worker 部署。
+
+本节还涵盖特定的 Worker 部署示例：
+
+- [**无服务器 Workers**](/production-deployment/worker-deployments/serverless-workers)
+  在 AWS Lambda 等无服务器计算上部署无服务器 Worker。当任务到达时，Temporal 会调用您的 Worker，无需管理长期运行的进程。
+
+- [**将 Worker 部署到 Amazon EKS**](/production-deployment/worker-deployments/deploy-workers-to-aws-eks)
+  使用 Temporal Python SDK 将您的 Worker 容器化并发布到 Amazon Elastic Container Registry (ECR)，然后部署到 Amazon Elastic Kubernetes Service (EKS)。本指南涵盖完整的部署生命周期，并展示如何使用 ConfigMaps 和 Secrets 等 Kubernetes 原生工具配置 Worker 连接到 Temporal Cloud。在 EKS 上运行 Worker 可以让您对扩展、资源分配和可用性进行细粒度控制，非常适合需要可靠性和灵活性的生产系统。

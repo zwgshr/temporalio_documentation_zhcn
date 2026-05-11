@@ -1,0 +1,226 @@
+---
+id: testing-suite
+title: 测试 - Python SDK
+sidebar_label: 测试
+description: Temporal 应用程序测试指南涵盖了促进 Workflow 和集成测试的框架，包括端到端、集成和单元测试。使用模拟 Activity、在测试中跳过时间，以及重放 Workflow 执行。
+toc_max_heading_level: 2
+keywords:
+  - python
+  - sdk
+  - testing
+  - time-skipping
+tags:
+  - 测试
+  - Python SDK
+  - Temporal SDKs
+---
+
+Temporal 应用程序开发指南的测试部分描述了促进 Workflow 和集成测试的框架。
+
+在 Temporal 的上下文中，你可以创建以下类型的自动化测试：
+
+- **端到端：** 运行带有所有 Workflow 和 Activity 的 Temporal Server 和 Worker；从 Client 启动和交互 Workflow。
+- **集成：** 介于端到端和单元测试之间的任何内容。
+  - 使用模拟上下文和其他 SDK 导入（通常还有网络请求）运行 Activity。
+  - 使用模拟 Activity 运行 Worker，并使用 Client 启动 Workflow。
+  - 使用模拟 SDK 导入运行 Workflow。
+- **单元：** 运行一段 Workflow 或 Activity 代码（函数或方法）并模拟其调用的任何代码。
+
+我们通常建议你将大部分测试编写为集成测试。
+
+因为测试服务器支持跳过时间，所以对带 Worker 的端到端和集成测试使用测试服务器。
+
+## 测试框架 {#test-frameworks}
+
+某些 SDK 对流行测试框架、运行器或库有支持或示例。
+
+对于 Temporal SDK 的 Python 测试，推荐的框架是 [pytest](https://docs.pytest.org/)，它可以帮助你设置和拆除测试环境、提供有用的测试发现，以及轻松编写参数化测试。
+
+## 测试 Activity {#test-activities}
+
+可以使用模拟 Activity 环境测试 Activity，该环境提供了一种模拟 Activity 上下文、监听心跳和取消 Activity 的方法。
+此行为允许你通过直接调用它来隔离测试 Activity，而无需创建 Worker 来运行 Activity。
+
+### 运行 Activity {#run-an-activity}
+
+如果 Activity 引用其上下文，则需要在隔离测试时模拟该上下文。
+
+要在测试中运行 Activity，请使用 [`ActivityEnvironment`](https://python.temporal.io/temporalio.testing.ActivityEnvironment.html) 类。
+
+此类允许你在 Activity 上下文中运行任何可调用对象。
+使用它来测试你的代码在各种条件下的行为。
+
+### 监听心跳 {#listen-to-heartbeats}
+
+当 Activity 发送心跳时，确保你可以在测试代码中看到心跳，以便你可以验证它们。
+
+要测试 Activity 中的心跳，请使用 [`ActivityEnvironment`](https://python.temporal.io/temporalio.testing.ActivityEnvironment.html) 类的 [`on_heartbeat()`](https://python.temporal.io/temporalio.testing.ActivityEnvironment.html#on_heartbeat) 属性。
+此属性设置一个自定义函数，每次在 Activity 内调用 `activity.heartbeat()` 函数时都会调用该函数。
+
+```python
+@activity.defn
+
+async def activity_with_heartbeats(param: str):
+    activity.heartbeat(f"param: {param}")
+    activity.heartbeat("second heartbeat")
+
+env = ActivityEnvironment()
+heartbeats = []
+# 将 `on_heartbeat` 属性设置为一个回调函数，该函数将针对 Activity 发送的每个心跳调用。
+env.on_heartbeat = lambda *args: heartbeats.append(args[0])
+# 使用 run 方法启动 Activity，传入包含心跳的函数和任何必要的参数。
+await env.run(activity_with_heartbeats, "test")
+# 验证回调函数收到了预期的心跳。
+assert heartbeats == ["param: test", "second heartbeat"]
+```
+
+## 测试 Workflow {#test-workflows}
+
+### 如何模拟 Activity {#mock-activities}
+
+在单元测试 Workflow 时模拟 Activity 调用。
+
+在与 Worker 进行集成测试 Workflow 时，可以通过向 Worker 提供模拟 Activity 实现来模拟 Activity。
+
+向 Worker 提供模拟 Activity 实现。
+
+```python
+import uuid
+from temporalio.client import Client
+from temporalio.worker import Worker
+
+# 导入你的 Activity 定义和真实实现
+from hello.hello_activity import (
+    ComposeGreetingInput,
+    GreetingWorkflow,
+    compose_greeting,
+)
+
+# 定义你的模拟 Activity 实现
+@activity.defn(name="compose_greeting")
+async def compose_greeting_mocked(input: ComposeGreetingInput) -> str:
+    return f"{input.greeting}, {input.name} from mocked activity!"
+
+async def test_mock_activity(client: Client):
+    task_queue_name = str(uuid.uuid4())
+    # 向 Worker 提供模拟的 Activity 实现
+    async with Worker(
+        client,
+        task_queue=task_queue_name,
+        workflows=[GreetingWorkflow],
+        activities=[compose_greeting_mocked],
+    ):
+        # 按往常一样执行你的 Workflow
+        assert "Hello, World from mocked activity!" == await client.execute_workflow(
+            GreetingWorkflow.run,
+            "World",
+            id=str(uuid.uuid4()),
+            task_queue=task_queue_name,
+        )
+```
+
+模拟的 Activity 实现应该具有与真实实现相同的签名（包括输入和输出类型）和相同的名称。
+当 Workflow 调用 Activity 时，它会调用模拟实现而不是真实实现，允许你隔离测试你的 Workflow。
+
+### 如何跳过时间 {#skip-time}
+
+某些长时间运行的 Workflow 可以持续数月甚至数年。
+实现的测试框架允许你的 Workflow 代码跳过时间，并在数秒内完成测试，而不是 Workflow 指定的时长。
+
+例如，如果你有一个休眠一天的 Workflow，或者一个带有长重试间隔的 Activity 失败，你不需要等待整个休眠期来测试睡眠功能是否正常工作。
+相反，通过跳过时间来测试睡眠后发生的逻辑，并以及时的方式完成测试。
+
+大多数 SDK 中包含的测试框架是 Temporal Server 的内存实现，支持跳过时间。
+时间是 `TestWorkflowEnvironment` 实例的全局属性：跳过时间（自动或手动）适用于所有当前运行的测试。
+如果你需要不同测试的不同时间行为，请按顺序运行测试或使用测试服务器的不同实例。
+例如，你可以并行运行所有带自动时间跳过的测试，然后按顺序运行所有带手动时间跳过的测试，然后并行运行所有不带时间跳过的测试。
+
+#### 自动跳过时间 {#automatic-method}
+
+你可以在你选择的 SDK 中自动跳过时间。
+启动一个根据需要跳过时间的测试服务器进程。
+例如，在时间跳过模式下，Timer（包括睡眠和条件超时）会被快进，除非 Activity 正在运行。
+
+使用 [`start_time_skipping()`](https://python.temporal.io/temporalio.testing.WorkflowEnvironment.html#start_time_skipping) 方法启动测试服务器进程并自动跳过时间。
+
+使用 [`start_local()`](https://python.temporal.io/temporalio.testing.WorkflowEnvironment.html#start_local) 方法获取完整的本地 Temporal Server。
+
+使用 [`from_client()`](https://python.temporal.io/temporalio.testing.WorkflowEnvironment.html#from_client) 方法连接现有 Temporal Server。
+
+#### 手动跳过时间 {#manual-method}
+
+在你选择的 SDK 中手动跳过时间。
+
+要实现时间跳过，请使用 [`start_time_skipping()`](https://python.temporal.io/temporalio.testing.WorkflowEnvironment.html#start_time_skipping) 静态方法。
+
+```python
+from temporalio.testing import WorkflowEnvironment
+
+async def test_manual_time_skipping():
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        # 你的代码在这里
+        # 你可以使用 env.sleep(seconds) 方法手动推进时间
+        await env.sleep(3) # 这将使时间前进 3 秒
+        # 你的代码在这里
+```
+
+### 在 Workflow 中断言 {#assert-in-workflow}
+
+`assert` 语句是一种将调试断言插入 Workflow 上下文的便捷方式。
+
+`assert` 方法在 Python 和 TypeScript 中可用。
+
+有关 Python 中 assert 语句的信息，请参阅 [Python 语言参考](https://docs.python.org/3/reference/simple_stmts.html#the-assert-statement)中的 [`assert`](https://docs.python.org/3/reference/simple_stmts.html#the-assert-statement)。
+
+## 如何重放 Workflow 执行 {#replay}
+
+重放会重新创建 Workflow 执行的精确状态。
+你可以从其事件历史的开始重放 Workflow。
+
+重放仅在 [Workflow 定义](/workflow-definition)从确定性角度来看与提供的历史兼容时才会成功。
+
+在测试对 Workflow 定义的更改时，我们建议你执行以下操作作为 CI 检查的一部分：
+
+1. 确定哪些 Workflow 类型或任务队列（或两者）将成为测试下 Worker 代码的目标。
+2. 以编程方式使用 SDK client 或通过 Temporal CLI 从每个任务队列下载一组有代表性的近期开放和关闭 Workflow 的事件历史。
+3. 通过重放运行事件历史。
+4. 如果重放期间遇到任何错误，则 CI 失败。
+
+以下是获取和重放事件历史的示例：
+
+要重放 Workflow 执行，请使用 [`replay_workflows`](https://python.temporal.io/temporalio.worker.Replayer.html#replay_workflows) 或 [`replay_workflow`](https://python.temporal.io/temporalio.worker.Replayer.html#replay_workflow) 方法，传递一个或多个事件历史作为参数。
+
+在以下示例中（从 server v1.18 起，需要启用高级可见性），事件历史从服务器下载然后重放。
+如果任何重放失败，代码会抛出异常。
+
+```python
+workflows = client.list_workflows(f"TaskQueue=foo and StartTime > '2022-01-01T12:00:00'")
+histories = workflows.map_histories()
+replayer = Replayer(
+    workflows=[MyWorkflowA, MyWorkflowB, MyWorkflowC]
+)
+await replayer.replay_workflows(histories)
+```
+
+在下一个示例中，单个历史记录从 JSON 字符串加载：
+
+```python
+replayer = Replayer(workflows=[YourWorkflow])
+await replayer.replay_workflow(WorkflowHistory.from_json(history_json_str))
+```
+
+在这两个示例中，如果事件历史是非确定性的，则会抛出错误。
+你可以通过将 `fail_fast` 选项设置为 `false` 来选择等到所有历史都被重放。
+
+:::note
+
+如果 Workflow 历史是通过 [Temporal Web UI](/web-ui) 或通过 [Temporal CLI](/cli) 导出的，你可以将 JSON 文件历史对象作为 JSON 字符串或通过 `json.load()` 函数作为 Python 字典传递，该函数接受文件对象并返回 JSON 对象。
+
+:::
+
+:::tip
+
+直接从服务器获取事件历史或导出它们时，请注意数据可以是 protobuf 编码的（`bytes`）。但是，`Replayer` 通常处理解码的历史（如 `dict`）。
+
+如果在重放期间遇到与 `dict` 与 `bytes` 不匹配相关的 `TypeError` 异常，请确保在将事件历史传递给 Replayer 之前正确解码它。
+:::

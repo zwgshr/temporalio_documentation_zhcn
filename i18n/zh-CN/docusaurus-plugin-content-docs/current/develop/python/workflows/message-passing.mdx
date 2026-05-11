@@ -1,0 +1,830 @@
+---
+id: message-passing
+title: Workflow 消息传递 - Python SDK
+sidebar_label: 消息
+description: 使用 Temporal Python SDK 进行查询、信号和更新开发。
+toc_max_heading_level: 3
+keywords:
+  - temporal python signals
+  - send signal from client
+  - send signal from workflow
+  - signal with start
+  - workflow queries
+  - sending queries
+  - workflow updates
+  - dynamic workflows
+  - dynamic activities
+  - dynamic signals
+  - dynamic queries
+tags:
+  - Workflows
+  - Messages
+  - Signals
+  - Queries
+  - Updates
+  - Python SDK
+  - Temporal SDKs
+---
+
+Workflow 可以像有状态的 Web 服务一样运行，接收消息：查询、信号和更新。
+Workflow 实现通过处理程序方法定义这些端点，这些方法可以响应传入的消息并返回值。
+Temporal Client 使用消息来读取 Workflow 状态并控制其执行。
+有关此主题的概述，请参阅 [Workflow 消息传递](/encyclopedia/workflow-message-passing)。
+本页介绍 Temporal Python SDK 的这些功能。
+
+## 编写消息处理器 {#writing-message-handlers}
+
+:::info
+以下代码是一个可工作的消息传递[示例](https://github.com/temporalio/samples-python/tree/main/message_passing/introduction)的一部分。
+:::
+
+编写消息处理器时遵循以下准则：
+
+- 消息处理器在 Workflow 类上定义为方法，使用三个装饰器之一：[`@workflow.query`](https://python.temporal.io/temporalio.workflow.html#query)、[`@workflow.signal`](https://python.temporal.io/temporalio.workflow.html#signal) 和 [`@workflow.update`](https://python.temporal.io/temporalio.workflow.html#update)。
+- 处理器和主 Workflow 函数的参数和返回值必须是[可序列化的](/dataconversion)。
+- 优先使用[数据类](https://docs.python.org/3/library/dataclasses.html)而不是多个输入参数。数据类参数允许您添加字段而无需更改调用签名。请记住，如果新字段没有默认值，序列化和反序列化可能会失败。
+
+### 查询处理器 {#queries}
+
+[查询](/sending-messages#sending-queries) 是从 Workflow 执行获取状态的同步操作：
+
+```python
+class Language(IntEnum):
+    Chinese = 1
+    English = 2
+    French = 3
+
+@ dataclass
+class GetLanguagesInput:
+    include_unsupported: bool
+
+@workflow.defn
+class GreetingWorkflow:
+    def __init__(self) -> None:
+        self.greetings = {
+            Language.CHINESE: "你好，世界",
+            Language.ENGLISH: "Hello, world",
+        }
+
+    @workflow.query
+    def get_languages(self, input: GetLanguagesInput) -> list[Language]:
+        # 👉 查询处理器返回一个值：它可以检查但不能改变 Workflow 状态。
+        if input.include_unsupported:
+            return list(Language)
+        else:
+            return list(self.greetings)
+```
+
+- 查询装饰器可以接受参数。
+  参阅 API 文档：[`@workflow.query`](https://python.temporal.io/temporalio.workflow.html#query)。
+
+- 查询处理器使用 `def`，而不是 `async def`。
+  您不能在查询处理器中执行异步操作（如执行 Activity）。
+
+### 信号处理器 {#signals}
+
+[信号](/sending-messages#sending-signals) 是发送到正在运行的 Workflow 执行的异步消息，用于改变其状态并控制其流程：
+
+```python
+@ dataclass
+class ApproveInput:
+    name: str
+
+@workflow.defn
+class GreetingWorkflow:
+    ...
+    @workflow.signal
+    def approve(self, input: ApproveInput) -> None:
+        # 👉 信号处理器改变 Workflow 状态但不能返回值。
+        self.approved_for_release = True
+        self.approver_name = input.name
+```
+
+- 信号装饰器可以接受参数。
+  参阅 API 文档：[`@workflow.signal`](https://python.temporal.io/temporalio.workflow.html#signal)。
+
+- 处理器不应返回值。
+  响应从服务器立即发送，不等待 Workflow 处理信号。
+
+- 信号（和更新）处理器可以是 `async def`。
+  这允许您使用 Activity、子 Workflow、持久的 [`asyncio.sleep`](https://docs.python.org/3/library/asyncio-task.html#asyncio.sleep) 定时器、[`workflow.wait_condition`](https://python.temporal.io/temporalio.workflow.html#wait_condition) 条件等。
+  有关安全使用异步信号和处理更新的准则，请参阅[异步处理器](#async-handlers)和 [Workflow 消息传递](/encyclopedia/workflow-message-passing)。
+
+### 更新处理器和验证器 {#updates}
+
+[更新](/sending-messages#sending-updates) 是发送到正在运行的 Workflow  执行的可跟踪同步请求。
+它可以改变 Workflow 状态、控制其流程并返回结果。
+发送方必须等待 Worker 接受或拒绝更新。
+发送方可以进一步等待接收返回值或在出现问题时接收异常：
+
+```python
+class Language(IntEnum):
+    Chinese = 1
+    English = 2
+    French = 3
+
+@workflow.defn
+class GreetingWorkflow:
+    ...
+    @workflow.update
+    def set_language(self, language: Language) -> Language:
+        # 👉 更新处理器可以改变 Workflow 状态并返回值。
+        previous_language, self.language = self.language, language
+        return previous_language
+
+    @set_language.validator
+    def validate_language(self, language: Language) -> None:
+        if language not in self.greetings:
+            # 👉 在更新验证器中抛出任何异常以拒绝更新。
+            raise ValueError(f"{language.name} is not supported")
+```
+
+- 更新装饰器可以接受参数（如 `name`、`dynamic` 和 `unfinished_policy`），如 [`workflow.update`](https://python.temporal.io/temporalio.workflow.html#update) API 参考文档中所述。
+
+- 关于验证器：
+  - 使用验证器在更新写入历史之前拒绝更新。
+    验证器始终是可选的。
+    如果您不需要拒绝更新，可以跳过它们。
+  - SDK 自动提供名为 `@<update-handler-name>.validator` 的验证器装饰器。
+    验证器必须接受与处理器相同的参数类型并返回 `None`。
+
+- 使用验证器接受和拒绝更新：
+  - 要拒绝更新，请在验证器中抛出任何类型的异常。
+  - 没有验证器时，更新始终被接受。
+- 验证器和事件历史：
+  - 无论接受是自动的还是程序化的，`WorkflowExecutionUpdateAccepted` 事件都会被写入历史。
+  - 当验证器引发错误时，更新被拒绝，`WorkflowExecutionUpdateAccepted` 不会被添加到事件历史中。
+    调用方收到"更新失败"错误。
+
+- 使用 [`workflow.current_update_info`](https://python.temporal.io/temporalio.workflow.html#current_update_info) 获取有关当前更新的信息。
+  这包括更新 ID，在使用 Continue-As-New 进行去重时很有用：请参阅[确保您的消息只处理一次](/handling-messages#exactly-once-message-processing)。
+- 更新（和信号）处理器可以是 `async def`，允许它们使用 Activity、子 Workflow、持久的 [`asyncio.sleep`](https://docs.python.org/3/library/asyncio-task.html#asyncio.sleep) 定时器、[`workflow.wait_condition`](https://python.temporal.io/temporalio.workflow.html#wait_condition) 条件等。
+  有关安全使用指南，请参阅[异步处理器](#async-handlers)和 [Workflow 消息传递](/encyclopedia/workflow-message-passing)。
+
+## 发送消息 {#send-messages}
+
+要发送查询、信号或更新，请在 [WorkflowHandle](https://python.temporal.io/temporalio.client.WorkflowHandle.html) 对象上调用方法：
+
+- 使用 [start_workflow](https://python.temporal.io/temporalio.client.Client.html#start_workflow) 启动 Workflow 并返回其句柄。
+
+- 使用 [get_workflow_handle_for](https://python.temporal.io/temporalio.client.Client.html#get_workflow_handle_for) 通过其 Workflow Id 检索类型化的 Workflow 句柄。
+
+例如：
+
+```python
+client = await Client.connect("localhost:7233")
+workflow_handle = await client.start_workflow(
+    GreetingWorkflow.run, id="greeting-workflow-1234", task_queue="my-task-queue"
+)
+```
+
+要检查发送消息所需的参数类型——以及查询和更新的返回类型——请参阅 Workflow 定义中相应的处理程序方法。
+
+:::warning 使用 Continue-as-New 和更新
+
+- Temporal 在更新处理器内不支持 Continue-as-New 功能。
+- 在使用 Continue-as-New 之前完成所有处理器。
+- 从您的主 Workflow 定义方法中使用 Continue-as-New，就像您完成或失败 Workflow 执行一样。
+
+:::
+
+### 发送查询 {#send-query}
+
+使用 [`WorkflowHandle.query`](https://python.temporal.io/temporalio.client.WorkflowHandle.html#query) 向 Workflow 执行发送查询：
+
+```python
+supported_languages = await workflow_handle.query(
+    GreetingWorkflow.get_languages, GetLanguagesInput(supported_only=True)
+)
+```
+
+- 发送查询不会向 Workflow 的事件历史添加事件。
+
+- 您可以在 Namespace 的 Workflow 保留期内向已关闭的 Workflow 执行发送查询。
+  这包括已完成、失败或超时的 Workflow。
+  查询已终止的 Workflow 不安全，因此不受支持。
+
+- Worker 必须在线并轮询任务队列以处理查询。
+
+### 发送信号 {#send-signal}
+
+您可以从 Temporal Client 或另一个 Workflow 执行向 Workflow 执行发送信号。
+但是，您只能向尚未关闭的 Workflow 执行发送信号。
+
+#### 从 Client 发送信号 {#send-signal-from-client}
+
+使用 [`WorkflowHandle.signal`](https://python.temporal.io/temporalio.client.WorkflowHandle.html#signal) 发送信号：
+
+```python
+await workflow_handle.signal(GreetingWorkflow.approve, ApproveInput(name="me"))
+```
+
+- 调用在服务器接受信号时返回；它不会等待信号传送到 Workflow 执行。
+
+- [WorkflowExecutionSignaled](/references/events#workflowexecutionsignaled) 事件出现在 Workflow 的事件历史中。
+
+#### 从 Workflow 发送信号 {#send-signal-from-workflow}
+
+Workflow 可以向另一个 Workflow 发送信号，称为_外部信号_。
+您需要外部 Workflow 的 Workflow 句柄。
+使用 [`get_external_workflow_handle_for`](https://python.temporal.io/temporalio.workflow.html#get_external_workflow_handle_for)：
+
+<div style={{backgroundColor: '#e0e0e0',padding: '0px 15px',borderRadius: '5px',border: '1px solid #cccccc',display: 'inline-block'}}><a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/signal_your_workflow/signal_external_wf_dacx.py"><tt>查看完整示例</tt></a></div>
+
+```python
+# ...
+@workflow.defn
+class WorkflowB:
+    @workflow.run
+    async def run(self) -> None:
+        handle = workflow.get_external_workflow_handle_for(WorkflowA.run, "workflow-a")
+        await handle.signal(WorkflowA.your_signal, "signal argument")
+```
+
+当发送外部信号时：
+
+- [SignalExternalWorkflowExecutionInitiated](/references/events#signalexternalworkflowexecutioninitiated) 事件出现在发送方的事件历史中。
+- [WorkflowExecutionSignaled](/references/events#workflowexecutionsignaled) 事件出现在接收方的事件历史中。
+
+#### Signal-With-Start {#signal-with-start}
+
+Signal-With-Start 允许 Client 向 Workflow 执行发送信号，如果该执行尚未运行则启动它。
+要使用 Signal-With-Start，请调用 [`start_workflow`](https://python.temporal.io/temporalio.client.Client.html#start_workflow) 方法并传递 `start_signal` 参数以及您的信号名称：
+
+<div style={{backgroundColor: '#e0e0e0',padding: '0px 15px',borderRadius: '5px',border: '1px solid #cccccc',display: 'inline-block'}}><a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/signal_your_workflow/signal_with_start_dacx.py"><tt>查看完整示例</tt></a></div>
+
+```python
+from temporalio.client import Client
+# ...
+async def main():
+    client = await Client.connect("localhost:7233")
+    await client.start_workflow(
+        GreetingWorkflow.run,
+        id="your-signal-with-start-workflow",
+        task_queue="signal-tq",
+        start_signal="submit_greeting",
+        start_signal_args=["User Signal with Start"],
+    )
+```
+
+### 发送更新 {#send-update-from-client}
+
+更新是同步的、阻塞的调用，可以改变 Workflow 状态、控制其流程并返回结果。
+
+发送更新的 Client 必须等待服务器将更新传送到 Worker。
+Worker 必须可用且响应。
+如果您需要在服务器收到请求后立即获得响应，请使用信号。
+您不能直接从另一个 Workflow 向另一个 Workflow 发送更新。如果您需要跨 Workflow 发送更新（如向子 Workflow），请使用 Activity。
+
+- 当 Worker 确认更新通过验证时，`WorkflowExecutionUpdateAccepted` 被添加到事件历史。
+- 当 Worker 确认更新已完成时，`WorkflowExecutionUpdateCompleted` 被添加到事件历史。
+
+要向 Workflow 执行发送更新，您可以：
+
+- 调用 [`execute_update`](https://python.temporal.io/temporalio.client.WorkflowHandle.html#execute_update) 并等待更新完成。
+  此代码获取更新结果：
+
+  ```python
+  previous_language = await workflow_handle.execute_update(
+      GreetingWorkflow.set_language, Language.Chinese
+  )
+  ```
+
+- 发送 [`start_update`](https://python.temporal.io/temporalio.client.WorkflowHandle.html#start_update) 以在更新被接受后立即接收 [`UpdateHandle`](https://python.temporal.io/temporalio.client.WorkflowUpdateHandle.html)。
+
+  - 稍后使用此 `UpdateHandle` 获取您的结果。
+  - `async def` 更新处理器通常执行长时间运行的异步操作，如执行 Activity。
+  - `start_update` 只等待直到 Worker 已接受或拒绝更新，而不是等到所有异步操作完成。
+
+  例如：
+
+  ```python
+  # Wait until the update is accepted
+  update_handle = await workflow_handle.start_update(
+      HelloWorldWorkflow.set_greeting,
+      HelloWorldInput("World"),
+      wait_for_stage=client.WorkflowUpdateStage.ACCEPTED,
+  )
+  # Wait until the update is completed
+  update_result = await update_handle.result()
+  ```
+
+  有关详细信息，请参阅"异步处理器"部分。
+
+要获取更新句柄，您可以：
+
+- 使用 [`start_update`](https://python.temporal.io/temporalio.client.WorkflowHandle.html#start_update) 启动更新并返回句柄，如前一个示例所示。
+- 使用 [`get_update_handle_for`](https://python.temporal.io/temporalio.client.WorkflowHandle.html#get_update_handle_for) 使用更新 ID 获取进行中更新的句柄。
+
+#### Update-With-Start {#update-with-start}
+
+:::tip
+
+对于开源服务器用户，建议使用 Temporal Server 版本 [Temporal Server 版本 1.28](https://github.com/temporalio/temporal/releases/tag/v1.28.0)。
+
+:::
+
+[Update-with-Start](/sending-messages#update-with-start) 让您
+[发送更新](/develop/python/workflows/message-passing#send-update-from-client) 来检查是否存在具有该 ID 的已运行 Workflow：
+
+- 如果 Workflow 存在，则处理更新。
+- 如果 Workflow 不存在，则使用给定 ID 启动新的 Workflow 执行，并在主 Workflow 方法开始执行之前处理更新。
+
+使用 [`execute_update_with_start_workflow`](https://python.temporal.io/temporalio.client.Client.html#start_update_with_start_workflow) 启动更新并一次性等待结果。
+
+或者，使用 [`start_update_with_start_workflow`](https://python.temporal.io/temporalio.client.Client.html#start_update_with_start_workflow) 启动更新并接收 [`WorkflowUpdateHandle`](https://python.temporal.io/temporalio.client.WorkflowUpdateHandle.html)，然后使用 `await update_handle.result()` 从更新中检索结果。
+
+这些调用在达到请求的更新等待阶段或请求超时时返回。
+
+您需要提供 [`WithStartWorkflowOperation`](https://python.temporal.io/temporalio.client.WithStartWorkflowOperation.html) 来定义在必要时将启动的 Workflow 及其参数。
+创建 `WithStartWorkflowOperation` 时必须指定 [WorkflowIdConflictPolicy](/workflow-execution/workflowid-runid#workflow-id-conflict-policy)。
+请注意，`WithStartWorkflowOperation` 只能使用一次。
+
+以下是取自 [lazy_initialization](https://github.com/temporalio/samples-python/blob/main/message_passing/update_with_start/lazy_initialization/starter.py) 示例的示例：
+
+```python
+start_op = WithStartWorkflowOperation(
+    ShoppingCartWorkflow.run,
+    id=cart_id,
+    id_conflict_policy=common.WorkflowIDConflictPolicy.USE_EXISTING,
+    task_queue="my-task-queue",
+)
+try:
+    price = Decimal(
+        await temporal_client.execute_update_with_start_workflow(
+            ShoppingCartWorkflow.add_item,
+            ShoppingCartItem(sku=item_id, quantity=quantity),
+            start_workflow_operation=start_op,
+        )
+    )
+except WorkflowUpdateFailedError:
+    price = None
+
+workflow_handle = await start_op.workflow_handle()
+
+return price, workflow_handle
+```
+
+:::info 无类型安全发送消息
+
+在现实世界的开发中，有时您可能无法导入 Workflow 定义方法签名。
+当您无法访问 Workflow 定义或它不是用 Python 编写时，您仍然可以使用非类型安全的 API 和动态方法调用。
+传递方法名称而不是方法对象给：
+
+- [`Client.start_workflow`](https://python.temporal.io/temporalio.client.Client.html#start_workflow)
+- [`WorkflowHandle.query`](https://python.temporal.io/temporalio.client.WorkflowHandle.html#query)
+- [`WorkflowHandle.signal`](https://python.temporal.io/temporalio.client.WorkflowHandle.html#signal)
+- [`WorkflowHandle.execute_update`](https://python.temporal.io/temporalio.client.WorkflowHandle.html#execute_update)
+- [`WorkflowHandle.start_update`](https://python.temporal.io/temporalio.client.WorkflowHandle.html#start_update)
+
+使用这些非类型安全 API：
+
+- [`get_workflow_handle`](https://python.temporal.io/temporalio.client.Client.html#get_workflow_handle)
+- [`get_external_workflow_handle`](https://python.temporal.io/temporalio.workflow.html#get_external_workflow_handle)。
+
+:::
+
+## 消息处理器模式 {#message-handler-patterns}
+
+本节涵盖常见的写操作，如信号和更新处理器。
+它不适用于纯读操作，如查询或更新验证器。
+
+:::tip
+
+有关其他信息，请参阅[将工作注入主 Workflow](/handling-messages#injecting-work-into-main-workflow)、[确保您的消息只处理一次](/handling-messages#exactly-once-message-processing)以及[展示安全 `async` 消息处理的示例](https://github.com/temporalio/samples-python/blob/message-passing/message_passing/safe_message_handlers/README.md)。
+
+:::
+
+### 使用异步处理器 {#async-handlers}
+
+信号和更新处理器可以是 `async def` 也可以是 `def`。
+使用 `async def` 允许您使用 `await` 与 Activity、子 Workflow、[`asyncio.sleep`](https://docs.python.org/3/library/asyncio-task.html#asyncio.sleep) 定时器、[`workflow.wait_condition`](https://python.temporal.io/temporalio.workflow.html#wait_condition) 条件等。
+这扩展了处理器可以执行的操作的范围，但也意味着处理器执行和您的主 Workflow 方法同时运行，它们之间的切换发生在 `await` 调用时。
+必须了解可能出错的事情才能安全使用 `async def` 处理器。
+有关安全使用异步信号和更新处理器的指南，请参阅 [Workflow 消息传递](/encyclopedia/workflow-message-passing)、[安全消息处理器](https://github.com/temporalio/samples-python/tree/main/message_passing/safe_message_handlers) 示例以及下面的[控制处理器并发](#control-handler-concurrency)和[等待消息处理器完成](#wait-for-message-handlers)部分。
+
+以下代码执行一个 Activity 来调用远程服务的网络调用。
+它修改了前面页面上的更新处理器，将其转换为 `async def`：
+
+```python
+@activity.defn
+async def call_greeting_service(to_language: Language) -> Optional[str]:
+    await asyncio.sleep(0.2)  # Pretend that we are calling a remote service.
+    greetings = {
+        Language.Arabic: "مرحبا بالعالم",
+        Language.Chinese: "你好，世界",
+        Language.English: "Hello, world",
+        Language.French: "Bonjour, monde",
+        Language.Hindi: "नमस्ते दुनिया",
+        Language.Spanish: "Hola mundo",
+    }
+    return greetings.get(to_language)
+
+
+@workflow.defn
+class GreetingWorkflow:
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        ...
+    ...
+    @workflow.update
+    async def set_language(self, language: Language) -> Language:
+        if language not in self.greetings:
+            # 👉 Use a lock here to ensure that multiple calls to set_language are processed in order.
+            async with self.lock:
+                greeting = await workflow.execute_activity(
+                    call_greeting_service,
+                    language,
+                    start_to_close_timeout=timedelta(seconds=10),
+                )
+                if greeting is None:
+                    # 👉 An update validator cannot be async, so cannot be used to check that the remote
+                    # call_greeting_service supports the requested language. Raising ApplicationError
+                    # will fail the Update, but the WorkflowExecutionUpdateAccepted event will still be
+                    # added to history.
+                    raise ApplicationError(
+                        f"Greeting service does not support {language.name}"
+                    )
+                self.greetings[language] = greeting
+        previous_language, self.language = self.language, language
+        return previous_language
+```
+
+将代码更新为使用 `async def` 后，更新处理器可以调度 Activity 并等待结果。
+虽然 `async def` 信号处理器也可以执行 Activity，但使用更新处理器允许 Client 在 Activity 完成后接收结果或错误。
+这让您的客户端可以跟踪更新的 Activity、子 Workflow 等的异步工作进度。
+
+### 添加等待条件来阻塞
+
+有时，`async def` 信号或更新处理器需要满足某些条件才能继续。
+您可以使用 [`workflow.wait_condition`](https://python.temporal.io/temporalio.workflow.html#wait_condition) 来阻止代码执行直到条件为真。
+您通过传递返回 `True` 或 `False` 的函数来指定条件，并且您可以选择设置超时。
+这是一个重要的功能，帮助您控制处理器逻辑。
+
+以下是 `workflow.wait_condition` 的三个重要用例：
+
+- 等待信号或更新到达。
+- 在处理器中等待直到适合继续。
+- 在主 Workflow 中等待，直到所有活动处理器完成。
+
+#### 等待信号或更新到达
+
+通常使用 `workflow.condition` 等待 Client 发送的特定信号或更新：
+
+```python
+@workflow.defn
+class GreetingWorkflow:
+    def __init__(self) -> None:
+        self.approved_for_release = False
+        self.approver_name: Optional[str] = None
+
+    @workflow.signal
+    def approve(self, input: ApproveInput) -> None:
+        self.approved_for_release = True
+        self.approver_name = input.name
+
+    @workflow.run
+    async def run(self) -> str:
+        await workflow.wait_condition(lambda: self.approved_for_release)
+        ...
+        return self.greetings[self.language]
+```
+
+#### 在处理器中使用等待条件 {#wait-in-message-handler}
+
+通常使用 Workflow 等待条件来等待处理器应该开始的时间。
+您也可以在处理器中的任何其他地方使用等待条件来等待特定条件变为 `True`。
+这允许您编写在多个点暂停的处理器，每次都等待所需条件变为 `True`。
+
+考虑一个 `ready_for_update_to_execute` 方法，它在您的更新处理器执行之前运行。
+`workflow.wait_condition` 方法等待直到您的条件满足：
+
+```python
+@workflow.update
+async def my_update(self, update_input: UpdateInput) -> str:
+    await workflow.wait_condition(
+        lambda: self.ready_for_update_to_execute(update_input)
+    )
+```
+
+您也可以在处理器中的任何其他地方使用等待条件来等待特定条件变为真。
+这允许您编写在多个点暂停的处理器，每次都等待所需条件变为真。
+
+#### 确保处理器在 Workflow 完成之前完成 {#wait-for-message-handlers}
+
+Workflow 等待条件可以确保您的处理器在 Workflow 完成之前完成。
+当您的 Workflow 使用 `async def` 信号或更新处理器时，您的主 Workflow 方法可以在处理器仍在等待异步任务（如 Activity 结果）时返回或继续新。
+Workflow 完成可能会中断处理器完成关键工作，并在尝试检索更新结果时导致客户端错误。
+使用 [`workflow.wait_condition`](https://python.temporal.io/temporalio.workflow.html#wait_condition) 和 [`all_handlers_finished`](https://python.temporal.io/temporalio.workflow.html#all_handlers_finished) 来解决这个问题并允许您的 Workflow 顺利结束：
+
+```python
+@workflow.defn
+class MyWorkflow:
+    @workflow.run
+    async def run(self) -> str:
+        ...
+        await workflow.wait_condition(workflow.all_handlers_finished)
+        return "workflow-result"
+```
+
+默认情况下，当您允许带有未完成处理器执行的 Workflow 执行完成时，您的 Worker 会记录警告。
+您可以通过将 `unfinished_policy` 参数传递给 [`@workflow.signal`](https://python.temporal.io/temporalio.workflow.html#signal) / [`workflow.update`](https://python.temporal.io/temporalio.workflow.html#update) 装饰器来抑制每个处理器的这些警告：
+
+```python
+@workflow.update(unfinished_policy=workflow.HandlerUnfinishedPolicy.ABANDON)
+async def my_update(self) -> None:
+    ...
+```
+
+有关更多信息，请参阅[在 Workflow 完成之前完成处理器](/handling-messages#finishing-message-handlers)。
+
+### 使用 `@workflow.init` 在任何处理器执行之前对 Workflow 输入进行操作
+
+通常，您的 Workflow `__init__` 方法不会有任何参数。
+但是，如果您在 `__init__` 方法上使用 `@workflow.init` 装饰器，您可以给它与 `@workflow.run` 方法相同的 [Workflow 参数](/develop/python/workflows/basics#workflow-parameters)。
+然后 SDK 将确保您的 `__init__` 方法接收 [Client 发送](/develop/python/client/temporal-client#start-workflow-execution) 的 Workflow 输入参数。
+（Workflow 输入参数也会传递给您的 `@workflow.run` 方法——无论您是否使用 `@workflow.init` 装饰器，这都是肯定的。）
+如果您的消息处理器需要访问 workflow 输入，这很有用：请参阅[首先初始化 Workflow](/handling-messages#workflow-initializers)。
+
+这是一个例子。
+注意 `__init__` 和 `get_greeting` 必须具有相同的参数，具有相同的类型注解：
+
+```python
+@ dataclass
+class MyWorkflowInput:
+    name: str
+
+
+@workflow.defn
+class WorkflowRunSeesWorkflowInitWorkflow:
+    @workflow.init
+    def __init__(self, workflow_input: MyWorkflowInput) -> None:
+        self.name_with_title = f"Sir {workflow_input.name}"
+        self.title_has_been_checked = False
+
+    @workflow.run
+    async def get_greeting(self, workflow_input: MyWorkflowInput) -> str:
+        await workflow.wait_condition(lambda: self.title_has_been_checked)
+        return f"Hello, {self.name_with_title}"
+
+    @workflow.update
+    async def check_title_validity(self) -> bool:
+        # 👉 The handler is now guaranteed to see the workflow input
+        # after it has been processed by __init__.
+        is_valid = await workflow.execute_activity(
+            check_title_validity,
+            self.name_with_title,
+            schedule_to_close_timeout=timedelta(seconds=10),
+        )
+        self.title_has_been_checked = True
+        return is_valid
+```
+
+### 使用 `asyncio.Lock` 防止并发处理器执行 {#control-handler-concurrency}
+
+并发进程可能以不可预测的方式交互。
+编写不当的[并发消息传递](/handling-messages#message-handler-concurrency)代码在多个处理器实例同时运行时可能无法正常工作。
+以下是病态案例的示例：
+
+```python
+@workflow.defn
+class MyWorkflow:
+
+    @workflow.signal
+    async def bad_async_handler(self):
+        data = await workflow.execute_activity(
+            fetch_data, start_to_close_timeout=timedelta(seconds=10)
+        )
+        self.x = data.x
+        # 🐛🐛 Bug!! If multiple instances of this handler are executing concurrently, then
+        # there may be times when the Workflow has self.x from one Activity execution and self.y from another.
+        await asyncio.sleep(1)  # or await anything else
+        self.y = data.y
+```
+
+使用 `asyncio.Lock` 协调访问可以纠正此代码。
+锁定确保在任意给定时间只有一个处理器实例可以执行代码的特定部分：
+
+```python
+@workflow.defn
+class MyWorkflow:
+    def __init__(self) -> None:
+        ...
+        self.lock = asyncio.Lock()
+        ...
+
+    @workflow.signal
+    async def safe_async_handler(self):
+        async with self.lock:
+            data = await workflow.execute_activity(
+                fetch_data, start_to_close_timeout=timedelta(seconds=10)
+            )
+            self.x = data.x
+            # ✅ OK: the scheduler may switch now to a different handler execution, or to the main workflow
+            # method, but no other execution of this handler can run until this execution finishes.
+            await asyncio.sleep(1)  # or await anything else
+            self.y = data.y
+```
+
+## 消息处理器故障排除 {#message-handler-troubleshooting}
+
+向 Workflow 发送信号、更新或查询时，您的 Client 可能会遇到以下错误：
+
+- **客户端无法联系服务器**：
+  您将收到 [`temporalio.service.RPCError`](https://python.temporal.io/temporalio.service.RPCError.html)，其 `status` 属性为 [`RPCStatusCode`](https://python.temporal.io/temporalio.service.RPCStatusCode.html) `UNAVAILABLE`（在一些重试之后；请参阅 [`Client.connect`](https://python.temporal.io/temporalio.client.Client.html#connect) 的 `retry_config` 参数）。
+
+- **workflow 不存在**：
+  您将收到 [`temporalio.service.RPCError`](https://python.temporal.io/temporalio.service.RPCError.html) 异常，其 `status` 属性为 [`RPCStatusCode`](https://python.temporal.io/temporalio.service.RPCStatusCode.html) `NOT_FOUND`。
+
+有关此主题的非 Python 特定讨论，请参阅[消息处理器中的异常](/handling-messages#exceptions)。
+
+### 发送信号时的问题 {#signal-problems}
+
+使用信号时，在执行期间您的请求只会导致上述 `RPCError` 异常。
+
+对于查询和更新，Client 等待来自 Worker 的响应，因此在 Worker 的处理器执行期间可能会发生其他错误。
+
+### 发送更新时的问题 {#update-problems}
+
+在使用更新时，除了上述 `RPCError` 之外，您可能还会遇到以下错误：
+
+- **没有 Workflow Worker 轮询任务队列**：
+  您的请求将由 SDK Client 无限重试。
+  您可以使用 [`asyncio.timeout`](https://docs.python.org/3/library/asyncio-task.html#timeouts) 来设置超时。
+  这会引发 [`temporalio.client.WorkflowUpdateRPCTimeoutOrCancelledError`](https://python.temporal.io/temporalio.client.WorkflowUpdateRPCTimeoutOrCancelledError.html) 异常。
+
+- **更新失败**：您将收到 [`temporalio.client.WorkflowUpdateFailedError`](https://python.temporal.io/temporalio.client.WorkflowUpdateFailedError.html) 异常。
+  发生这种情况有两种方式：
+
+  - 更新被在 Workflow 中与更新处理器一起定义的更新验证器拒绝。
+
+  - 更新在被接受后失败。
+
+  更新失败类似于 [Workflow 失败](/references/failures#errors-in-workflows)。
+  在主方法中导致 Workflow 失败的问题也会在更新处理器中导致更新失败。
+  这些可能包括：
+
+      - 子 Workflow 失败
+      - Activity 失败（如果 Activity 重试次数设置为有限次数）
+      - Workflow 作者引发 [`ApplicationError`](/references/failures#application-failure)
+      - [workflow_failure_exception_types](https://python.temporal.io/temporalio.worker.Worker.html) 中列出的任何错误（默认情况下为空）
+
+- **处理器导致 Workflow 任务失败**：
+  [Workflow 任务失败](/references/failures#errors-in-workflows) 导致服务器无限重试 Workflow 任务。您的更新请求会发生什么取决于其阶段：
+  - 如果请求尚未被服务器接受，您会收到带有 `FAILED_PRECONDITION` 的 [`temporalio.service.RPCError`](https://python.temporal.io/temporalio.service.RPCError.html) 异常。
+  - 如果请求已被接受，它是持久化的。
+    在代码部署后 Workflow 恢复健康后，使用 [`UpdateHandle`](https://python.temporal.io/temporalio.client.WorkflowUpdateHandle.html) 获取更新结果。
+
+- **更新处理器执行期间 Workflow 完成**：
+  您将收到 [`temporalio.service.RPCError`](https://python.temporal.io/temporalio.service.RPCError.html) 异常，其 `status` 属性为 [`RPCStatusCode`](https://python.temporal.io/temporalio.service.RPCStatusCode.html) `NOT_FOUND`。
+  如果 Workflow 在更新处理器执行仍在进行时完成，则会发生这种情况，例如因为
+
+  - Workflow 被取消或失败。
+
+  - Workflow 正常完成或继续新，并且 Workflow 作者没有[等待处理器完成](/handling-messages#finishing-message-handlers)。
+
+### 发送查询时的问题 {#query-problems}
+
+在使用查询时，除了上述 `RPCError` 之外，您可能还会遇到以下错误：
+
+- **没有 Workflow Worker 轮询任务队列**：
+  您将收到 [`temporalio.service.RPCError`](https://python.temporal.io/temporalio.service.RPCError.html) 异常，其 `status` 属性为 [`RPCStatusCode`](https://python.temporal.io/temporalio.service.RPCStatusCode.html) `FAILED_PRECONDITION`。
+
+- **查询失败**：
+  如果在查询期间出现错误，您将收到 [`temporalio.client.WorkflowQueryFailedError`](https://python.temporal.io/temporalio.client.WorkflowQueryFailedError.html) 异常。
+  查询处理器中的任何异常都会触发此错误。
+  这与信号和更新请求不同，在信号和更新请求中，异常可能导致 Workflow 任务失败而不是。
+
+- **处理器导致 Workflow 任务失败。**
+  例如，如果查询处理器阻塞线程太久而不产生，则会发生这种情况。
+
+## 动态组件 {#dynamic-handler}
+
+动态 Workflow、Activity、信号、更新或查询是一种无名项。
+通常，这些项通过名称注册到 Worker 并在运行时调用。
+当具有已识别方法签名的未注册或无法识别的 Workflow、Activity 或消息请求到达时，Worker 可以使用预注册的动态替代品。
+
+例如，您可能发送一个启动名为"MyUnknownWorkflow"的 Workflow 的请求。
+在收到 Workflow 任务后，Worker 可能发现没有该类型的已注册 Workflow 定义。
+然后它会检查是否有注册的动态 Workflow。
+如果动态 Workflow 签名与传入的 Workflow 签名匹配，Worker 会像调用非动态静态命名版本一样调用它。
+
+通过注册 Temporal 组件的动态版本，Worker 可以在名称不匹配时回退到这些替代实现。
+
+:::caution
+
+谨慎使用动态元素并将其作为后备机制，而不是主要设计。
+它们可能引入长期的维护性和调试问题。
+将动态调用保留用于在编译时无法知道或无法知道名称的情况。
+
+:::
+
+### 设置动态信号、查询或更新处理器 {#set-a-dynamic-signal}
+
+动态信号、查询或更新指的是一个特殊的替代处理器。
+它用于当未注册的处理器请求到达时。
+
+考虑一个信号，您可能发送类似 `workflow.signal(MyWorkflow.my_signal_method, my_arg)` 的内容。
+这是一种类型安全的编译器检查方法，保证方法存在。
+还有一种非类型安全的基于字符串的形式：`workflow.signal('some-name', my_arg)`。
+发送到服务器时，名称仅在到达 Worker 后才检查。
+这就是"动态处理器"的用武之地。
+
+在找不到具有匹配名称和类型的处理器后，Worker 会检查注册的动态替代处理器。
+如果找到，Worker 会使用它代替。
+
+您必须选择加入动态访问。
+将 `dynamic=True` 添加到处理器装饰器（例如 `@workflow.signal(dynamic=True)`）以使处理器成为动态的。
+处理器的签名必须接受 `(self, name: str, args: Sequence[RawValue])`。
+使用 [payload_converter](https://python.temporal.io/temporalio.workflow.html#payload_converter) 函数将 `RawValue` 对象转换为您需要的类型。
+例如：
+
+```python
+from typing import Sequence
+
+from temporalio.common import RawValue
+...
+
+    @workflow.signal(dynamic=True)
+    async def dynamic_signal(self, name: str, args: Sequence[RawValue]) -> None:
+        ...
+```
+
+此示例创建一个 `dynamic_signal` 信号。
+当具有匹配签名的未注册或无法识别的信号到达时，动态赋值使用此处理器来管理信号。
+它负责将序列内容转换为方法逻辑可以处理和操作的数据形式。
+
+### 设置动态 Workflow {#set-a-dynamic-workflow}
+
+动态 Workflow 指的是一个特殊的替代 Workflow 定义。
+它用于当收到未知 Workflow 执行请求时。
+
+考虑前面描述的"MyUnknownWorkflow"示例。
+Worker 可能发现没有该名称或类型的已注册 Workflow 定义。
+在找不到具有匹配类型的 Workflow 定义后，Worker 会查找动态替代品。
+如果找到，它会调用它代替。
+
+要参与，您的 Workflow 必须选择加入动态访问。
+在 `@workflow.defn` 装饰器中添加 `dynamic=True` 使 Workflow 定义有资格参与动态调用。
+在调用之前，您必须将 Workflow 注册到 [Worker](https://python.temporal.io/temporalio.worker.html)。
+
+Workflow 定义的主 Workflow 方法必须接受类型 `Sequence[temporalio.common.RawValue]` 的单个参数。
+使用 [payload_converter](https://python.temporal.io/temporalio.workflow.html#payload_converter) 函数将 `RawValue` 对象转换为您需要的类型。
+例如：
+
+<div style={{backgroundColor: '#e0e0e0',padding: '0px 15px',borderRadius: '5px',border: '1px solid #cccccc',display: 'inline-block'}}><a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/dynamic_handlers/your_dynamic_workflow_dacx.py"><tt>查看完整示例</tt></a></div>
+
+```python
+# ...
+@workflow.defn(dynamic=True)
+class DynamicWorkflow:
+    @workflow.run
+    async def run(self, args: Sequence[RawValue]) -> str:
+        name = workflow.payload_converter().from_payload(args[0].payload, str)
+        return await workflow.execute_activity(
+            default_greeting,
+            YourDataClass("Hello", name),
+            start_to_close_timeout=timedelta(seconds=10),
+        )
+```
+
+此 Workflow 将第一个 `Sequence` 元素转换为字符串，并使用它来执行 Activity。
+
+### 设置动态 Activity {#set-a-dynamic-activity}
+
+动态 Activity 是一个替代实现。
+它用于当 Worker 收到具有未知 Activity 类型的 Activity 任务时。
+
+要参与，您的 Activity 必须选择加入动态访问。
+在 `@activity.defn` 装饰器中添加 `dynamic=True` 使 Activity 定义有资格参与动态调用。
+在调用之前，您必须将 Activity 注册到 [Worker](https://python.temporal.io/temporalio.worker.html)。
+
+然后 Activity 定义必须接受类型 `Sequence[temporalio.common.RawValue]` 的单个参数。
+使用 [payload_converter](https://python.temporal.io/temporalio.activity.html#payload_converter) 函数将 `RawValue` 对象转换为您需要的类型。
+例如：
+
+<div style={{backgroundColor: '#e0e0e0',padding: '0px 15px',borderRadius: '5px',border: '1px solid #cccccc',display: 'inline-block'}}><a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/dynamic_handlers/your_dynamic_activity_dacx.py"><tt>查看完整示例</tt></a></div>
+
+```python
+# ...
+@activity.defn(dynamic=True)
+async def dynamic_greeting(args: Sequence[RawValue]) -> str:
+    arg1 = activity.payload_converter().from_payload(args[0].payload, YourDataClass)
+    return (
+        f"{arg1.greeting}, {arg1.name}!\nActivity Type: {activity.info().activity_type}"
+    )
+# ...
+@workflow.defn
+class GreetingWorkflow:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        return await workflow.execute_activity(
+            "unregistered_activity",
+            YourDataClass("Hello", name),
+            start_to_close_timeout=timedelta(seconds=10),
+        )
+```
+
+此示例通过名称调用未注册的 Activity。
+Worker 使用注册的动态 Activity 代替来解析它。
+如果可能，优先使用编译器检查的类型安全参数而不是 Activity 名称字符串。

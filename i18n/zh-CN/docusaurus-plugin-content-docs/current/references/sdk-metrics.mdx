@@ -1,0 +1,545 @@
+---
+id: sdk-metrics
+title: Temporal SDK 指标参考
+sidebar_label: SDK 指标
+description: Temporal SDK 发出的指标涵盖客户端使用情况和 Worker 进程。可以调整指标以改善 Worker 性能，导出前以 temporal_ 为前缀。
+toc_max_heading_level: 4
+keywords:
+  - reference
+tags:
+  - Reference
+  - Metrics
+---
+
+:::info SDK 指标
+
+此页面上的信息与 [Temporal SDK](/encyclopedia/temporal-sdks) 相关。
+
+有关 [Temporal Cloud](/cloud/overview) 发出的指标，请参阅 [Cloud 指标](/cloud/metrics/)。
+
+有关 [OSS Cluster](/temporal-service) 发出的指标，请参阅 [Cluster 指标](/references/cluster-metrics)。
+
+某些 SDK 可能会发出超出此 SDK 指标参考中列出的指标。
+只有包含在此指标参考中的指标才有保证的已定义行为。
+其他指标被视为已弃用、不一致或实验性的。
+
+:::
+
+Temporal SDK 从 Temporal 客户端使用和 Worker 进程中发出一组指标。
+
+- [如何使用 Go SDK 发出指标](/develop/go/platform/observability#metrics)
+- [如何使用 Java SDK 发出指标](/develop/java/platform/observability#metrics)
+- [如何使用 Python SDK 发出指标](/develop/python/platform/observability#metrics)
+- [如何使用 TypeScript SDK 发出指标](/develop/typescript/platform/observability#metrics)
+- [如何使用 .NET SDK 发出指标](/develop/dotnet/platform/observability#metrics)
+- [如何使用 Ruby SDK 发出指标](/develop/ruby/platform/observability#metrics)
+- [如何根据指标调整 Worker 性能](/develop/worker-performance)
+
+所有指标在导出到其配置目的地之前都以 `temporal_` 为前缀。
+（此前缀在此参考的部分内容中已被移除。）
+目前，某些指标是特定于某些 SDK 的。
+
+TypeScript、Python、.NET 和 Ruby SDK 指标在 Core SDK 中定义。
+
+PHP 和 Go 指标在 Go SDK 中定义。
+
+Java 指标在 Java SDK 中定义。
+指标在以下位置定义。
+
+- [Core SDK Worker 指标](https://github.com/temporalio/sdk-core/blob/master/crates/sdk-core/src/telemetry/metrics.rs)
+- [Core SDK 客户端指标](https://github.com/temporalio/sdk-core/blob/master/crates/client/src/metrics.rs)
+- [Java SDK Worker 指标](https://github.com/temporalio/sdk-java/blob/master/temporal-sdk/src/main/java/io/temporal/worker/MetricsType.java)
+- [Java SDK 客户端指标](https://github.com/temporalio/sdk-java/blob/master/temporal-serviceclient/src/main/java/io/temporal/serviceclient/MetricsType.java)
+- [Go SDK Worker 和客户端指标](https://github.com/temporalio/sdk-go/blob/c32b04729cc7691f80c16f80eed7f323ee5ce24f/internal/common/metrics/constants.go)
+
+:::note SDK 间指标单位
+
+指标计量单位可能因报告它们的 SDK 而异：
+
+**基于 Core 的 SDK：** 直方图类型的指标默认以毫秒为单位测量。
+可以为使用 [Core SDK](/glossary#core-sdk) 的 SDK 自定义使用秒。
+Core SDK 是多个 Temporal SDK（包括 TypeScript、Python 和 .NET）使用的共享公共核心库。
+
+**Java 和 Go SDK：** 直方图类型的指标以秒为单位测量。
+
+:::
+
+每个指标可能附加有以下键的某种组合：
+
+- `task-queue`：Worker 实体正在轮询的任务队列
+- `namespace`：Worker 绑定到的命名空间
+- `poller_type`：以下之一：
+  - `workflow_task`
+  - `activity_task`
+  - `nexus_task`（仅限 Go 和 Java）
+  - `sticky_workflow_task`
+- `worker_type`：以下之一：
+  - `ActivityWorker`
+  - `WorkflowWorker`
+  - `LocalActivityWorker`（仅限 Go 和 Java）
+  - `NexusWorker`（仅限 Go 和 Java）
+- `activity_type`：与该指标关联的 Activity 函数的名称
+- `workflow_type`：与该指标关联的 Workflow 函数的名称
+- `operation`：RPC 方法名称；可用于与 Temporal 客户端 gRPC 请求相关的指标
+
+某些键可能在每个 SDK 中都不可用，直方图指标在每个 SDK 中可能有不同的桶。
+
+| 指标名称 | 发出者 | 指标类型 | 可用性 |
+| | --- | --- | --- |
+| [temporal_activity_execution_cancelled](#activity_execution_cancelled) | Worker | 计数器 | Java |
+| [temporal_activity_execution_failed](#activity_execution_failed) | Worker | 计数器 | Core, Go, Java |
+| [temporal_activity_execution_latency](#activity_execution_latency) | Worker | 直方图 | Core, Go, Java |
+| [temporal_activity_poll_no_task](#activity_poll_no_task) | Worker | 计数器 | Core, Go, Java |
+| [temporal_activity_schedule_to_start_latency](#activity_schedule_to_start_latency) | Worker | 直方图 | Core, Go, Java |
+| [temporal_activity_succeed_endtoend_latency](#activity_succeed_endtoend_latency) | Worker | 直方图 | Core, Go, Java |
+| [temporal_activity_task_error](#activity_task_error) | Worker | 计数器 | Go |
+| [temporal_corrupted_signals](#corrupted_signals) | Worker | 计数器 | Go, Java |
+| [temporal_local_activity_execution_cancelled](#local_activity_execution_cancelled) | Worker | 计数器 | Core, Go, Java |
+| [temporal_local_activity_execution_failed](#local_activity_execution_failed) | Worker | 计数器 | Core, Go, Java |
+| [temporal_local_activity_execution_latency](#local_activity_execution_latency) | Worker | 直方图 | Core, Go, Java |
+| [temporal_local_activity_succeeded_endtoend_latency](#local_activity_succeeded_endtoend_latency) | Worker | 直方图 | Core, Go, Java |
+| [temporal_local_activity_total](#local_activity_total) | Worker | 计数器 | Core, Go, Java |
+| [temporal_long_request](#long_request) | 服务客户端 | 计数器 | Core, Go, Java |
+| [temporal_long_request_failure](#long_request_failure) | 服务客户端 | 计数器 | Core, Go, Java |
+| [temporal_long_request_latency](#long_request_latency) | 服务客户端 | 直方图 | Core, Go, Java |
+| [temporal_nexus_poll_no_task](#nexus_poll_no_task) | Worker | 计数器 | Core, Go, Java |
+| [temporal_nexus_task_schedule_to_start_latency](#nexus_task_schedule_to_start_latency) | Worker | 直方图 | Core, Go, Java |
+| [temporal_nexus_task_execution_failed](#nexus_task_execution_failed) | Worker | 计数器 | Core, Go, Java |
+| [temporal_nexus_task_execution_latency](#nexus_task_execution_latency) | Worker | 直方图 | Core, Go, Java |
+| [temporal_nexus_task_endtoend_latency](#nexus_task_endtoend_latency) | Worker | 直方图 | Core, Go, Java |
+| [temporal_num_pollers](#num_pollers) | Worker | 仪表 | Core, Go |
+| [temporal_poller_start](#poller_start) | Worker | 计数器 | Go, Java |
+| [temporal_request](#request) | 服务客户端 | 计数器 | Core, Go, Java |
+| [temporal_request_failure](#request_failure) | 服务客户端 | 计数器 | Core, Go, Java |
+| [temporal_request_latency](#request_latency) | 服务客户端 | 直方图 | Core, Go, Java |
+| [temporal_resource_slots_mem_usage](#resource_slots_cpu_usage) | Worker | 仪表 | Core, Java |
+| [temporal_resource_slots_cpu_usage](#resource_slots_mem_usage) | Worker | 仪表 | Core, Java |
+| [temporal_sticky_cache_hit](#sticky_cache_hit) | Worker | 计数器 | Core, Go, Java |
+| [temporal_sticky_cache_miss](#sticky_cache_miss) | Worker | 计数器 | Core, Go, Java |
+| [temporal_sticky_cache_size](#sticky_cache_size) | Worker | 仪表 | Core, Go, Java |
+| [temporal_sticky_cache_total_forced_eviction](#sticky_cache_total_forced_eviction) | Worker | 计数器 | Go, Java |
+| [temporal_unregistered_activity_invocation](#unregistered_activity_invocation) | Worker | 计数器 | Go |
+| [temporal_worker_start](#worker_start) | Worker | 计数器 | Core, Go, Java |
+| [temporal_worker_task_slots_available](#worker_task_slots_available) | Worker | 仪表 | Core, Go, Java |
+| [temporal_worker_task_slots_used](#worker_task_slots_used) | Worker | 仪表 | Core, Go, Java |
+| [temporal_workflow_active_thread_count](#workflow_active_thread_count) | Worker | 仪表 | Java |
+| [temporal_workflow_cancelled](#workflow_cancelled) | Worker | 计数器 | Core, Go, Java |
+| [temporal_workflow_completed](#workflow_completed) | Worker | 计数器 | Core, Go, Java |
+| [temporal_workflow_continue_as_new](#workflow_continue_as_new) | Worker | 计数器 | Core, Go, Java |
+| [temporal_workflow_endtoend_latency](#workflow_endtoend_latency) | Worker | 直方图 | Core, Go, Java |
+| [temporal_workflow_failed](#workflow_failed) | Worker | 计数器 | Core, Go, Java |
+| [temporal_workflow_task_execution_failed](#workflow_task_execution_failed) | Worker | 计数器 | Core, Go, Java |
+| [temporal_workflow_task_execution_latency](#workflow_task_execution_latency) | Worker | 直方图 | Core, Go, Java |
+| [temporal_workflow_task_queue_poll_empty](#workflow_task_queue_poll_empty) | Worker | 计数器 | Core, Go, Java |
+| [temporal_workflow_task_queue_poll_succeed](#workflow_task_queue_poll_succeed) | Worker | 计数器 | Core, Go, Java |
+| [temporal_workflow_task_replay_latency](#workflow_task_replay_latency) | Worker | 直方图 | Core, Go, Java |
+| [temporal_workflow_task_schedule_to_start_latency](#workflow_task_schedule_to_start_latency) | Worker | 直方图 | Core, Go, Java |
+
+### activity_execution_cancelled
+
+活动执行已取消。
+
+- 类型：计数器
+- 可用于：Java
+- 标签：`activity_type`、`namespace`、`task_queue`
+
+### activity_execution_failed
+
+活动执行失败。
+这不包括 Go 和 Java SDK 中的本地活动失败（请参阅 [local_activity_execution_failed](#local_activity_execution_failed)）。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`activity_type`、`namespace`、`task_queue`
+
+### activity_execution_latency
+
+完成活动执行的时间，从生成活动任务到语言 SDK 响应完成（失败或成功）。
+
+- 类型：直方图
+- 可用于：Core, Go, Java
+- 标签：`activity_type`、`namespace`、`task_queue`
+
+### activity_poll_no_task
+
+活动 Worker 轮询活动任务超时，且没有可从任务队列中拾取的活动任务。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`
+
+### activity_schedule_to_start_latency
+
+活动任务的计划到开始时间（以秒为单位）。
+当生成活动执行时，可以设置[计划到开始超时](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout)。
+此指标用于确保活动任务正在及时从队列中处理。某些 SDK 可能包含 `activity_type` 标签，但指标不应因类型而异，因为它不影响从队列中拉取任务的速率。
+
+- 类型：直方图
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`
+
+### activity_succeed_endtoend_latency
+
+从安排到完成的成功结束活动执行的总延迟。
+不记录异步活动完成的指标。
+
+- 类型：直方图
+- 可用于：Core, Go, Java
+- 标签：`activity_type`、`namespace`、`task_queue`
+
+### activity_task_error
+
+活动任务处理或执行期间发生内部错误或 panic。
+
+- 类型：计数器
+- 可用于：Go
+- 标签：`activity_type`、`namespace`、`task_queue`、`workflow_type`
+
+### corrupted_signals
+
+无法反序列化的信号数。
+
+- 类型：计数器
+- 可用于：Go, Java
+- 标签：`namespace`、`task_queue`、`workflow_type`
+
+### local_activity_execution_cancelled
+
+本地活动执行已取消。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`activity_type`、`namespace`、`task_queue`
+
+### local_activity_execution_failed
+
+本地活动执行失败。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`activity_type`、`namespace`、`task_queue`
+
+### local_activity_execution_latency
+
+完成本地活动执行的时间，从生成第一个活动任务到 SDK 响应执行完成。
+
+- 类型：直方图
+- 可用于：Core, Go, Java
+- 标签：`activity_type`、`namespace`、`task_queue`
+
+### local_activity_succeeded_endtoend_latency
+
+成功结束的本地活动执行的总延迟（从安排到完成）。
+
+- 类型：直方图
+- 可用于：Core, Go, Java
+- 标签：`activity_type`、`namespace`、`task_queue`
+
+### local_activity_total
+
+[本地活动执行](/local-activity) 的总数。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`activity_type`、`namespace`、`task_queue`
+
+### long_request
+
+Temporal 客户端发出 RPC 长轮询请求。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`operation`
+
+### long_request_failure
+
+Temporal 客户端发出的 RPC 长轮询请求失败。
+此数字包含在长轮询 RPC 请求的 `long_request` 计数器中。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`operation`
+
+### long_request_latency
+
+Temporal 客户端 gRPC 长轮询请求的延迟。
+
+- 类型：直方图
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`operation`
+
+### nexus_poll_no_task
+
+Nexus Worker 轮询 Nexus 任务超时，且没有可从任务队列中拾取的 Nexus 任务。
+
+- 类型：计数器
+- 可用于：Go, Java
+- 标签：`namespace`、`task_queue`
+
+### nexus_task_schedule_to_start_latency
+
+Nexus 任务的计划到开始时间（以秒为单位）。计划时间取自相应请求到达 Frontend 服务到 SDK 开始处理任务的时间。
+
+此时间受在处理此请求时给予 Frontend 的 `Request-Timeout` 标头的限制。
+
+- 类型：直方图
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`
+
+### nexus_task_execution_failed
+
+处理 Nexus 任务时发生错误。这包括从用户处理程序返回的任何错误以及 SDK 中的意外内部错误。
+
+- 类型：计数器
+- 可用于：Go, Java
+- 标签：`namespace`、`task_queue`、`nexus_service`、`nexus_operation`、`failure_reason`
+
+`failure_reason` 标签的有效值：
+
+- `internal_sdk_error`：在处理 Nexus 任务时，SDK 内部发生意外内部错误。表示 SDK 中的错误。
+- `handler_error_{TYPE}`：用户处理程序代码返回了预定义错误，如 [Nexus 规范](https://github.com/nexus-rpc/api/blob/main/SPEC.md#predefined-handler-errors) 中所指定。
+  如果处理程序返回意外错误，则 TYPE 设置为 `INTERNAL`。
+- `timeout`：用户处理程序代码未在请求超时内返回。
+- `operation_failed`：用户处理程序代码已指示操作失败。在 Go 中，这映射到状态为 `failed` 的 `UnsuccessfulOperationError`。
+- `operation_canceled`：用户处理程序代码已指示操作已取消。在 Go 中，这映射到状态为 `canceled` 的 `UnsuccessfulOperationError`。
+
+### nexus_task_execution_latency
+
+完成 Nexus 任务的时间，从 SDK 中 Nexus 任务处理开始到用户处理程序完成。
+
+- 类型：直方图
+- 可用于：Go, Java
+- 标签：`namespace`、`task_queue`、`nexus_service`、`nexus_operation`
+
+### nexus_task_endtoend_latency
+
+Nexus 任务从相应请求到达 Frontend 到 SDK 从服务器收到任务完成确认后的总延迟。
+
+- 类型：直方图
+- 可用于：Go, Java
+- 标签：`namespace`、`task_queue`、`nexus_service`、`nexus_operation`
+
+### num_pollers
+
+正在轮询的 Worker 实体当前数量。
+
+- 类型：仪表
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`poller_type`、`task_queue`
+
+### poller_start
+
+Worker 实体轮询器已启动。
+
+- 类型：计数器
+- 可用于：Go, Java
+- 标签：`namespace`、`task_queue`
+
+### request
+
+Temporal 客户端发出 RPC 请求。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`operation`
+
+### request_failure
+
+Temporal 客户端发出的 RPC 请求失败。
+此数字包含在 RPC 请求的 `request` 计数器中。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`operation`
+
+### request_latency
+
+Temporal 客户端 gRPC 请求的延迟。
+
+- 类型：直方图
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`operation`
+
+### resource_slots_cpu_usage
+
+CPU 使用率，值在 0 到 100 之间。如果启用，这是资源插槽调谐器所感知到的。
+
+- 类型：仪表
+- 可用于：Core, Java
+
+### resource_slots_mem_usage
+
+内存使用率，值在 0 到 100 之间。如果启用，这是资源插槽调谐器所感知到的。
+
+- 类型：仪表
+- 可用于：Core, Java
+
+### sticky_cache_hit
+
+Workflow 任务找到了可运行的缓存 Workflow 执行。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`
+
+### sticky_cache_miss
+
+Workflow 任务没有找到可运行的缓存 Workflow 执行。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`
+
+### sticky_cache_size
+
+当前缓存大小，以 Workflow 执行数表示。
+
+- 类型：仪表
+- 可用于：Core, Go, Java
+- 标签：`namespace`（TypeScript、Java）、`task_queue`（TypeScript）
+
+### sticky_cache_total_forced_eviction
+
+Workflow 执行已从缓存中主动移除。
+
+- 类型：计数器
+- 可用于：Go, Java
+- 标签：`namespace`、`task_queue`
+
+### unregistered_activity_invocation
+
+生成活动执行的请求未向 Worker 注册。
+
+- 类型：计数器
+- 可用于：Go
+- 标签：`activity_type`、`namespace`、`task_queue`、`workflow_type`
+
+### worker_start
+
+Worker 实体已注册、创建或启动。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`、`worker_type`
+
+### worker_task_slots_available
+
+当前可用的 Workflow、活动、本地活动或 Nexus 任务执行槽的总数。
+使用 `worker_type` 键来区分执行槽。
+Worker 类型指定执行某些任务的能力。
+例如，Workflow Worker 执行 Workflow 任务，活动 Worker 执行活动任务，等等。
+
+- 类型：仪表
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`、`worker_type`
+
+### worker_task_slots_used
+
+当前使用的 Workflow、活动、本地活动或 Nexus 任务执行槽的总数。
+使用 `worker_type` 键来区分执行槽。
+Worker 类型指定执行某些任务的能力。
+例如，Workflow Worker 执行 Workflow 任务，活动 Worker 执行活动任务，等等。
+
+- 类型：仪表
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`、`worker_type`
+
+### workflow_active_thread_count
+
+Worker 进程中的 Workflow 线程总数。
+
+- 类型：仪表
+- 可用于：Java
+
+### workflow_cancelled
+
+Workflow 执行因取消请求而结束。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`、`workflow_type`
+
+### workflow_completed
+
+Workflow 执行成功完成。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`、`workflow_type`
+
+### workflow_continue_as_new
+
+Workflow 以继续为新执行结束。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`、`workflow_type`
+
+### workflow_endtoend_latency
+
+单个 Workflow 运行从安排到完成的总 Workflow 执行时间。（重试的 Workflow 执行是一个单独的运行。）
+
+- 类型：直方图
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`、`workflow_type`
+
+### workflow_failed
+
+Workflow 执行失败。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`、`workflow_type`
+
+### workflow_task_execution_failed
+
+Workflow 任务执行失败。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`、`workflow_type`、`failure_reason`
+
+`failure_reason` 标签的有效值：
+
+- `NonDeterminismError`：Workflow 任务因非确定性错误而失败。
+- `WorkflowError`：Workflow 任务因任何其他原因失败。
+
+### workflow_task_execution_latency
+
+Workflow 任务执行时间。
+
+- 类型：直方图
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`、`workflow_type`
+
+### workflow_task_queue_poll_empty
+
+Workflow Worker 轮询任务队列并在没有拾取 Workflow 任务的情况下超时。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`
+
+### workflow_task_queue_poll_succeed
+
+Workflow Worker 轮询任务队列并成功拾取 Workflow 任务。
+
+- 类型：计数器
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`
+
+### workflow_task_replay_latency
+
+重放 Workflow 任务以追赶的时间。
+
+- 类型：直方图
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`、`workflow_type`
+
+### workflow_task_schedule_to_start_latency
+
+Workflow 任务的计划到开始时间。
+
+- 类型：直方图
+- 可用于：Core, Go, Java
+- 标签：`namespace`、`task_queue`

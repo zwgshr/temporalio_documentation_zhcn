@@ -1,0 +1,36 @@
+---
+id: activities
+title: 什么是 Temporal 活动？
+sidebar_label: 活动
+description:
+  了解 Temporal 活动，包括活动定义、类型、执行、幂等性、取消、本地活动和独立活动。
+slug: /activities
+toc_max_heading_level: 4
+keywords:
+  - explanation
+  - term
+  - timeouts
+tags:
+  - Concepts
+  - Activities
+  - Durable Execution
+---
+
+本指南全面概述了 Temporal 活动，包括[活动定义](/activity-definition)、[活动类型](/activity-definition#activity-type)、[活动执行](/activity-execution)、[本地活动](/local-activity)和[独立活动](/standalone-activity)。
+
+活动是一个执行单个、定义良好操作的普通函数或方法（无论是短期还是长期运行），例如调用其他服务、转码媒体文件或发送电子邮件。活动代码可以是非确定性的。建议它是[幂等的](/activity-definition#idempotency)。
+
+活动是最常见的 Temporal 原语，包含小型工作单元，例如：
+
+- 单次写操作，如更新用户信息或提交信用卡付款
+- 批量相似写操作，如创建多个订单或发送多条消息
+- 一个或多个读操作后跟一个写操作，如在更新订单状态前检查产品状态和用户地址
+- 应该被缓存的读操作，如 LLM 调用、大型下载或慢轮询读操作
+
+较大的功能单元应该被拆分为多个活动。这样更容易进行故障恢复、设置短超时时间并保持幂等性。
+
+工作流代码编排活动的执行，并持久化结果。如果活动执行失败，任何后续重试都将从初始状态开始，除非您的代码使用（[心跳详情负载](/encyclopedia/detecting-activity-failures#activity-heartbeat)）进行检查点（将状态存储在服务器上，并在恢复后续尝试时使用）。
+
+活动函数由 Worker 进程执行。当活动函数返回时，Worker 将结果作为 [ActivityTaskCompleted](/references/events#activitytaskcompleted) 事件发送回 Temporal Service。该事件被添加到工作流执行的事件历史中。关于其他活动相关事件，请参阅[活动事件](/workflow-execution/event#activity-events)。
+
+如果您只想执行一个活动函数，则不需要使用工作流：您可以直接使用 SDK 客户端调用它作为[独立活动](/standalone-activity)。

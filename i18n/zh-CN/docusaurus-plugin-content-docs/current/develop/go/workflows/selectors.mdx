@@ -1,0 +1,160 @@
+---
+id: selectors
+title: 选择器 - Go SDK
+sidebar_label: 选择器
+toc_max_heading_level: 4
+keywords:
+  - selectors
+tags:
+  - Durable Timers
+  - Workflows
+  - Go SDK
+  - Temporal SDKs
+description: 使用 Temporal 的 Go SDK 选择器与 Future、Timer 和通道。确保确定性 Workflow 执行并高效处理多个并行任务。
+---
+
+本页面说明如何执行以下操作：
+
+- [将选择器与 Future 一起使用](#use-selectors-with-futures)
+- [将选择器与 Timer 一起使用](#use-selectors-with-timers)
+- [将选择器与通道一起使用](#use-selectors-with-channels)
+
+在 Go 中，`select` 语句允许 goroutine 等待多个通信操作。
+`select` **阻塞直到其情况之一可以运行**，然后执行该情况。
+如果有多个已准备好，它会随机选择一个。
+
+但是，由于随机性质，常规 Go select 语句不能直接在 Workflow 内部使用。
+Temporal 的 Go SDK `Selector` 类似且作为替代品。
+它们可以在通道上阻塞发送和接收，但作为奖励可以在 Future 延迟工作上监听。
+使用选择器来延迟和处理工作（代替 Go 的 `select`）对于确保确定性 Workflow 代码执行是必要的（尽管在 Activity 代码中使用 `select` 是可以的）。
+
+## 完整 API 示例 {#api-example}
+
+API 与 `select` 的差异很大，值得记录：
+
+```go
+func SampleWorkflow(ctx workflow.Context) error {
+	// 标准 Workflow 设置代码省略...
+
+	// API 示例：声明一个新的选择器
+	selector := workflow.NewSelector(ctx)
+
+	// API 示例：延迟代码执行直到代表 Activity 结果的 Future 准备好
+	work := workflow.ExecuteActivity(ctx, ExampleActivity)
+	selector.AddFuture(work, func(f workflow.Future) {
+		// 延迟代码省略...
+	})
+
+	// 更多并行 timer 和 activity 启动...
+
+	// API 示例：从通道接收信息
+	var signalVal string
+	channel := workflow.GetSignalChannel(ctx, channelName)
+	selector.AddReceive(channel, func(c workflow.ReceiveChannel, more bool) {
+		// 匹配通道不会使用消息。
+		// 所以必须在这里显式使用
+		c.Receive(ctx, &signalVal)
+		// 使用收到的信息做一些事情
+	})
+
+	// API 示例：阻塞直到下一个 Future 准备好运行
+	// 重要！在你调用 selector.Select 之前，延迟的代码都不会运行
+	selector.Select(ctx)
+
+	// Todo: 记录 selector.HasPending
+}
+```
+
+## 将选择器与 Future 一起使用
+
+您通常在 `Activity` 之后添加 `Future`：
+
+```go
+// API 示例：延迟代码执行直到 activity 完成后
+work := workflow.ExecuteActivity(ctx, ExampleActivity)
+selector.AddFuture(work, func(f workflow.Future) {
+// 延迟代码省略...
+})
+```
+
+单独调用 `ExecuteActivity` 不会导致实际 Activity 执行。它会产生一个命令，当 Workflow 定义中有 yield 点时该命令会与其他命令一起批处理。在您调用 `selector.Select(ctx)` 之前，您的 `Future` 不会运行。因此，在调用 `selector.Select` 之前，对 `ExecuteActivity` 的任何调用都不会导致命令被发送到服务器。
+
+调用 `selector.Select(ctx)` 实际上并不执行 `Future`，而是_请求_执行 `Future`。因此，这是 SDK 将执行 Activity 的命令传达到服务器的 point。
+
+```go
+  // API 示例：有条件地阻塞
+  if somecondition != nil {
+    selector.Select(ctx)
+  }
+
+  // API 示例：弹出所有剩余的 Future
+  for i := 0; i < len(someArray); i++ {
+    selector.Select(ctx) // 这会等待一个分支
+    // 你可以在这里中断执行
+  }
+```
+
+Future 在每个 Selector 实例中只匹配一次，即使多次调用 Select 也是如此。
+如果有多个项目可用，匹配的顺序是未定义的。
+
+## 将选择器与 Timer 一起使用
+
+Future 的一个重要用例是在 timer 和待处理 activity 之间设置竞速，有效地添加一个不会导致任何错误或重试该 activity 的"软"超时。
+
+例如，[Timer 示例](https://github.com/temporalio/samples-go/blob/master/timer) 展示如何编写一个长时间运行的订单处理操作，其中：
+
+- 如果处理时间过长，我们会向用户发送关于延迟的通知电子邮件，但我们不会取消操作
+- 如果操作在 timer 触发之前完成，那么我们想取消 timer
+
+```go
+var processingDone bool
+f := workflow.ExecuteActivity(ctx, OrderProcessingActivity)
+selector.AddFuture(f, func(f workflow.Future) {
+	processingDone = true
+	// 取消 timerFuture
+	cancelHandler()
+})
+
+// 使用 timer future 在处理时间过长时发送通知电子邮件
+timerFuture := workflow.NewTimer(childCtx, processingTimeThreshold)
+selector.AddFuture(timerFuture, func(f workflow.Future) {
+	if !processingDone {
+		// 当 timer 触发时处理尚未完成，发送通知电子邮件
+		_ = workflow.ExecuteActivity(ctx, SendEmailActivity).Get(ctx, nil)
+	}
+})
+
+// 等待 timer 或订单处理完成
+selector.Select(ctx)
+```
+
+我们使用 `workflow.NewTimer` API 创建 timer。
+
+## 将选择器与通道一起使用
+
+`selector.AddReceive(channel, func(c workflow.ReceiveChannel, more bool) {})` 是从 `通道`接收消息的主要机制。
+
+```go
+// API 示例：从通道接收信息
+var signalVal string
+channel := workflow.GetSignalChannel(ctx, channelName)
+selector.AddReceive(channel, func(c workflow.ReceiveChannel, more bool) {
+	c.Receive(ctx, &signalVal)
+	// 使用收到的信息做一些事情
+})
+```
+
+仅仅匹配通道不会使用消息；必须使用 `c.Receive(ctx, &signalVal)` 显式使用。
+
+## 查询选择器状态
+
+您可以使用 `selector.HasPending` API 来确保在 Workflow 关闭时信号不会丢失（例如通过 `ContinueAsNew`）。
+
+## 了解更多
+
+最好通过示例学习选择器的使用：
+
+- 在 Activity 和 Timer 之间设置竞速条件，并有条件地执行（[Timer 示例](https://github.com/temporalio/samples-go/blob/14980b3792cc3a8447318fefe9a73fe0a580d4b9/timer/workflow.go)）
+- 在通道中接收信息（[Mutex 示例](https://github.com/temporalio/samples-go/blob/14980b3792cc3a8447318fefe9a73fe0a580d4b9/mutex/mutex_workflow.go)）
+- 循环遍历工作列表并并行调度它们（[DSL 示例](https://github.com/temporalio/samples-go/blob/14980b3792cc3a8447318fefe9a73fe0a580d4b9/dsl/workflow.go)）
+- 并行执行 activity，选择第一个结果，取消其余（[Pick First 示例](https://github.com/temporalio/samples-go/blob/14980b3792cc3a8447318fefe9a73fe0a580d4b9/pickfirst/pickfirst_workflow.go)）

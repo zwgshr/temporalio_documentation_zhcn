@@ -1,0 +1,200 @@
+---
+id: timeouts
+title: Activity 超时 - PHP SDK
+sidebar_label: 超时
+description: 使用 Temporal PHP SDK 优化 Workflow 执行 - 高效设置 Activity 超时和重试策略。
+toc_max_heading_level: 4
+keywords:
+  - PHP
+  - 故障检测
+  - 超时
+tags:
+  - Activities
+  - Workflows
+  - 错误
+  - 失败
+  - PHP SDK
+  - Temporal SDKs
+---
+
+## 如何设置 Activity 超时 {#activity-timeouts}
+
+每个 Activity 超时控制着 Activity 执行不同方面的最大持续时间。
+
+Activity Options 中有以下超时设置可用：
+
+- **[调度至结束超时 (Schedule-To-Close Timeout)](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout)：** 是整个 [Activity 执行](/activity-execution) 所允许的最大时间。
+- **[开始至结束超时 (Start-To-Close Timeout)](/encyclopedia/detecting-activity-failures#start-to-close-timeout)：** 是单个 [Activity 任务执行](/tasks#activity-task-execution) 所允许的最大时间。
+- **[调度至开始超时 (Schedule-To-Start Timeout)](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout)：** 是从 [Activity 任务](/tasks#activity-task) 被调度到 [Worker](/workers#worker) 开始执行该任务所允许的最大时间。
+
+Activity 执行必须设置 Start-To-Close 或 Schedule-To-Close 超时之一。
+
+因为 Activities 是可重入的，所以只能使用一个 stub 来进行多个 Activity 调用。
+
+可用的超时设置：
+
+- withScheduleToCloseTimeout()
+- withStartToCloseTimeout()
+- withScheduleToStartTimeout()
+
+```php
+$this->greetingActivity = Workflow::newActivityStub(
+    GreetingActivityInterface::class,
+    // 设置 Activity 超时持续时间
+    ActivityOptions::new()
+        ->withScheduleToCloseTimeout(CarbonInterval::seconds(2))
+        // ->withStartToCloseTimeout(CarbonInterval::seconds(2))
+        // ->withScheduleToStartTimeout(CarbonInterval::seconds(10))
+);
+```
+
+### 如何设置 Activity 重试策略 {#activity-retries}
+
+重试策略与超时协同工作，提供细粒度控制以优化执行体验。
+
+如果未提供自定义重试策略，Activity 执行会自动关联默认的[重试策略](/encyclopedia/retry-policies)。
+
+要设置 Activity 重试，请在 `{@link ActivityOptions}` 上设置 `{@link RetryOptions}`。
+以下示例使用给定选项创建一个新 Activity。
+
+```php
+$this->greetingActivity = Workflow::newActivityStub(
+    GreetingActivityInterface::class,
+    ActivityOptions::new()
+        ->withScheduleToCloseTimeout(CarbonInterval::seconds(10))
+        ->withRetryOptions(
+            RetryOptions::new()
+                ->withInitialInterval(CarbonInterval::seconds(1))
+                ->withMaximumAttempts(5)
+                ->withNonRetryableExceptions([\InvalidArgumentException::class])
+        )
+);
+}
+```
+
+有关可执行代码示例，请参阅 PHP 示例仓库中的 [ActivityRetry 示例](https://github.com/temporalio/samples-php/tree/master/app/src/ActivityRetry)。
+
+### 如何设置必需的 Activity 超时 {#required-timeout}
+
+Activity 执行语义依赖于多个参数。
+唯一需要设置的值是 [调度至结束超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout) 或 [开始至结束超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout) 之一。
+这些值在 Activity Options 中设置。
+
+## Activity 下次重试延迟 {#activity-next-retry-delay}
+
+**如何使用 Temporal PHP SDK 覆盖 Activity 失败后的下次重试延迟**
+
+您可以抛出带有 `nextRetryDelay` 字段设置的 [`ApplicationFailure`](/references/failures#application-failure)。
+此值将替换并覆盖重试策略上的重试间隔。
+
+例如，如果在一个 Activity 中要根据尝试次数设置间隔，可以这样做：
+
+```php
+$attempt = \Temporal\Activity::getInfo()->attempt;
+
+throw new \Temporal\Exception\Failure\ApplicationFailure(
+    message: "Something bad happened on attempt $attempt",
+    type: 'my_failure_type',
+    nonRetryable: false,
+    nextRetryDelay: \DateInterval::createFromDateString(\sprintf('%d seconds', $attempt * 3)),
+);
+```
+
+## 如何为 Activity 发送心跳 {#activity-heartbeats}
+
+[Activity 心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat)是从执行 Activity 的 [Worker 进程](/workers#worker-process) 发送到 [Temporal Service](/temporal-service) 的 ping。
+每次心跳都告知 Temporal Service [Activity 执行](/activity-execution)正在取得进展，并且 Worker 没有崩溃。
+如果 Temporal Service 在[心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout)时间段内未收到心跳，则该 Activity 将被视为失败，并且可以根据重试策略调度另一个 [Activity 任务执行](/tasks#activity-task-execution)。
+
+心跳不一定总是发送到 Temporal Service——它们可能被 Worker [节流](/encyclopedia/detecting-activity-failures#throttling)。
+
+当 Activities 心跳时，Temporal Service 会向 Activities 发送取消请求。不发送心跳的 Activities 无法接收取消。
+心跳节流可能导致取消比预期更晚送达。
+
+心跳可以包含描述 Activity 当前进度的 `details` 字段。
+如果 Activity 被重试，则 Activity 可以从最后发送的心跳中访问 `details`。
+某些 Activity 是长时间运行的。
+要快速响应崩溃，请使用心跳机制 `Activity::heartbeat()`，它让 Temporal Server 知道 Activity 仍然活着。
+这充当 Activity 进度的定期检查点机制。
+
+您可以在 Activity 心跳上附加 `details`。
+如果 Activity 超时，`details` 的最后值将包含在传递给 Workflow 的 `TimeoutFailure` 中。
+然后 Workflow 可以将 details 传递给下一个 Activity 调用。
+此外，您可以通过 `Activity::getHeartbeatDetails` 从 Activity 内部访问 details。
+当 Activity 在失败后重试时，`getHeartbeatDetails` 使您能够从最后成功的心跳中获取值。
+
+```php
+use Temporal\Activity;
+
+class FileProcessingActivitiesImpl implements FileProcessingActivities
+{
+    // ...
+    public function download(
+        string $bucketName,
+        string $remoteName,
+        string $localName
+    ): void
+    {
+        $this->dowloader->downloadWithProgress(
+            $bucketName,
+            $remoteName,
+            $localName,
+            // on progress
+            function ($progress) {
+                Activity::heartbeat($progress);
+            }
+        );
+
+        Activity::heartbeat(100); // download complete
+
+        // ...
+    }
+
+    // ...
+}
+```
+
+#### 如何设置心跳超时 {#heartbeat-timeout}
+
+[心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout)与 [Activity 心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat)协同工作。
+
+某些 Activity 是长时间运行的。
+要快速响应崩溃，请使用心跳机制 `Activity::heartbeat()`，它让 Temporal Server 知道 Activity 仍然活着。
+这充当 Activity 进度的定期检查点机制。
+
+您可以在 Activity 心跳上附加 `details`。
+如果 Activity 超时，`details` 的最后值将包含在传递给 Workflow 的 `TimeoutFailure` 中。
+然后 Workflow 可以将 details 传递给下一个 Activity 调用。
+此外，您可以通过 `Activity::getHeartbeatDetails` 从 Activity 内部访问 details。
+当 Activity 在失败后重试时，`getHeartbeatDetails` 使您能够从最后成功的心跳中获取值。
+
+```php
+use Temporal\Activity;
+
+class FileProcessingActivitiesImpl implements FileProcessingActivities
+{
+    // ...
+    public function download(
+        string $bucketName,
+        string $remoteName,
+        string $localName
+    ): void
+    {
+        $this->dowloader->downloadWithProgress(
+            $bucketName,
+            $remoteName,
+            $localName,
+            // on progress
+            function ($progress) {
+                Activity::heartbeat($progress);
+            }
+        );
+
+        Activity::heartbeat(100); // download complete
+
+        // ...
+    }
+
+    // ...
+}
+```

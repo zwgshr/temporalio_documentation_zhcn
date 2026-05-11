@@ -1,0 +1,84 @@
+---
+id: timeouts
+title: 工作流超时 - Go SDK
+sidebar_label: 超时
+description: 使用 Temporal Go SDK 优化工作流执行 - 高效设置工作流超时和重试策略。
+toc_max_heading_level: 4
+keywords:
+  - Go
+  - failure detection
+  - timeouts
+tags:
+  - Activities
+  - Workflows
+  - Errors
+  - Failures
+  - Go SDK
+  - Temporal SDKs
+---
+
+## 工作流超时 {#workflow-timeouts}
+
+每个工作流超时控制工作流执行不同方面的最大持续时间。
+
+工作流超时在 [启动工作流执行](#workflow-timeouts) 时设置。
+
+在继续之前，我们想指出，我们通常不建议设置工作流超时，因为工作流被设计为长期运行和有弹性的。
+相反，设置超时会限制其处理意外延迟或长时间运行过程的能力。
+如果您需要在工作流中的特定时间段后执行操作，我们建议使用计时器。
+
+- **[工作流执行超时](/encyclopedia/detecting-workflow-failures#workflow-execution-timeout)** - 限制单个工作流执行可以执行的最大时间。
+- **[工作流运行超时](/encyclopedia/detecting-workflow-failures#workflow-run-timeout)：** 限制单个工作流运行可以持续的最大时间。
+- **[工作流任务超时](/encyclopedia/detecting-workflow-failures#workflow-task-timeout)：** 限制 Worker 执行工作流任务的最大时间。
+
+创建 [`StartWorkflowOptions`](https://pkg.go.dev/go.temporal.io/sdk/client#StartWorkflowOptions) 的实例从 `go.temporal.io/sdk/client` 包，设置超时，然后将实例传递给 `ExecuteWorkflow` 调用。
+
+可用的超时：
+
+- `WorkflowExecutionTimeout`
+- `WorkflowRunTimeout`
+- `WorkflowTaskTimeout`
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  // ...
+  // 设置工作流超时持续时间
+  WorkflowExecutionTimeout: 24 * 365 * 10 * time.Hour,
+  // WorkflowRunTimeout: 24 * 365 * 10 * time.Hour,
+  // WorkflowTaskTimeout: 10 * time.Second,
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+## 工作流重试策略 {#workflow-retries}
+
+重试策略可以与超时协作，提供细粒度控制以优化执行体验。
+
+使用 [重试策略](/encyclopedia/retry-policies) 在失败时重试工作流执行。
+
+工作流执行默认不重试，重试策略应仅在某些情况下与工作流执行一起使用。
+
+创建 [`RetryPolicy`](https://pkg.go.dev/go.temporal.io/sdk/temporal#RetryPolicy) 的实例从 `go.temporal.io/sdk/temporal` 包，并将其作为 `StartWorkflowOptions` 实例的 `RetryPolicy` 字段的值提供。
+
+- 类型：[`RetryPolicy`](https://pkg.go.dev/go.temporal.io/sdk/temporal#RetryPolicy)
+- 默认值：无
+
+```go
+retrypolicy := &temporal.RetryPolicy{
+  InitialInterval:    time.Second,
+  BackoffCoefficient: 2.0,
+  MaximumInterval:    time.Second * 100,
+}
+workflowOptions := client.StartWorkflowOptions{
+  RetryPolicy: retrypolicy,
+  // ...
+}
+workflowRun, err := temporalClient.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```

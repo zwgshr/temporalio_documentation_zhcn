@@ -1,0 +1,49 @@
+---
+id: benign-exceptions
+title: 良性异常 - Python SDK
+sidebar_label: 良性异常
+description: 将预期或非严重的 Activity 错误标记为良性，以减少日志、指标和 OpenTelemetry 跟踪中的噪音。
+toc_max_heading_level: 2
+keywords:
+  - benign exceptions
+  - application failure
+  - error handling
+  - observability
+  - python
+tags:
+  - Activities
+  - Errors
+  - Failures
+  - Python SDK
+  - Temporal SDKs
+---
+
+**如何使用 Temporal Python SDK 将 Activity 错误标记为良性**
+
+当 Activity 抛出预期或非严重的错误时，它们会在日志、指标和 OpenTelemetry 跟踪中产生噪音，使识别真正的问题变得更加困难。
+通过将这些错误标记为良性，您可以在 Workflow 逻辑中仍然处理它们的同时，将它们从可观测性数据中排除。
+
+要将错误标记为良性，请在引发 [`ApplicationError`](https://python.temporal.io/temporalio.exceptions.ApplicationError.html) 时将 `category` 参数设置为 `ApplicationErrorCategory.BENIGN`。
+
+良性错误：
+- 会将 Activity 失败日志降级为 DEBUG 级别
+- 不会发出 Activity 失败指标
+- 不会将 OpenTelemetry 失败状态设置为 ERROR
+
+```python
+from temporalio import activity
+from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
+
+@activity.defn
+async def my_activity() -> str:
+    try:
+        return await call_external_service()
+    except Exception as err:
+        raise ApplicationError(
+            message=str(err),
+            # Mark this error as benign since it's expected
+            category=ApplicationErrorCategory.BENIGN,
+        )
+```
+
+对于作为正常操作一部分定期发生的 Activity 错误（如轮询尚未就绪的外部服务，或处理将被重试的预期瞬态故障），请使用良性异常。

@@ -1,0 +1,198 @@
+---
+id: overview
+title: Overview - Temporal Cloud
+sidebar_label: 概述
+description: Temporal Cloud 是一个完全托管的全球分布式持久执行平台，构建于单元架构之上。在 AWS 和 GCP 上可用，采用基于消费的定价，支持从自托管部署零停机迁移。
+slug: /cloud/overview
+toc_max_heading_level: 4
+keywords:
+  - temporal cloud
+  - managed service
+  - durable execution
+  - cell-based architecture
+  - multi-cloud
+  - high availability
+tags:
+  - Temporal Cloud
+---
+
+Temporal Cloud 是一个完全托管的持久执行平台。
+它处理运行 Temporal 的复杂性——持久化、复制、升级和可用性——以便您可以专注于构建应用程序。
+
+您的代码在您的环境中运行。
+Temporal Cloud 永远不会看到您的应用程序逻辑或敏感数据。
+该平台存储加密的工作流状态并编排执行，而您的 Worker 在您部署的任何地方执行业务逻辑。
+
+## Temporal Cloud 工作原理
+
+Temporal Cloud 作为分布式应用程序的控制平面运行：
+
+1. **您的环境**：您运行执行工作流和 Activity 代码的 Worker。这些可以部署在任何地方——Kubernetes、VM、无服务器、本地。
+2. **Temporal Cloud**：管理工作流状态、事件历史、任务队列和调度。所有数据在传输中和静态时都是加密的。
+3. **Temporal SDK**：您的应用程序使用 SDK 通过安全 gRPC 连接与 Temporal Cloud 通信。
+
+这种分离意味着 Temporal Cloud 与您的应用程序独立扩展。
+您控制 Worker 的计算资源；Temporal 处理编排层。
+
+## 架构
+
+### 基于单元的基础设施
+
+Temporal Cloud 使用基于单元的架构来实现隔离和可扩展性。
+每个单元是一个自包含的部署单元，有自己的：
+
+- 专用云账户和 VPC
+- 运行 Temporal 服务的 Kubernetes 集群
+- 跨三个可用区同步复制的主数据库
+- 用于工作流可见性和搜索的 Elasticsearch
+- 负载均衡器和入口管理
+- 可观测性和证书基础设施
+
+单元作为故障域。
+如果单元内的基础设施出现问题，只有该单元中的命名空间受影响。
+此设计限制了爆炸半径并支持独立扩展。
+
+### 数据平面和控制平面
+
+**数据平面**：工作流执行的地方。每个单元处理工作流操作、持久化状态和管理任务队列。数据平面针对低延迟和高吞吐量进行了优化。
+
+**控制平面**：管理配置、配置和生命周期操作。当您创建命名空间时，控制平面：
+1. 在您选择的区域中选择合适的单元
+2. 配置数据库资源和角色
+3. 生成并部署 mTLS 证书
+4. 配置入口路由并验证连接
+
+控制平面使用 Temporal 本身（持久执行）来可靠地编排这些操作。
+
+### 多云可用性
+
+Temporal Cloud 运行在 AWS 和 GCP 上：
+
+- **14 个 AWS 区域**：覆盖北美、欧洲、亚太和南美
+- **5 个 GCP 区域**：位于北美、欧洲和亚太
+
+您可以在任何支持的区域创建命名空间。
+对于灾难恢复，您可以跨云提供商内的区域或跨云提供商进行复制。
+
+请参阅[服务区域](/cloud/regions)获取可用区域的完整列表。
+
+## 内置可靠性
+
+每个 Temporal Cloud 命名空间都包含基本的高可用性：
+
+- **三区域复制**：在工作流状态跨三个可用区同步复制后再确认写入
+- **自动故障转移**：如果一个区域变得不可用，操作将在剩余区域继续
+- **99.9% SLA**：标准命名空间的合同正常运行时间保证
+
+### 高可用性功能
+
+对于需要更强保证的工作负载，Temporal Cloud 提供三种复制选项：
+
+| 部署 | 描述 | 用例 |
+|------------|-------------|----------|
+| **同区域** | 在一个区域内跨隔离单元复制 | 需要单元级隔离的单区域应用程序 |
+| **多区域** | 在一个云提供商内跨区域复制 | 地理冗余和合规要求 |
+| **多云** | 跨云提供商复制（AWS ↔ GCP） | 抵御提供商级中断的最大弹性 |
+
+高可用性命名空间包括：
+- **99.99% SLA**：四个九的合同正常运行时间保证
+- **Sub-1 分钟 RPO**：数据丢失的恢复点目标
+- **20 分钟 RTO**：故障转移完成的恢复时间目标
+- **自动或手动故障转移**：选择您喜欢的故障转移策略
+
+请参阅[高可用性](/cloud/high-availability)获取配置详情。
+
+## 安全模型
+
+Temporal Cloud 实现纵深防御安全：
+
+### 您的代码与您在一起
+
+Temporal Cloud 从不执行您的应用程序代码。
+Worker 在您的环境中运行，通过加密通道连接到 Temporal Cloud。
+您控制对计算资源和密钥的访问。
+
+### 客户端加密
+
+[数据转换器](/dataconversion) 允许您在数据离开 Worker 之前对其进行加密。
+Temporal Cloud 存储密文——如果服务被破坏，您的数据仍然加密。
+部署[编解码器服务器](/production-deployment/data-encryption) 以在 Web UI 中解密数据，而无需共享密钥。
+
+### 网络隔离
+
+- **mTLS 身份验证**：gRPC 端点的每个命名空间基于证书的相互身份验证
+- **API 密钥身份验证**：证书的替代方案，简化密钥管理
+- **私有连接**：AWS PrivateLink 和 GCP Private Service Connect 用于从不穿越公共互联网的流量
+
+### 合规
+
+Temporal Technologies 保持 SOC 2 Type 2 认证并符合 GDPR 和 HIPAA 法规。
+审计日志捕获所有 API 操作，可以导出到您的安全监控系统。
+
+请参阅[安全模型](/cloud/security)获取完整详情。
+
+## 基于消费的定价
+
+Temporal Cloud 根据您使用的内容收费：
+
+### 操作
+
+主要计费单元。
+操作是计费操作，如启动工作流、发送信号、记录心跳和完成 Activity。
+定价从每百万操作 $50 起，量大可享折扣。
+
+### 存储
+
+- **活跃存储**：正在运行的工作流的事件历史
+- **保留存储**：已完成工作流的事件历史（可配置保留期，最长 90 天）
+
+### 套餐
+
+四个层级——Essentials、Business、Enterprise 和 Mission Critical——支持级别、包含的操作/存储和 SAML、SCIM 等功能递增。
+Essentials 套餐起价 $100/月。
+
+在 [cloud.temporal.io](https://cloud.temporal.io) 提供自助注册和套餐管理。
+
+请参阅[定价](/cloud/pricing)获取详细费率和示例。
+
+## 可移植性
+
+Temporal Cloud 运行与开源发行版相同的 Temporal Server。
+这意味着：
+
+### 零代码更改
+
+为自托管 Temporal 构建的应用程序无需修改即可在 Temporal Cloud 上运行。
+更新连接配置以指向您的云命名空间——就这样。
+
+### 零停机迁移
+
+[自动化迁移](/cloud/migrate/automated) 使用工作流复制将正在运行的工作流从自托管迁移到云（或在云区域之间迁移），而不中断。
+无需工作流重启，无数据丢失，无停机。
+
+[手动迁移](/cloud/migrate/manual) 通过更新 Client 和 Worker 以使用新的命名空间端点来工作，而现有工作流自然完成。
+
+### 双向
+
+将工作负载从自托管迁移到云、从云迁移到自托管，或在云区域和提供商之间迁移。
+相同的迁移工具可在任何方向工作。
+
+## 自助运营
+
+Temporal Cloud 专为自助服务设计：
+
+- **Web UI**：在 [cloud.temporal.io](https://cloud.temporal.io) 创建命名空间、管理用户、配置设置
+- **CLI (`tcld`)**：从命令行自动执行操作
+- **Terraform provider**：命名空间、用户和配置的基础设施即代码
+- **Cloud Ops API**：用于自定义工具和自动化的编程访问
+
+标准操作无需支持工单。
+
+## 开始使用
+
+1. [注册 Temporal Cloud](https://temporal.io/get-cloud)
+2. [创建您的第一个命名空间](/cloud/namespaces)
+3. [连接您的 Worker](/cloud/get-started#set-up-your-clients-and-workers)
+4. [运行您的第一个工作流](/cloud/get-started#run-your-first-workflow)
+
+对于现有 Temporal 用户，请参阅[迁移](/cloud/migrate)将自托管工作负载迁移到云。

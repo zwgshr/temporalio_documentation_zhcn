@@ -1,0 +1,593 @@
+---
+id: testing-suite
+title: 测试 - Java SDK
+sidebar_label: 测试
+description: Temporal Application开发指南的测试部分涵盖Workflow和集成测试框架，包括端到端、集成和单元测试。单元测试可以使用Temporal Java SDK的TestWorkflowEnvironment和TestWorkflowExtension类进行设置和运行，实现自动化测试，使开发者能够测试Workflow
+toc_max_heading_level: 4
+keywords:
+  - activity
+  - cancellation
+  - event history
+  - java sdk
+  - heartbeat
+  - nexus
+  - replay
+  - testing
+  - timer
+  - workflow
+  - workflow execution
+tags:
+  - Testing
+  - Java SDK
+  - Temporal SDKs
+---
+
+Temporal Application开发指南的测试部分描述了促进Workflow和集成测试的框架。
+
+在Temporal中，您可以创建以下类型的自动化测试：
+
+- **端到端：** 运行带有所有Workflow、Activity和Nexus Operation的Temporal Server和Worker；从Client启动并与Workflow交互。
+- **集成：** 介于端到端和单元测试之间的任何内容。
+  - 使用模拟的Context和其他SDK导入运行Activity（通常还有网络请求）。
+  - 使用模拟的Activity和Nexus Operation运行Worker，并使用Client启动Workflow。
+  - 使用模拟的SDK导入运行Workflow。
+- **单元：** 运行一段Workflow、Activity或Nexus Operation代码（函数或方法）并模拟它调用的任何代码。
+
+我们通常建议将大部分测试编写为集成测试。
+
+由于测试服务器支持时间跳跃，因此对于使用Worker的端到端和集成测试，请使用测试服务器。
+
+## 测试框架 {#test-frameworks}
+
+Temporal Java SDK提供了一个测试框架来促进Workflow单元和集成测试。
+测试框架提供了一个`TestWorkflowEnvironment`类，其中包含Temporal服务的内存实现，支持自动时间跳跃。这使您可以轻松地在几秒钟内测试长期运行的Workflow，而无需更改Workflow代码。
+
+您可以将提供的`TestWorkflowEnvironment`与您选择的Java单元测试框架一起使用，例如JUnit。
+
+### 设置测试依赖
+
+要开始使用Java SDK测试框架，您需要将[`io.temporal:temporal-testing`](https://search.maven.org/artifact/io.temporal/temporal-testing)添加为项目的依赖项：
+
+**[Apache Maven](https://maven.apache.org/):**
+
+```maven
+<dependency>
+    <groupId>io.temporal</groupId>
+    <artifactId>temporal-testing</artifactId>
+    <version>1.17.0</version>
+    <scope>test</scope>
+</dependency>
+```
+
+**[Gradle Groovy DSL](https://gradle.org/):**
+
+```groovy
+testImplementation ("io.temporal:temporal-testing:1.17.0")
+```
+
+请确保设置的版本与[Temporal Java SDK](https://github.com/temporalio/sdk-java)的依赖版本相匹配。
+
+### 单元测试示例
+
+以下代码为`HelloActivity`示例实现单元测试：
+
+```java
+public class HelloActivityTest {
+
+    private TestWorkflowEnvironment testEnv;
+    private Worker worker;
+    private WorkflowClient client;
+
+    // Set up the test workflow environment
+    @Before
+    public void setUp() {
+        testEnv = TestWorkflowEnvironment.newInstance();
+        worker = testEnv.newWorker(TASK_QUEUE);
+        // Register your workflow implementations
+        worker.registerWorkflowImplementationTypes(GreetingWorkflowImpl.class);
+
+        client = testEnv.getWorkflowClient();
+    }
+
+    // Clean up test environment after tests are completed
+    @After
+    public void tearDown() {
+        testEnv.close();
+    }
+
+    @Test
+    public void testActivityImpl() {
+        // This uses the actual activity impl
+        worker.registerActivitiesImplementations(new GreetingActivitiesImpl());
+
+        // Start test environment
+        testEnv.start();
+
+        // Create the workflow stub
+        GreetingWorkflow workflow =
+                client.newWorkflowStub(
+                        GreetingWorkflow.class, WorkflowOptions.newBuilder().setTaskQueue(TASK_QUEUE).build());
+
+        // Execute our workflow waiting for it to complete
+        String greeting = workflow.getGreeting("World");
+        assertEquals("Hello World!", greeting);
+    }
+}
+```
+
+如果您不希望在单元测试期间执行实际的Activity或Nexus Operation实现，可以使用Mockito等框架来模拟它们。
+
+以下代码为`HelloActivity`示例实现单元测试，展示了如何模拟Activity：
+
+```java
+public class HelloActivityTest {
+
+    private TestWorkflowEnvironment testEnv;
+    private Worker worker;
+    private WorkflowClient client;
+
+    // Set up the test workflow environment
+    @Before
+    public void setUp() {
+        testEnv = TestWorkflowEnvironment.newInstance();
+        worker = testEnv.newWorker(TASK_QUEUE);
+        // Register your workflow implementations
+        worker.registerWorkflowImplementationTypes(GreetingWorkflowImpl.class);
+
+        client = testEnv.getWorkflowClient();
+    }
+
+    // Clean up test environment after tests are completed
+    @After
+    public void tearDown() {
+        testEnv.close();
+    }
+
+    @Test
+    public void testMockedActivity() {
+        // Mock our workflow activity
+        GreetingActivities activities = mock(GreetingActivities.class);
+        when(activities.composeGreeting("Hello", "World")).thenReturn("Hello Mocked World!");
+        worker.registerActivitiesImplementations(activities);
+
+        // Start test environment
+        testEnv.start();
+
+        // Create the workflow stub
+        GreetingWorkflow workflow =
+                client.newWorkflowStub(
+                        GreetingWorkflow.class, WorkflowOptions.newBuilder().setTaskQueue(TASK_QUEUE).build());
+
+        // Execute our workflow waiting for it to complete
+        String greeting = workflow.getGreeting("World");
+        assertEquals("Hello Mocked World!", greeting);
+    }
+}
+```
+
+### 使用JUnit4进行测试
+
+对于Junit4测试，Temporal提供了TestWorkflowRule类，简化了Temporal测试环境设置以及测试中Workflow Worker的创建和关闭。
+
+请确保设置的版本与[Temporal Java SDK](https://github.com/temporalio/sdk-java)的依赖版本相匹配。
+
+我们现在可以将上述"HelloActivityTest"测试类重写如下：
+
+```java
+public class HelloActivityJUnit4Test {
+    @Rule
+    public TestWorkflowRule testWorkflowRule =
+            TestWorkflowRule.newBuilder()
+                    .setWorkflowTypes(GreetingWorkflowImpl.class)
+                    .setActivityImplementations(new GreetingActivitiesImpl())
+                    .build();
+
+    @Test
+    public void testActivityImpl() {
+        // Get a workflow stub using the same task queue the worker uses.
+        GreetingWorkflow workflow =
+                testWorkflowRule
+                        .getWorkflowClient()
+                        .newWorkflowStub(
+                                GreetingWorkflow.class,
+                                WorkflowOptions.newBuilder().setTaskQueue(testWorkflowRule.getTaskQueue()).build());
+        // Execute a workflow waiting for it to complete.
+        String greeting = workflow.getGreeting("World");
+        assertEquals("Hello World!", greeting);
+
+        testWorkflowRule.getTestEnvironment().shutdown();
+    }
+}
+```
+
+### 使用JUnit5进行测试
+
+对于Junit5测试，Temporal还提供了TestWorkflowExtension辅助类。
+此类可用于简化Temporal测试环境设置以及Workflow Worker的启动和关闭。
+
+要开始在测试中使用JUnit5 TestWorkflowExtension和[Gradle](https://gradle.org/)，您需要启用功能[`io.temporal:temporal-testing-junit5`]：
+
+请确保设置的版本与[Temporal Java SDK](https://github.com/temporalio/sdk-java)的依赖版本相匹配。
+
+我们现在可以使用JUnit5并将上述"HelloActivityTest"测试类重写如下：
+
+```java
+public class HelloActivityJUnit5Test {
+    @RegisterExtension
+    public static final TestWorkflowExtension testWorkflowExtension =
+            TestWorkflowExtension.newBuilder()
+                    .setWorkflowTypes(GreetingWorkflowImpl.class)
+                    .setActivityImplementations(new GreetingActivitiesImpl())
+                    .build();
+
+    @Test
+    public void testActivityImpl(
+            TestWorkflowEnvironment testEnv, Worker worker, GreetingWorkflow workflow) {
+        // Execute a workflow waiting for it to complete.
+        String greeting = workflow.getGreeting("World");
+        assertEquals("Hello World!", greeting);
+    }
+}
+```
+
+您可以在[Temporal Java示例](https://github.com/temporalio/samples-java)仓库的[其测试包](https://github.com/temporalio/samples-java/tree/main/core/src/test/java/io/temporal/samples)中找到所有单元测试。
+
+## 测试Activity {#test-activities}
+
+模拟隔离正在测试的代码，使重点保持在代码上，而不是外部依赖或其他状态。您可以使用模拟的Activity环境测试Activity。
+
+这种方法提供了一种模拟Activity上下文、监听心跳和取消Activity的方法。您可以单独测试Activity，直接调用它而无需创建Worker来运行它。
+
+Temporal提供`TestActivityEnvironment`和`TestActivityExtension`类来在Workflow范围外测试Activity。测试Activity类似于测试非Temporal Java代码。
+
+例如，您可以测试Activity的以下方面：
+
+- 调用Activity Execution时抛出的异常。
+- 检查Activity Execution结果时抛出的异常。
+- Activity的返回值。检查返回值是否与预期值匹配。
+
+### 运行Activity {#run-an-activity}
+
+在隔离测试期间，如果Activity引用其上下文，您需要模拟该上下文。
+模拟的信息替代上下文，使您可以专注于Activity代码的测试。
+
+### 监听心跳 {#listen-to-heartbeats}
+
+Activity通常会发出周期性心跳，这是一种广播持续存活证明的功能。
+每次ping表明Activity正在取得进展且Worker没有崩溃。
+心跳可能包含详细信息，在Activity Worker崩溃时报告任务进度。
+
+在测试支持心跳的Activity时，确保您可以在测试代码中看到这些心跳。
+提供适当的测试覆盖率。
+这使您能够验证心跳的内容和行为。
+
+### 取消Activity {#cancel-an-activity}
+
+Activity取消让Activity知道它们不需要继续工作，并为Activity提供时间来清理它创建的任何资源。如果Java Activity发出心跳，您可以取消它们。要测试对取消有反应的Activity，请确保Activity正确反应并取消。
+
+## 测试Workflow {#test-workflows}
+
+### 如何模拟Activity {#mock-activities}
+
+在单元测试Workflow时模拟Activity调用。
+
+在使用Worker进行Workflow集成测试时，您可以通过向Worker提供模拟Activity实现来模拟Activity。
+有关模拟Activity的更多详细信息，请参阅[单元测试示例](#sample-unit-tests)。
+
+### 如何模拟Nexus Operation {#mock-nexus-operations}
+
+在使用Worker进行Workflow集成测试时，您可以通过向Worker提供模拟Nexus Service处理程序来模拟Nexus操作。
+或者，您也可以直接模拟Nexus服务本身。
+
+您可以在[Temporal Java示例](https://github.com/temporalio/samples-java)仓库的[此测试包](https://github.com/temporalio/samples-java/tree/main/core/src/test/java/io/temporal/samples/nexus/caller)中找到Nexus的示例单元测试。
+这些示例展示了如何在测试中使用Temporal测试包调用Nexus服务，以及如何模拟它们，包括JUnit 4和5。
+代码中包含了详细的解释性注释。
+
+要模拟Nexus处理程序，请按照[单元测试示例](#sample-unit-tests)中的方式从Temporal测试包创建Rule（对于JUnit4）或Extension（对于JUnit5），然后在构建器中添加对`setNexusServiceImplementation`的调用。
+这设置了测试所需的Nexus端点以及由Nexus Service实现定义的Nexus处理程序workflow。
+一切都是由Temporal Testing包创建和设置的，所以不需要更多工作！
+
+您需要像平常一样为每个处理程序创建Worker，使用`setWorkflowTypes`（对于JUnit4）或`registerWorkflowImplementationTypes`（对于JUnit5）。
+有了这个设置，您就可以像任何其他workflow一样模拟Nexus端点——同样，就像上面的[单元测试示例](#sample-unit-tests)中一样。
+
+以下是从[测试包](https://github.com/temporalio/samples-java/tree/main/core/src/test/java/io/temporal/samples/nexus/caller)中提取的示例，用于演示此功能。
+
+#### 使用JUnit4模拟Nexus处理程序
+{/* SNIPSTART java-nexus-sample-junit4-mock */}
+[core/src/test/java/io/temporal/samples/nexus/caller/CallerWorkflowMockTest.java](https://github.com/temporalio/samples-java/blob/main/core/src/test/java/io/temporal/samples/nexus/caller/CallerWorkflowMockTest.java)
+```java
+public class CallerWorkflowMockTest {
+  @Rule
+  public TestWorkflowRule testWorkflowRule =
+      TestWorkflowRule.newBuilder()
+          .setNexusServiceImplementation(new SampleNexusServiceImpl())
+          .setWorkflowTypes(HelloCallerWorkflowImpl.class)
+          .build();
+
+  @Test
+  public void testHelloWorkflow() {
+    testWorkflowRule
+        .getWorker()
+        // Workflows started by a Nexus service can be mocked just like any other workflow
+        .registerWorkflowImplementationFactory(
+            HelloHandlerWorkflow.class,
+            () -> {
+              HelloHandlerWorkflow wf = mock(HelloHandlerWorkflow.class);
+              when(wf.hello(any())).thenReturn(new SampleNexusService.HelloOutput("Hello Mock World"));
+              return wf;
+            });
+
+    // Now create the caller workflow
+    HelloCallerWorkflow workflow =
+        testWorkflowRule
+            .getWorkflowClient()
+            .newWorkflowStub(
+                HelloCallerWorkflow.class,
+                WorkflowOptions.newBuilder().setTaskQueue(testWorkflowRule.getTaskQueue()).build());
+    String greeting = workflow.hello("World", SampleNexusService.Language.EN);
+    assertEquals("Hello Mock World", greeting);
+
+  }
+}
+```
+<!--SNIPEND-->
+
+#### 使用JUnit5模拟Nexus处理程序
+{/* SNIPSTART java-nexus-sample-junit5-mock */}
+[core/src/test/java/io/temporal/samples/nexus/caller/CallerWorkflowJunit5MockTest.java](https://github.com/temporalio/samples-java/blob/main/core/src/test/java/io/temporal/samples/nexus/caller/CallerWorkflowJunit5MockTest.java)
+```java
+public class CallerWorkflowJunit5MockTest {
+
+  @RegisterExtension
+  public static final TestWorkflowExtension testWorkflowExtension =
+      TestWorkflowExtension.newBuilder()
+          // Register the Nexus service as usual and mock things in the unit tests as needed
+          .setNexusServiceImplementation(new SampleNexusServiceImpl())
+          .registerWorkflowImplementationTypes(HelloCallerWorkflowImpl.class)
+          .build();
+
+  @Test
+  public void testHelloWorkflow(
+          TestWorkflowEnvironment testEnv, Worker worker, HelloCallerWorkflow workflow) {
+    // Workflows started by a Nexus service can be mocked just like any other workflow
+    worker.registerWorkflowImplementationFactory(
+        HelloHandlerWorkflow.class,
+        () -> {
+          HelloHandlerWorkflow mockHandler = mock(HelloHandlerWorkflow.class);
+          when(mockHandler.hello(any()))
+              .thenReturn(new SampleNexusService.HelloOutput("Hello Mock World"));
+          return mockHandler;
+        });
+
+    // Execute a workflow waiting for it to complete.
+    String greeting = workflow.hello("World", SampleNexusService.Language.EN);
+    assertEquals("Hello Mock World", greeting);
+  }
+}
+```
+<!--SNIPEND-->
+
+另一种方法是直接模拟Nexus服务本身，而不是模拟处理程序。
+如果您只想测试调用逻辑但无法轻松模拟Nexus处理程序，这很有用。
+
+代码将使用处理程序方法模拟SampleNexusService类的实现，但需要在测试框架中存根这些方法。
+这些方法可以直接用静态返回值进行模拟，或者返回一个实例变量，每个单元测试可以修改该变量以返回所需的值。
+
+#### 使用JUnit4模拟Nexus服务
+{/* SNIPSTART java-nexus-service-sample-junit4-mock */}
+[core/src/test/java/io/temporal/samples/nexus/caller/NexusServiceMockTest.java](https://github.com/temporalio/samples-java/blob/main/core/src/test/java/io/temporal/samples/nexus/caller/NexusServiceMockTest.java)
+```java
+public class NexusServiceMockTest {
+
+  private final SampleNexusService mockNexusService = mock(SampleNexusService.class);
+
+  /**
+   * A test-only Nexus service implementation that delegates to the Mockito mock defined above. The
+   * operation is implemented as a synchronous handler that forward calls to the mock, allowing
+   * full control over return values and verification of inputs.
+   */
+  @ServiceImpl(service = SampleNexusService.class)
+  public class TestNexusServiceImpl {
+
+    @OperationImpl
+    @SuppressWarnings("DirectInvocationOnMock")
+    public OperationHandler<SampleNexusService.HelloInput, SampleNexusService.HelloOutput> hello() {
+      return OperationHandler.sync((ctx, details, input) -> mockNexusService.hello(input));
+    }
+  }
+
+  // Using OperationHandler.sync for the operation bypasses the need for a backing workflow,
+  // returning results inline just like a synchronous call.
+
+  @Rule
+  public TestWorkflowRule testWorkflowRule =
+      TestWorkflowRule.newBuilder()
+          .setNexusServiceImplementation(new TestNexusServiceImpl())
+          .setWorkflowTypes(HelloCallerWorkflowImpl.class)
+          .build();
+
+  @Test
+  public void testHelloCallerWithMockedService() {
+    when(mockNexusService.hello(any()))
+        .thenReturn(new SampleNexusService.HelloOutput("Bonjour World"));
+
+    HelloCallerWorkflow workflow =
+        testWorkflowRule
+            .getWorkflowClient()
+            .newWorkflowStub(
+                HelloCallerWorkflow.class,
+                WorkflowOptions.newBuilder().setTaskQueue(testWorkflowRule.getTaskQueue()).build());
+
+    String result = workflow.hello("World", SampleNexusService.Language.FR);
+    assertEquals("Bonjour World", result);
+
+    // Verify the Nexus service was called with the correct name and language
+    verify(mockNexusService)
+        .hello(
+            argThat(
+                input ->
+                    "World".equals(input.getName())
+                        && SampleNexusService.Language.FR == input.getLanguage()));
+
+    // Verify the operation was called exactly once and no other operations were invoked
+    verify(mockNexusService, times(1)).hello(any());
+  }
+}
+```
+<!--SNIPEND-->
+
+#### 使用JUnit5模拟Nexus服务
+{/* SNIPSTART java-nexus-service-sample-junit5-mock */}
+[core/src/test/java/io/temporal/samples/nexus/caller/NexusServiceJunit5Test.java](https://github.com/temporalio/samples-java/blob/main/core/src/test/java/io/temporal/samples/nexus/caller/NexusServiceJunit5Test.java)
+```java
+public class NexusServiceJunit5Test {
+
+  private final SampleNexusService mockNexusService = mock(SampleNexusService.class);
+
+  /**
+   * A test-only Nexus service implementation that delegates to the Mockito mock defined above. The
+   * operation is implemented as a synchronous handler that forward calls to the mock, allowing
+   * full control over return values and verification of inputs.
+   */
+  @ServiceImpl(service = SampleNexusService.class)
+  public class TestNexusServiceImpl {
+
+    @OperationImpl
+    @SuppressWarnings("DirectInvocationOnMock")
+    public OperationHandler<SampleNexusService.HelloInput, SampleNexusService.HelloOutput> hello() {
+      return OperationHandler.sync((ctx, details, input) -> mockNexusService.hello(input));
+    }
+  }
+
+  // Using OperationHandler.sync for both operations bypasses the need for a backing workflow,
+  // returning results inline just like a synchronous call.
+
+
+  @RegisterExtension
+  public final TestWorkflowExtension testWorkflowExtension =
+      TestWorkflowExtension.newBuilder()
+          // If a Nexus service is registered as part of the test as in the following line of code,
+          // the TestWorkflowExtension will, by default, automatically create a Nexus service
+          // endpoint and workflows registered as part of the TestWorkflowExtension will
+          // automatically inherit the endpoint if none is set.
+          .setNexusServiceImplementation(new TestNexusServiceImpl())
+          // registerWorkflowImplementationTypes will take the classes given and create workers for
+          // them, enabling workflows to run.
+          // Since both operations are mocked with OperationHandler.sync, no backing workflow is
+          // needed for hello — only the caller workflow types need to be registered.
+          .registerWorkflowImplementationTypes(HelloCallerWorkflowImpl.class)
+          // The workflow will start before each test, and will shut down after each test.
+          // See CallerWorkflowTest for an example of how to control this differently if needed.
+          .build();
+
+  // The TestWorkflowExtension extension in the Temporal testing library creates the
+  // arguments to the test cases and initializes them from the extension setup call above.
+  @Test
+  public void testHelloWorkflow(
+      TestWorkflowEnvironment testEnv, Worker worker, HelloCallerWorkflow workflow) {
+
+    // Set the mock value to return
+    when(mockNexusService.hello(any()))
+        .thenReturn(new SampleNexusService.HelloOutput("Hello Mock World"));
+
+    // Execute a workflow waiting for it to complete.
+    String greeting = workflow.hello("World", SampleNexusService.Language.EN);
+    assertEquals("Hello Mock World", greeting);
+
+    // Verify the operation was called exactly once and no other operations were invoked
+    verify(mockNexusService, times(1)).hello(any());
+    // Verify the Nexus service was called with the correct input
+    verify(mockNexusService).hello(argThat(input -> "World".equals(input.getName())));
+
+    verifyNoMoreInteractions(mockNexusService);
+  }
+}
+```
+<!--SNIPEND-->
+
+### 如何跳过时间 {#skip-time}
+
+一些长期运行的Workflow可以持续数月甚至数年。
+实现测试框架允许您的Workflow代码跳过时间并在几秒钟内完成测试，而不是Workflow指定的时间。
+
+例如，如果您有一个Workflow睡眠一天，或者有一个带有长重试间隔的Activity失败，您不需要等待整个睡眠期来测试睡眠功能是否正常工作。
+相反，通过时间跳跃来测试睡眠后发生的逻辑，并及时完成测试。
+
+大多数SDK中包含的测试框架是Temporal Server的内存实现，支持时间跳跃。
+时间是`TestWorkflowEnvironment`实例的全局属性：跳过时间（自动或手动）适用于所有当前运行的测试。
+如果不同的测试需要不同的时间行为，请按顺序运行测试或使用测试服务器的不同实例。
+例如，您可以并行运行所有带自动时间跳跃的测试，然后按顺序运行所有带手动时间跳跃的测试，然后并行运行所有不带时间跳跃的测试。
+
+#### 设置时间跳跃 {#setting-up}
+
+在您选择的SDK中设置时间跳跃测试框架。
+
+{/* #### Skip time automatically {#automatic-method} */}
+
+您可以在您选择的SDK中自动跳过时间。
+启动一个按需跳过时间的测试服务器进程。
+例如，在时间跳跃模式下，Timer（包括睡眠和条件超时）会被快进，除非Activity或Nexus Operation处理程序正在运行。Nexus Operation处理程序在10秒后超时，在等待重试时允许时间跳跃。
+
+{/* #### Skip time manually {#manual-method} */}
+
+在您选择的SDK中手动跳过时间。
+
+## 如何重放Workflow Execution {#replay}
+
+重放重新创建Workflow Execution的精确状态。
+您可以从其Event History的开头重放Workflow。
+
+只有当[Workflow Definition](/workflow-definition)从确定性角度与提供的历史兼容时，重放才会成功。
+
+当您测试对Workflow Definition的更改时，我们建议将以下内容作为CI检查的一部分：
+
+1. 确定哪些Workflow Types或Task Queues（或两者）将被测试中的Worker代码针对。
+2. 从每个Task Queue下载一组具有代表性的最近开放和关闭的Workflow的Event History，可通过SDK client以编程方式或通过Temporal CLI完成。
+3. 通过重放运行Event History。
+4. 如果重放期间遇到任何错误，则CI失败。
+
+以下是获取和重放Event History的示例：
+
+要重放Workflow Execution，请使用`temporal-testing`包中的[WorkflowReplayer](https://www.javadoc.io/doc/io.temporal/temporal-testing/latest/io/temporal/testing/WorkflowReplayer.html)类。
+
+在以下示例中，Event History从服务器下载，然后重放。
+请注意，这需要启用高级可见性。
+
+```java
+// Note we assume you already have a WorkflowServiceStubs (`service`) and WorkflowClient (`client`)
+// in scope.
+ListWorkflowExecutionsRequest listWorkflowExecutionRequest =
+    ListWorkflowExecutionsRequest.newBuilder()
+        .setNamespace(client.getOptions().getNamespace())
+        .setQuery("TaskQueue = 'mytaskqueue'")
+        .build();
+ListWorkflowExecutionsResponse listWorkflowExecutionsResponse =
+    service.blockingStub().listWorkflowExecutions(listWorkflowExecutionRequest);
+List<WorkflowExecutionHistory> histories =
+    listWorkflowExecutionsResponse.getExecutionsList().stream()
+        .map(
+            (info) -> {
+              GetWorkflowExecutionHistoryResponse weh =
+                  service.blockingStub().getWorkflowExecutionHistory(
+                      GetWorkflowExecutionHistoryRequest.newBuilder()
+                          .setNamespace(testEnvironment.getNamespace())
+                          .setExecution(info.getExecution())
+                          .build());
+              return new WorkflowExecutionHistory(
+                  weh.getHistory(), info.getExecution().getWorkflowId());
+            })
+        .collect(Collectors.toList());
+
+WorkflowReplayer.replayWorkflowExecutions(
+    histories, true, WorkflowA.class, WorkflowB.class, WorkflowC.class);
+```
+
+在下一个示例中，单个历史记录从磁盘上的JSON文件加载：
+
+```java
+File file = new File("my_history.json");
+WorkflowReplayer.replayWorkflowExecution(file, MyWorkflow.class);
+```
+
+在这两个示例中，如果Event History是非确定性的，则会抛出错误。
+您可以选择通过将`failFast`参数设置为`false`来等待所有历史记录完成重放。

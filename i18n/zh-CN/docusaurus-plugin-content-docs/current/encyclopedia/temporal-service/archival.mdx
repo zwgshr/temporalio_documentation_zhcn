@@ -1,0 +1,39 @@
+---
+id: archival
+title: 归档
+sidebar_label: 归档
+description: 归档是一项自动将事件历史和可见性记录从 Temporal Service 持久化备份到自定义 blob 存储的功能。
+slug: /temporal-service/archival
+toc_max_heading_level: 4
+keywords:
+  - archival
+  - event-history
+tags:
+  - Concepts
+  - Temporal Service
+---
+
+本页讨论[归档](#archival)。
+
+## 什么是归档？{#archival}
+
+使用归档将已关闭工作流的[事件历史](/workflow-execution/event#event-history)和可见性记录从 Temporal Service 持久化复制到 blob 存储。
+
+- [如何创建自定义归档器](/self-hosted-guide/archival#custom-archiver)
+- [如何设置归档](/self-hosted-guide/archival#set-up-archival)
+
+当工作流执行关闭时，Temporal 会为可见性记录和事件历史归档调度关闭处理任务。
+然后，归档在随机延迟后异步运行。
+默认情况下，该延迟最长为 5 分钟（`history.archivalProcessorArchiveDelay`），受命名空间 [Retention Period](/temporal-service/temporal-server#retention-period) 限制。
+
+已关闭的执行仍然保留在 Temporal 持久化中，直到保留清理运行。
+一段时间内，相同的已关闭执行可以同时存在于持久化和归档存储中。
+归档使工作流执行数据能够保留超过保留期，而不会压垮 Temporal Service 持久化存储。
+
+此功能有助于合规性和调试。
+
+Temporal 的归档功能被认为是**实验性的**，不遵守正常的[版本和支持策略](/temporal-service/temporal-server#versions-and-support)。
+
+通过 Docker 运行 Temporal 时不支持归档。
+通过手动安装系统和通过 [helm charts](https://github.com/temporalio/helm-charts/blob/main/charts/temporal/templates/server-configmap.yaml) 部署时，它默认处于禁用状态。
+可以在[配置](https://github.com/temporalio/temporal/blob/main/config/development.yaml)中启用。

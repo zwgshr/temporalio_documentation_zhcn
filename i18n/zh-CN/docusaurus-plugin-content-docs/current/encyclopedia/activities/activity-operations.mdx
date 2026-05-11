@@ -1,0 +1,270 @@
+---
+id: activity-operations
+title: 活动操作
+sidebar_label: 活动操作
+description: 可对活动执行的操作 - 暂停、恢复、重置和更新选项。
+slug: /activity-operations
+toc_max_heading_level: 4
+keywords:
+  - activity
+  - pause
+  - unpause
+  - reset
+  - operations
+tags:
+  - Concepts
+  - Activities
+---
+
+本页面讨论以下内容：
+
+- [暂停](#pause)
+- [恢复](#unpause)
+- [重置](#reset)
+- [更新选项](#update-options)
+- [可观测性](#observability)
+
+活动操作是您对特定[活动执行](/activity-execution)执行的故意操作，而不是自动发生的生命周期行为（如[重试](/encyclopedia/retry-policies)和[超时](/encyclopedia/detecting-activity-failures)）。
+
+您可以通过 [CLI](/cli/activity)、UI 或直接通过 gRPC API 执行活动操作。并非所有操作在所有界面中都可用——请参阅[汇总表](#operations-summary)以了解当前支持情况。活动操作不适用于[本地活动](/local-activity)或[独立活动](/standalone-activity)。
+
+:::note 公开预览
+
+活动操作处于[公开预览](/evaluate/development-production-features/release-stages#public-preview)阶段。暂停、恢复和重置在 Server v1.28.0+ 中可用。自行托管的 UI 需要 v2.47.0+。
+
+活动操作不可作为 SDK 客户端方法使用。它们是专为 CLI、UI 和 gRPC API 设计的操作控制，而不是用于工作流或活动代码中的编程使用。
+
+:::
+
+## 操作汇总
+
+| 操作 | 功能 | CLI |
+|-------------|------|-----|
+| [暂停](#pause) | 停止重试。飞行中的执行继续，除非活动使用心跳。 | [`temporal activity pause`](/cli/activity#pause) |
+| [恢复](#unpause) | 恢复已暂停的活动。下一个执行立即开始。 | [`temporal activity unpause`](/cli/activity#unpause) |
+| [重置](#reset) | 清除重试状态（尝试次数、退避）并调度新的执行。 | [`temporal activity reset`](/cli/activity#reset) |
+| [更新选项](#update-options) | 更改超时、重试策略或任务队列，而不重启活动。 | [`temporal activity update-options`](/cli/activity#update-options) |
+
+## 暂停 {#pause}
+
+暂停阻止 Temporal Service 调度活动执行的新的重试。
+
+### 何时暂停
+
+- 活动正在调用遇到问题的外部服务，您希望停止重试直到服务恢复。
+- 您需要在活动重试之前检查或更改配置。
+- 您正在推出新版本的 Worker，并希望将特定活动搁置直到部署完成。
+
+### 暂停活动时会发生什么
+
+- **暂停活动不影响父工作流。** 工作流继续运行，父工作流上的[信号、查询和更新](/encyclopedia/workflow-message-passing)不受影响。
+- **不再调度进一步的重试。** Temporal Service 停止调度重试。这是服务器端强制执行的，不是由 SDK 强制执行的。
+- **工作流代码无法感知活动操作。** 暂停不会产生事件历史事件，因此工作流无法检测或对其作出反应。请参阅[可观测性](#observability)。
+- **[心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat)决定飞行中的执行是否中断：**
+  - **带心跳的活动**在下一个心跳时中断。SDK 引发暂停特定的错误，活动可以捕获此错误以在退出前清理资源。
+  - **不带心跳的活动**继续运行至完成。如果执行成功，结果将正常传递给工作流。如果失败，则不会调度重试。暂停在飞行中的执行结束后生效。
+- **暂停是幂等的。** 暂停已暂停的活动没有效果。暂停已完成的活动会返回错误。
+
+### CLI 用法
+
+```bash
+temporal activity pause \
+  --workflow-id my-workflow \
+  --activity-id my-activity \
+  --reason "Downstream API is down, pausing until recovery"
+```
+
+有关所有选项，请参阅[`temporal activity pause`](/cli/activity#pause)的 CLI 参考。
+
+### 在活动代码中检测暂停
+
+带心跳的活动可以检测到中断是由暂停而不是超时或工作流取消引起的。暂停的活动稍后会恢复。取消的活动不会。
+
+您的活动代码可能需要不同地处理这些情况，例如在暂停时释放持有的资源，而在取消时保留它们，反之亦然。
+
+| SDK | 版本 | 如何检测暂停 |
+|-----|---------|---------------------|
+| Go | v1.34.0+ | 捕获 `activity.ErrActivityPaused` |
+| Java | v1.29.0+ | 捕获 `ActivityPausedException` |
+| TypeScript | v1.12.3+ | 检查 `cancellationDetails.paused === true` |
+| Python | v1.12.0+ | 在 `asyncio.CancelledError` 上检查 `cancellation_details().paused` |
+| .NET | v1.7.0+ | 在 `OperationCanceledException` 上检查 `CancellationDetails.IsPaused` |
+
+### 与工作流暂停的交互
+
+[工作流暂停](/cli/workflow#pause)和活动暂停是独立的。两者都停止活动重试，但必须分别恢复。
+
+- 工作流暂停阻止重试但不会通过心跳中断飞行中的执行。活动暂停会。
+- 如果两者都处于活动状态，则必须同时恢复两者，活动才能恢复。
+
+### 重要考虑因素
+
+- **暂停的活动仍可能超时。** 暂停不会停止或延长[调度到关闭超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout)。如需要，使用[`update-options`](#update-options)调整超时。
+- **暂停不会中断不发送心跳的活动。** 当前执行运行至完成，这可能需要完整的[开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)。
+
+### 限制
+
+- **暂停按单个活动 ID 在单个工作流中操作。** 与恢复、重置和更新选项不同，没有 `--query` 标志。要暂停多个活动，请为每个活动 ID 发出单独的 命令。
+- **没有命名空间范围的查询来查找已暂停的活动。** 您必须知道工作流 ID。请参阅[可观测性](#observability)。
+
+## 恢复 {#unpause}
+
+恢复会重新启动已暂停的活动执行。
+
+### 何时恢复
+
+- 导致您暂停的下游服务或依赖项已恢复。
+- 代码部署或配置更改已完成，活动可以安全重试。
+- 您暂停了活动进行调查，现在准备让它继续。
+
+### 恢复活动时会发生什么
+
+- **活动立即重新调度。** 任何剩余的重试退避被丢弃。下一个执行立即开始。
+- **默认保留尝试次数和心跳数据。** 活动从停止的地方继续。使用 CLI 上的 `--reset-attempts` 或 `--reset-heartbeats` 来清除这些，或使用[重置](#reset)从头开始。
+
+恢复是幂等的。恢复未暂停的活动没有效果。
+恢复已完成的活动会返回错误。
+
+### CLI 用法
+
+```bash
+temporal activity unpause \
+  --workflow-id my-workflow \
+  --activity-id my-activity
+```
+
+有关所有选项（包括 `--reset-attempts` 和 `--reset-heartbeats` 以在恢复时清除状态），请参阅[`temporal activity unpause`](/cli/activity#unpause)的 CLI 参考。
+
+### 重要考虑因素
+
+- **同时恢复多个活动可能会压垮下游服务。** 如果您因为服务宕机而暂停了多个活动，同时恢复它们会同时发送所有重试。考虑分批恢复，以避免压垮正在恢复的服务。
+- **恢复不会覆盖工作流暂停。** 如果父工作流也被暂停，仅恢复活动是不够的。必须同时恢复两者，活动才能恢复。请参阅[与工作流暂停的交互](#interaction-with-workflow-pause)。
+- **恢复不会重置尝试次数。** 活动从其当前尝试次数重试。使用[重置](#reset)从头开始。
+- **已暂停的活动可能在您恢复之前就会超时。** [调度到关闭超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout)在暂停时不会停止或延长。如需要，在恢复前使用[`update-options`](#update-options)延长超时。
+- **恢复不会中断或复制飞行中的执行。** 如果不带心跳的活动在您恢复时仍在运行，它将继续完成。Temporal Service 不会调度并发执行。如果飞行中的执行失败，下一次重试正常进行。
+
+## 重置 {#reset}
+
+重置清除活动的重试状态并调度新的执行。
+
+### 何时重置
+
+- 活动已耗尽大部分重试，您希望在修复底层问题后给它一套新的。
+- 已暂停的活动需要在配置更改或代码部署后重新开始。
+- 您想清除累积的重试退避并立即重试，而不是等待下一个退避间隔。
+- 一批活动由于瞬态问题失败，您希望以交错抖动重新启动它们。
+
+### 重置活动时会发生什么
+
+- **尝试次数重置为 1。** 活动获得一套完整的重试次数，无论它已经使用了多少次。
+- **重试退避被丢弃。** 如果活动处于退避等待中，它会被调度立即运行。
+- **如果活动已暂停，重置也会恢复它。** 使用 `--keep-paused` 重置重试次数但不恢复执行。使用 `--keep-paused`，重试次数和心跳数据（如果 `--reset-heartbeats`）被重置，但活动保持暂停。在您单独[恢复](#unpause)之前不会调度重试。
+- **重置活动不影响父工作流。** 工作流继续运行，父工作流上的信号、查询和更新不受影响。
+- **工作流代码无法感知活动操作。** 重置不会产生事件历史事件，因此工作流无法检测或对其作出反应。请参阅[可观测性](#observability)。
+- **[心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat)决定飞行中的执行是否中断：**
+  - **带心跳的活动**在下一个心跳时中断。SDK 可能引发重置特定的错误，以便活动在退出前进行清理。下一个执行从头开始。
+  - **不带心跳的活动**继续运行至完成。重置不会取消、中断或调度并发执行。如果活动已经在重试（尝试 > 1），Temporal Service 会拒绝当前执行的结果，因为重置改变了预期的尝试次数，并在[开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)到期后调度新的执行。如果这是第一次执行，成功的结果仍会正常传递给工作流。
+- **重置是幂等的。** 重置已处于尝试 1 且没有退避的活动没有效果。重置已完成的活动会返回错误。
+
+### CLI 用法
+
+```bash
+temporal activity reset \
+  --workflow-id my-workflow \
+  --activity-id my-activity
+
+# 重置重试状态但暂不恢复
+temporal activity reset \
+  --workflow-id my-workflow \
+  --activity-id my-activity \
+  --keep-paused
+```
+
+有关所有选项（包括 `--reset-heartbeats` 和通过 `--query` 的批量模式），请参阅[`temporal activity reset`](/cli/activity#reset)的 CLI 参考。
+
+### 在活动代码中检测重置
+
+带心跳的活动可以检测到中断是由重置而不是超时或工作流取消引起的。重置的活动从头开始重试。取消的活动不会。
+
+您的活动代码可能需要不同地处理这些情况，例如在重置时保存部分进度，而在取消时丢弃它。
+
+| SDK | 如何检测重置 |
+|-----|---------------------|
+| Go | `activity.GetCancellationDetails(ctx).Cause()` 返回 `activity.ErrActivityReset` |
+| Java | 捕获 `ActivityResetException` |
+| TypeScript | 捕获带有 `error.type === "ActivityReset"` 的 `ApplicationFailure` |
+| Python | 在 `asyncio.CancelledError` 上检查 `cancellation_details().reset` |
+| .NET | 在 `OperationCanceledException` 上检查 `CancellationDetails.IsReset` |
+
+### 重要考虑因素
+
+- **重置的活动仍可能超时。** 重置不会重启[调度到关闭超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout)。截止日期从活动最初调度时计算。如需要，在重置之前或之后使用[`update-options`](#update-options)延长超时。
+- **默认保留心跳详情。** 如果您的活动使用心跳详情进行进度跟踪，而您希望全新重启，请传递 `--reset-heartbeats`。
+- **重置不会中断不发送心跳的活动。** 当前执行运行至完成，这可能需要完整的[开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)。如果活动已经重试（尝试 > 1），Temporal Service 会拒绝当前执行的结果，因为重置改变了预期的尝试次数。活动等待其开始到关闭超时到期，然后调度新的执行。
+- **`--restore-original-options` 恢复活动的原始配置。** 它将超时、重试策略和任务队列恢复到活动首次调度时的值。
+- **批量重置可能会压垮下游服务。** 当使用 `--query` 重置多个工作流中的活动时，使用 `--jitter` 来交错重启时间。
+
+## 更新选项 {#update-options}
+
+更新选项更改活动的运行时配置，而不重启它。
+
+### 何时更新选项
+
+- [调度到关闭超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout)即将在已暂停的活动上到期，您需要在恢复前延长它。
+- 需要根据观察到的失败模式调整活动的[重试策略](/encyclopedia/retry-policies)（例如，增加退避间隔或最大尝试次数）。
+- 您想将活动移动到不同的[任务队列](/task-queue)以路由到特定的 [Worker](/workers) 集。
+- 您需要恢复活动的原始配置，在临时覆盖之后。
+
+### 更新活动选项时会发生什么
+
+您可以更改[超时](/encyclopedia/detecting-activity-failures)（调度到关闭、开始到关闭、调度到开始、心跳）、重试策略（初始间隔、最大间隔、退避系数、最大尝试次数）和任务队列。只有您指定的字段被更改。所有其他选项保持不变。
+
+- **如果活动正在等待重试（已调度），** 新选项立即生效。任何待处理的重试计时器都会使用更新的配置重新生成。
+- **如果活动当前正在运行，** 新选项被存储但在下一次执行时生效。飞行中的执行不会中断。
+- **如果活动已暂停，** 新选项立即被存储。它们在活动被恢复且下一个执行开始时生效。
+- **工作流代码无法感知活动操作。** 更新选项不会产生事件历史事件，因此工作流无法检测或对其作出反应。请参阅[可观测性](#observability)。
+
+更新选项是幂等的。使用与活动已有值相同的值更新活动不会产生变化。
+在已完成的活动中更新选项会返回错误。
+
+### CLI 用法
+
+```bash
+temporal activity update-options \
+  --workflow-id my-workflow \
+  --activity-id my-activity \
+  --schedule-to-close-timeout 24h
+```
+
+有关所有选项（包括重试策略、任务队列和通过 `--query` 的批量模式），请参阅[`temporal activity update-options`](/cli/activity#update-options)的 CLI 参考。
+
+### 重要考虑因素
+
+- **对运行中的活动的更改在下一次执行时生效，而不是当前执行。** 如果您需要更改立即生效，活动必须先完成或失败其当前执行。
+- **`--restore-original-options` 仅适用于批量模式。** 此标志仅适用于 `--query`。在单工作流模式下会被静默忽略。它不能与同一命令中的其他选项更改结合使用。
+
+### 限制
+
+- **更新选项仅适用于 CLI 和 gRPC。** 在 UI 中不可用。
+
+## 可观测性 {#observability}
+
+活动操作具有有限的审计跟踪，因为它们不会被记录在工作流的事件历史中。但是，您可以使用 CLI 和 UI 检查活动状态并查找运行中的工作流的已暂停活动。
+
+### 检查活动状态
+
+`temporal workflow describe` 显示每个待处理活动的当前状态，包括是否已暂停、当前尝试次数和上次失败。UI 显示谁执行了操作、何时执行以及为什么（如果提供了 `--reason`）。
+
+### 查找已暂停的活动
+
+`TemporalPauseInfo`[搜索属性](/search-attribute)可以在工作流内进行过滤。
+
+没有命名空间范围的查询来跨工作流查找所有已暂停的活动。您必须知道工作流 ID。
+
+### 审计跟踪 {#audit-trail}
+
+活动操作不会产生事件历史事件。暂停、重置或选项更改在工作流的[事件历史](/workflow-execution/event#event-history)中没有任何记录。读取事件历史的任何内容——工作流代码、重放或外部工具——都不会看到发生了操作。
+
+操作的证据在活动完成或工作流关闭时消失。没有持久记录表明活动被暂停、重置或其选项被更改。
+
+确认活动当前状态的唯一方式是 `temporal workflow describe` 或 UI。

@@ -1,0 +1,204 @@
+---
+id: workflow-execution
+title: Temporal 工作流执行概述
+sidebar_label: 工作流执行概述
+description: Temporal 工作流执行是一种持久、可靠、可扩展的函数执行，是 Temporal 应用的主要执行单元。
+slug: /workflow-execution
+toc_max_heading_level: 4
+keywords:
+  - workflow execution
+tags:
+  - Concepts
+  - Workflows
+
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+本页面概述工作流执行：
+
+- [什么是工作流执行？](#workflow-execution)
+- [重放](#replay)
+- [命令和可等待对象](#commands-awaitables)
+- [什么是命令？](#command)
+- [检查工作流执行状态](#workflow-execution-status)
+- [工作流执行链](#workflow-execution-chain)
+- [Memo](#memo)
+- [状态转换](#state-transition)
+
+## 什么是工作流执行？ {#workflow-execution}
+
+工作流定义是定义工作流的代码，而工作流执行则是通过执行该代码创建的。
+Temporal 工作流执行是一种持久、可靠、可扩展的函数执行。
+它是 [Temporal 应用](/temporal#temporal-application) 的主要执行单元。
+
+- [如何使用 temporal 启动工作流执行](/cli/workflow#start)
+- [如何使用 Go SDK 启动工作流执行](/develop/go/client/temporal-client#start-workflow-execution)
+- [如何使用 Java SDK 启动工作流执行](/develop/java/client/temporal-client#start-workflow-execution)
+- [如何使用 PHP SDK 启动工作流执行](/develop/php/client/temporal-client#start-workflow-execution)
+- [如何使用 Python SDK 启动工作流执行](/develop/python/client/temporal-client#start-workflow-execution)
+- [如何使用 TypeScript SDK 启动工作流执行](/develop/typescript/client/temporal-client#start-workflow-execution)
+- [如何使用 .NET SDK 启动工作流执行](/develop/dotnet/client/temporal-client#start-workflow)
+
+每个 Temporal 工作流执行对其本地状态拥有独占访问权。
+它与其他所有工作流执行并发执行，并通过 [信号](/sending-messages#sending-signals) 与其他工作流执行通信，通过 [活动](/activities) 与环境通信。
+虽然单个工作流执行在大小和吞吐量上有限制，但一个 Temporal 应用可以包含数百万到数十亿个工作流执行。
+
+**持久性**
+
+持久性是指没有强加的时间限制。
+
+工作流执行是持久的，因为它执行 Temporal 工作流定义（也称为 Temporal 工作流函数），即您的应用代码，有效执行一次并完成——无论您的代码执行时间是几秒还是几年。
+
+**可靠性**
+
+可靠性是在存在故障时保持响应能力。
+
+工作流执行是可靠的，因为它在故障后完全可以恢复。
+Temporal 平台确保工作流执行的状态在面对故障和中断时持久化，并从最新状态恢复执行。
+
+**可扩展性**
+
+可扩展性是在存在负载时保持响应能力。
+
+单个工作流执行在大小和吞吐量上是有限的，但它是可扩展的，因为它可以响应负载 [Continue-As-New](/workflow-execution/continue-as-new)。
+Temporal 应用是可扩展的，因为 Temporal 平台能够支持数百万到数十亿个工作流执行并发运行，这通过 [Temporal Service](/temporal-service) 和 [Worker 进程](/workers#worker-process) 的设计和性质实现。
+
+### 重放 {#replay}
+
+重放是工作流执行恢复进行的方法。在重放期间，生成的命令会根据现有事件历史进行检查。重放是必要的，并且经常发生，以给予工作流执行可恢复、可靠和持久的效果。
+
+更多信息，请参阅 [确定性约束](/workflow-definition#deterministic-constraints)。
+
+如果发生故障，工作流执行将从事件历史中最后记录的事件处恢复。
+
+- [如何使用 Go SDK 的重放 API](/develop/go/best-practices/testing-suite#replay)
+- [如何使用 Java SDK 的重放 API](/develop/java/best-practices/testing-suite#replay)
+- [如何使用 Python SDK 的重放 API](/develop/python/best-practices/testing-suite#replay)
+- [如何使用 TypeScript SDK 的重放 API](/develop/typescript/best-practices/testing-suite#replay)
+- [如何使用 .NET SDK 的重放 API](/develop/dotnet/best-practices/testing-suite#replay)
+
+### 命令和可等待对象 {#commands-awaitables}
+
+工作流执行做两件事：
+
+1. 发出 [命令](#command)。
+2. 等待可等待对象（通常称为 Future）。
+
+<CaptionedImage
+    src="/diagrams/workflow-execution-progession-simple.svg"
+    title="命令生成和等待" />
+
+命令由 [工作流定义](/workflow-definition) 中工作流 API 的使用生成和等待。
+
+每当执行工作流函数时都会生成命令。
+Worker 进程监督命令生成，并确保其映射到当前事件历史。
+（更多信息，请参阅 [确定性约束](/workflow-definition#deterministic-constraints)。）
+Worker 进程将命令批处理，然后暂停进度，只要工作流函数到达不能在不从可等待对象获取结果的情况下继续的位置，就将命令发送到 Temporal Service。
+
+工作流执行只能阻塞在通过 Temporal SDK API 提供可等待对象上。
+使用以下 API 时会提供可等待对象：
+
+- 等待：进度可以使用显式"Await"API 阻塞。
+- 请求取消另一个工作流执行：进度可以阻塞以确认另一个工作流执行已取消。
+- 发送 [信号](/sending-messages#sending-signals)：进度可以阻塞以确认信号已发送。
+- 派生 [子工作流执行](/child-workflows)：进度可以阻塞以确认子工作流执行已启动，以及子工作流执行的结果。
+- 派生 [活动执行](/activity-execution)：进度可以阻塞以获取活动执行的结果。
+- 启动计时器：进度可以阻塞直到计时器触发。
+
+### 什么是命令？ {#command}
+
+命令是 [Worker](/workers#worker) 在 [工作流任务执行](/tasks#workflow-task-execution) 完成后向 [Temporal Service](/temporal-service) 发出的请求操作。
+
+Temporal Service 执行的操作作为 [事件](/workflow-execution/event) 记录在 [工作流执行的](#workflow-execution) [事件历史](/workflow-execution/event#event-history) 中。
+工作流执行可以等待某些作为某些命令结果的事件。
+
+命令由代码中工作流 API 的使用生成。在工作流任务执行期间可能生成多个命令。
+命令作为工作流任务执行完成请求的一部分批处理并发送到 Temporal Service，在工作流任务使用工作流函数尽可能推进之后。
+当有工作流任务执行完成请求时，事件历史中始终存在 [WorkflowTaskStarted](/references/events#workflowtaskstarted) 和 [WorkflowTaskCompleted](/references/events#workflowtaskcompleted) 事件。
+
+<CaptionedImage
+    src="/diagrams/commands.svg"
+    title="命令由代码中工作流 API 的使用生成" />
+
+命令在 [命令参考](/references/commands) 中有描述，并在 [Temporal gRPC API](https://github.com/temporalio/api/blob/master/temporal/api/command/v1/message.proto) 中定义。
+
+### 状态 {#workflow-execution-status}
+
+工作流执行可以是 _Open_ 或 _Closed_。
+
+<CaptionedImage
+    src="/diagrams/workflow-execution-statuses.svg"
+    title="工作流执行状态" />
+
+#### Open
+
+_Open_ 状态意味着工作流执行能够进行。
+
+- Running：工作流执行的唯一 Open 状态。
+  当工作流执行处于 Running 状态时，它要么正在积极推进，要么正在等待某些内容。
+
+#### Closed
+
+_Closed_ 状态意味着工作流执行由于以下原因之一无法进一步推进：
+
+- Cancelled：工作流执行成功处理了取消请求。
+- Completed：工作流执行已成功完成。
+- Continued-As-New：工作流执行 [Continued-As-New](/workflow-execution/continue-as-new)。
+- Failed：工作流执行返回错误并失败。
+- Terminated：工作流执行已被终止。
+- Timed Out：工作流执行达到超时限制。
+
+### 工作流执行链 {#workflow-execution-chain}
+
+工作流执行链是共享相同工作流 ID 的一系列工作流执行。
+链中的每个链接通常称为工作流 Run。
+序列中的每个工作流 Run 通过以下方式之一连接：
+
+- [Continue-As-New](/workflow-execution/continue-as-new)
+- [重试](/encyclopedia/retry-policies)
+- [Temporal Cron Job](/cron-job)
+
+工作流执行由其 [命名空间](/namespaces)、[工作流 ID](/workflow-execution/workflowid-runid#workflow-id) 和 [Run ID](/workflow-execution/workflowid-runid#run-id) 唯一标识。
+
+[工作流执行超时](/encyclopedia/detecting-workflow-failures#workflow-execution-timeout) 适用于工作流执行链。
+[工作流 Run 超时](/encyclopedia/detecting-workflow-failures#workflow-run-timeout) 适用于单个工作流执行（工作流 Run）。
+
+## 什么是 Memo？ {#memo}
+
+Memo 是一组非索引的工作流执行元数据，开发者在启动时或在工作流代码中提供，在您描述或列出工作流执行时会返回。
+
+使用 Memo 的主要目的是增强工作流执行的组织和管理。
+添加您自己的元数据，例如注释或描述，到工作流执行，让您可以根据开发者定义的标准对工作流执行进行注释和分类。
+当处理大量工作流执行时，此功能特别有用，因为它便于添加上下文、提醒或任何其他有助于理解或跟踪工作流执行的相关信息。
+
+:::note 谨慎使用 Memo
+
+Memo 不应存储对工作流执行至关重要的数据，原因如下：
+
+- 与工作流输入不同，Memo 缺乏类型安全
+- Memo 遵循最终一致性，可能不会立即可用
+- 过度依赖 Memo 会将可变状态隐藏在工作流执行历史之外
+
+:::
+
+## 什么是状态转换？ {#state-transition}
+
+状态转换是 [工作流执行](#workflow-execution) 所做的一单元进度。
+每个状态转换都记录在持久化存储中。
+
+某些操作（如 [活动心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat)）每个只需要一到两个状态转换。活动心跳有两个：活动心跳和计时器。
+
+大多数操作需要多个状态转换。
+
+例如，一个简单的工作流包含两个顺序 [活动任务](/tasks#activity-task)（无重试）产生 11 个状态转换：工作流启动两个，每个活动四个，工作流完成一个。
+
+:::tip 下一步
+有关工作流执行的更多信息，请参阅以下子页面：
+
+- [事件](/workflow-execution/event)
+- [工作流 ID 和 Run ID](/workflow-execution/workflowid-runid)
+- [限制](/workflow-execution/limits)
+- [Continue-as-New](/workflow-execution/continue-as-new)
+- [计时器和启动延迟](/workflow-execution/timers-delays)
+  :::

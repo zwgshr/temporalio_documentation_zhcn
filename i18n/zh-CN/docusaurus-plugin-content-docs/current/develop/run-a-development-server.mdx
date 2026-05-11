@@ -1,0 +1,103 @@
+---
+id: run-a-development-server
+title: 运行开发服务器
+description: 展示如何运行开发用 Temporal Service
+sidebar_label: 运行开发服务器
+toc_max_heading_level: 3
+tags:
+  - Temporal Client
+  - Temporal SDKs
+---
+
+## 如何安装 Temporal CLI 并运行开发服务器 {#run-a-development-server}
+
+本页面描述如何安装 [Temporal CLI](/cli) 并运行开发用 Temporal Service。本地开发 Temporal Service 随附 [Temporal Web UI](/web-ui)。
+
+有关部署和运行自托管生产 Temporal Service 的信息，请参阅[自托管指南](/self-hosted-guide)，或注册 [Temporal Cloud](/cloud) 让我们为您运行生产 Temporal Service。
+
+Temporal CLI 是一个用于从命令行与 Temporal Service 交互的工具，它包含 Temporal Server 和 Web UI 的发行版。本地开发 Temporal Service 作为单个进程运行，零运行时依赖项，通过 SQLite 支持磁盘持久化和内存模式。
+
+**安装 Temporal CLI**
+
+Temporal CLI 适用于 macOS、Windows 和 Linux。
+
+### macOS
+
+**如何在 macOS 上安装 Temporal CLI**
+
+选择以下安装方法之一在 macOS 上安装 Temporal CLI：
+
+**使用 Homebrew 安装 Temporal CLI**
+
+```bash
+brew install temporal
+```
+
+**从 CDN 安装 Temporal CLI**
+
+1. 选择所需的平台和架构。
+
+- 下载 Darwin amd64：https://temporal.download/cli/archive/latest?platform=darwin&arch=amd64
+- 下载 Darwin arm64：https://temporal.download/cli/archive/latest?platform=darwin&arch=arm64
+
+2. 解压下载的归档文件。
+
+3. 将 `temporal` 二进制文件添加到您的 PATH。
+
+### Linux
+
+**如何在 Linux 上安装 Temporal CLI**
+
+选择以下安装方法之一在 Linux 上安装 Temporal CLI：
+
+**使用 Homebrew 安装 Temporal CLI**
+
+```bash
+brew install temporal
+```
+
+**从 CDN 安装 Temporal CLI**
+
+1. 选择所需的平台和架构。
+
+- 下载 Linux amd64：https://temporal.download/cli/archive/latest?platform=linux&arch=amd64
+- 下载 Linux arm64：https://temporal.download/cli/archive/latest?platform=linux&arch=arm64
+
+2. 解压下载的归档文件。
+
+3. 将 `temporal` 二进制文件添加到您的 PATH。
+
+### Windows
+
+**如何在 Windows 上安装 Temporal CLI**
+
+按照以下说明在 Windows 上安装 Temporal CLI：
+
+**从 CDN 安装 Temporal CLI**
+
+1. 选择所需的平台和架构并下载二进制文件。
+
+- 下载 Windows amd64：https://temporal.download/cli/archive/latest?platform=windows&arch=amd64
+- 下载 Windows arm64：https://temporal.download/cli/archive/latest?platform=windows&arch=arm64
+
+2. 解压下载的归档文件。
+
+3. 将 `temporal.exe` 二进制文件添加到您的 PATH。
+
+### 启动 Temporal 开发服务器
+
+使用 `server start-dev` 命令启动 Temporal 开发服务器。
+
+```bash
+temporal server start-dev
+```
+
+此命令自动启动 Web UI，创建默认[命名空间](/namespaces)，并使用内存数据库。
+
+Temporal Server 应该在 `localhost:7233` 上可用，Temporal Web UI 应该在 [`http://localhost:8233`](http://localhost:8233/) 上可访问。
+
+服务器的启动配置可以使用命令行选项进行自定义。要获取选项的完整列表，请运行：
+
+```bash
+temporal server start-dev --help
+```

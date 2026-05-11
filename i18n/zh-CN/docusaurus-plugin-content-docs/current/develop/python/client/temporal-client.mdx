@@ -1,0 +1,623 @@
+---
+id: temporal-client
+title: Temporal Client - Python SDK
+sidebar_label: Temporal Client
+toc_max_heading_level: 4
+description:
+  了解如何使用 Python 连接和使用 Temporal Client。链接你的 Client 到 Temporal Service、Temporal Cloud，
+  启动 Workflow 执行、设置任务队列、Workflow Id，并获取 Workflow 结果。
+keywords:
+  - temporal python client
+  - connect python client to temporal service
+  - initialize temporal client
+  - temporal SDK python guide
+  - start workflow execution python
+  - temporal cloud connection
+  - python client for temporal cli
+  - custom namespace configuration
+  - temporal workflow management
+  - temporal client setup
+  - python workflow execution
+  - temporal cloud integration
+  - temporal client options
+  - managing temporal namespaces
+tags:
+  - Temporal Client
+  - Python SDK
+  - Temporal SDKs
+  - Certificates
+---
+
+[Temporal Client](/encyclopedia/temporal-sdks#temporal-client) 使你能够与 Temporal Service 通信。
+与 Temporal Service 通信让你能够执行启动 Workflow 执行、发送 Signal 和
+查询 Workflow 执行、获取 Workflow 结果等操作。
+
+本页面展示如何使用 Python SDK 和 Temporal Client 执行以下操作：
+
+- [连接到本地开发 Temporal Service](#connect-to-development-service)
+- [连接到 Temporal Cloud](#connect-to-temporal-cloud)
+- [启动 Workflow 执行](#start-workflow-execution)
+- [获取 Workflow 结果](#get-workflow-results)
+
+Temporal Client 不能在 Workflow 内部初始化和使用。但是，在 Activity 内部使用 Temporal Client 与 Temporal Service 通信是可接受且常见的。
+
+## 连接到开发 Temporal Service {#connect-to-development-service}
+
+使用 [`Client.connect`](https://python.temporal.io/temporalio.client.Client.html#connect) 创建一个客户端。连接
+选项包括 Temporal Server 地址、Namespace 和（可选）TLS 配置。你可以直接在代码中提供这些
+选项，从**环境变量**加载，或使用 [`envconfig`](https://python.temporal.io/temporalio.envconfig.html) 辅助函数从 **TOML 配置文件**加载。我们推荐使用环境变量或配置文件以实现安全、可重复的配置。
+
+当你在本地运行 Temporal Service 时（例如使用
+[Temporal CLI 开发服务器](https://docs.temporal.io/cli/server#start-dev)），所需的选项最少。如果你
+不指定主机/端口，大多数连接默认为 `127.0.0.1:7233` 和 `default` Namespace。
+
+<Tabs groupId="connect-options" defaultValue="config-file" >
+
+<TabItem value="config-file" label="配置文件">
+
+你可以使用 TOML 配置文件为 Temporal Client 设置连接选项。配置文件允许你
+配置多个配置文件，每个配置文件都有自己的一组连接选项。然后你可以在创建 Temporal Client 时指定使用哪个配置文件。你可以使用环境变量 `TEMPORAL_CONFIG_FILE` 指定 TOML 文件的位置，或直接在代码中提供文件路径。如果你不提供配置文件路径，SDK 会在路径 `~/.config/temporalio/temporal.toml` 或你的操作系统上的等价路径查找。请参阅
+[环境配置](/develop/environment-configuration#configuration-methods) 了解更多关于
+配置文件和配置文件的详细信息。
+
+:::info
+
+配置文件中设置的连接选项的优先级低于环境变量。这意味着如果你在配置文件和环境变量中设置相同的选项，环境变量值
+会覆盖配置文件中设置的选项。
+
+:::
+
+例如，以下 TOML 配置文件定义了两个配置文件：`default` 和 `prod`。每个配置文件都有自己的一组连接选项。
+
+```toml title="config.toml"
+# Default profile for local development
+[profile.default]
+address = "localhost:7233"
+namespace = "default"
+
+# Optional: Add custom gRPC headers
+[profile.default.grpc_meta]
+my-custom-header = "development-value"
+trace-id = "dev-trace-123"
+
+# Production profile for Temporal Cloud
+[profile.prod]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+api_key = "your-api-key-here"
+
+# TLS configuration for production
+[profile.prod.tls]
+# TLS auto-enables when TLS config or an API key is present
+# disabled = false
+client_cert_path = "/etc/temporal/certs/client.pem"
+client_key_path  = "/etc/temporal/certs/client.key"
+
+# Custom headers for production
+[profile.prod.grpc_meta]
+environment     = "production"
+service-version = "v1.2.3"
+```
+
+你可以使用配置文件的配置文件按如下方式创建 Temporal Client
+`ClientConfig.load_client_connect_config` 函数。在本例中，你加载 `default` 配置文件用于本地开发：
+
+```python {23-25}
+import asyncio
+from pathlib import Path
+
+from temporalio.client import Client
+from temporalio.envconfig import ClientConfig
+
+
+async def main():
+    """
+    Loads the default profile from the config.toml file in this directory.
+    """
+    print("--- Loading default profile from config.toml ---")
+
+    # For this sample to be self-contained, we explicitly provide the path to
+    # the config.toml file included in this directory.
+    # By default though, the config.toml file will be loaded from
+    # ~/.config/temporalio/temporal.toml (or the equivalent standard config directory on your OS).
+    config_file = Path(__file__).parent / "config.toml"
+
+    # load_client_connect_config is a helper that loads a profile and prepares
+    # the config dictionary for Client.connect. By default, it loads the
+    # "default" profile.
+    connect_config = ClientConfig.load_client_connect_config(
+        config_file=str(config_file)
+    )
+
+    print(f"Loaded 'default' profile from {config_file}.")
+    print(f"  Address: {connect_config.get('target_host')}")
+    print(f"  Namespace: {connect_config.get('namespace')}")
+    print(f"  gRPC Metadata: {connect_config.get('rpc_metadata')}")
+
+    print("\nAttempting to connect to client...")
+    try:
+        await Client.connect(**connect_config)  # type: ignore
+        print("✅ Client connected successfully!")
+    except Exception as e:
+        print(f"❌ Failed to connect: {e}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+</TabItem>
+
+<TabItem value="env-vars" label="环境变量">
+
+使用 `envconfig` 包通过环境变量为 Temporal Client 设置连接选项。有关所有可用环境变量及其默认值的列表，请参阅
+[环境配置](/references/client-environment-configuration)。
+
+例如，以下代码片段加载所有环境变量，并使用这些变量中指定的选项创建 Temporal Client。如果你已在默认位置
+(`~/.config/temporalio/temporal.toml`) 或由 `TEMPORAL_CONFIG_FILE` 环境变量指定的自定义位置定义了配置文件，这也会加载配置文件中的默认配置文件。但是，通过环境变量设置的任何选项都具有优先权。
+
+在运行 Python 应用程序之前设置以下环境变量。用你的实际配置替换占位符值。由于这是用于本地开发 Temporal Service，这些值连接到 `localhost:7233` 和 `default` Namespace。你可以完全省略这些变量，因为它们是默认值。
+
+```bash
+export TEMPORAL_NAMESPACE="default"
+export TEMPORAL_ADDRESS="localhost:7233"
+```
+
+设置环境变量后，你可以按如下方式创建 Temporal Client：
+
+```python {11,19}
+import asyncio
+from pathlib import Path
+
+from temporalio.client import Client
+from temporalio.envconfig import ClientConfig
+
+async def main():
+    # load_client_connect_config is a helper that loads a profile and prepares
+    # the config dictionary for Client.connect. By default, it loads the
+    # "default" profile.
+    connect_config = ClientConfig.load_client_connect_config()
+
+    print(f"  Address: {connect_config.get('target_host')}")
+    print(f"  Namespace: {connect_config.get('namespace')}")
+    print(f"  gRPC Metadata: {connect_config.get('rpc_metadata')}")
+
+    print("\nAttempting to connect to client...")
+    try:
+        await Client.connect(**connect_config)  # type: ignore
+        print("✅ Client connected successfully!")
+    except Exception as e:
+        print(f"❌ Failed to connect: {e}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+</TabItem>
+
+<TabItem value="code" label="代码">
+
+如果你不想使用环境变量或配置文件，可以直接在代码中指定连接选项。这对本地开发和测试很方便。你也可以从环境变量或配置文件加载基础配置，然后在代码中覆盖特定选项。
+
+使用 `Client` 类上的 `connect()` 方法创建并连接到 Temporal Service。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/run_workflow_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+async def main():
+    client = await Client.connect("localhost:7233")
+
+    result = await client.execute_workflow(
+        YourWorkflow.run,
+        "your name",
+        id="your-workflow-id",
+        task_queue="your-task-queue",
+    )
+
+    print(f"Result: {result}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+</TabItem>
+
+</Tabs>
+
+## 连接到 Temporal Cloud {#connect-to-temporal-cloud}
+
+你可以使用 [API 密钥](/cloud/api-keys) 或通过 mTLS 连接到 Temporal Cloud。与连接到不安全
+的本地开发实例相比，连接到 Temporal Cloud 或任何受保护的 Temporal Service 需要额外的连接选项：
+
+- 你的身份验证凭证。
+  - 如果你使用 API 密钥，请提供 API 密钥值。
+  - 如果你使用 mTLS，请提供 mTLS CA 证书和 mTLS 私钥。
+- 你的 **Namespace 和账户 ID** 组合，格式为 `<namespace_id>.<account_id>`。
+- 推荐的**端点**是 gRPC Namespace 端点：`<namespace>.<account>.tmprl.cloud:7233`。
+  此端点适用于所有 Namespace，并自动将流量定向到具有[高可用性](/cloud/high-availability)的 Namespace 的活动区域。
+  有关端点选项的更多信息，请参阅[访问 Namespace](/cloud/namespaces#access-namespaces)。
+
+你可以在 Namespace 标签上找到 Namespace 和账户 ID 以及端点：
+
+![The Namespace and Account ID combination on the left, and the regional endpoint on the right](/img/cloud/apikeys/namespaces-and-regional-endpoints.png)
+
+有关为 Temporal Cloud 管理和生成客户端证书的更多信息，请参阅
+[如何在 Temporal Cloud 中管理证书](/cloud/certificates)。
+
+你可以使用环境变量、配置文件或直接在代码中提供这些连接选项。
+
+<Tabs groupId="connect-api-key-options" defaultValue="config-file" >
+
+<TabItem value="config-file" label="配置文件">
+
+你可以使用 TOML 配置文件为 Temporal Client 设置连接选项。配置文件允许你
+配置多个配置文件，每个配置文件都有自己的一组连接选项。然后你可以在创建 Temporal Client 时指定使用哪个配置文件。有关你可以在 TOML 文件中设置的所有可用配置选项的列表，请参阅
+[环境配置](/references/client-environment-configuration)。
+
+你可以使用环境变量 `TEMPORAL_CONFIG_FILE` 指定 TOML 文件的位置，或直接在代码中提供文件路径。如果你没有提供配置文件的路径，SDK 会在
+默认路径 `~/.config/temporalio/temporal.toml` 查找。
+
+:::info
+
+配置文件中设置的连接选项的优先级低于环境变量。这意味着如果你在配置文件和环境变量中设置相同的选项，环境变量值
+会覆盖配置文件中设置的选项。
+
+:::
+
+例如，以下 TOML 配置文件定义了一个 `staging` 配置文件，其中包含通过 API 密钥连接到 Temporal Cloud 所需的连接选项：
+
+```toml
+# Cloud profile for Temporal Cloud
+[profile.staging]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+api_key = "your-api-key-here"
+```
+
+如果你想使用 mTLS 身份验证而不是 API 密钥，请将 `api_key` 字段替换为你的 mTLS 证书和私钥：
+
+```toml
+# Cloud profile for Temporal Cloud
+[profile.staging]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+tls_client_cert_data = "your-tls-client-cert-data"
+tls_client_key_path = "your-tls-client-key-path"
+```
+
+使用配置文件中定义的连接选项，使用 `envconfig` 包中的 `connect` 方法
+[连接](https://python.temporal.io/temporalio.client.Client.html#connect) 方法创建 Temporal Client，如下所示使用 `staging` 配置文件。加载配置文件后，你还可以在创建客户端之前以编程方式覆盖特定连接选项。
+
+```python {14,23-25}
+import asyncio
+from pathlib import Path
+
+from temporalio.client import Client
+from temporalio.envconfig import ClientConfig
+
+
+async def main():
+    """
+    Demonstrates loading a named profile and overriding values programmatically.
+    """
+    print("--- Loading 'staging' profile with programmatic overrides ---")
+
+    config_file = Path(__file__).parent / "config.toml"
+    profile_name = "staging"
+
+    print(
+        "The 'staging' profile in config.toml has an incorrect address (localhost:9999)."
+    )
+    print("We'll programmatically override it to the correct address.")
+
+    # Load the 'staging' profile.
+    connect_config = ClientConfig.load_client_connect_config(
+        profile=profile_name,
+        config_file=str(config_file),
+    )
+
+    # Override the target host to the correct address.
+    # This is the recommended way to override configuration values.
+    connect_config["target_host"] = "localhost:7233"
+
+    print(f"\nLoaded '{profile_name}' profile from {config_file} with overrides.")
+    print(
+        f"  Address: {connect_config.get('target_host')} (overridden from localhost:9999)"
+    )
+    print(f"  Namespace: {connect_config.get('namespace')}")
+
+    print("\nAttempting to connect to client...")
+    try:
+        await Client.connect(**connect_config)  # type: ignore
+        print("✅ Client connected successfully!")
+    except Exception as e:
+        print(f"❌ Failed to connect: {e}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+</TabItem>
+
+<TabItem value="env-vars" label="环境变量">
+
+以下环境变量是连接到 Temporal Cloud 所必需的：
+
+- `TEMPORAL_NAMESPACE`：格式为 `<namespace_id>.<account_id>` 的 Namespace 和账户 ID 组合。
+- `TEMPORAL_ADDRESS`：你的 Temporal Cloud Namespace 的 gRPC 端点。
+- `TEMPORAL_API_KEY`：你的 API 密钥值。如果你使用 API 密钥身份验证，则为必需。
+- `TEMPORAL_TLS_CLIENT_CERT_DATA` 或 `TEMPORAL_TLS_CLIENT_CERT_PATH`：你的 mTLS 客户端证书数据或文件路径。
+  如果你使用 mTLS 身份验证，则为必需。
+- `TEMPORAL_TLS_CLIENT_KEY_DATA` 或 `TEMPORAL_TLS_CLIENT_KEY_PATH`：你的 mTLS 客户端私钥数据或文件路径。
+  如果你使用 mTLS 身份验证，则为必需。
+
+在运行 Python 应用程序之前确保这些环境变量存在于你的环境中。
+
+导入 `temporalio.envconfig` 包以使用环境变量为 Temporal Client 设置连接选项。
+`ClientConfig.load_client_connect_config` 函数将自动加载所有环境变量。有关所有可用
+环境变量及其默认值的列表，请参阅 [环境配置](/develop/environment-configuration)。
+
+例如，以下代码片段加载所有环境变量，并使用这些变量中指定的选项创建 Temporal Client。如果你已在默认位置
+(`~/.config/temporalio/temporal.toml`) 或由 `TEMPORAL_CONFIG_FILE` 环境变量指定的自定义位置定义了配置文件，这也会加载配置文件中的默认配置文件。但是，通过环境变量设置的任何选项都具有优先权。
+
+设置环境变量后，使用以下代码创建 Temporal Client：
+
+```python {11, 19}
+import asyncio
+from pathlib import Path
+
+from temporalio.client import Client
+from temporalio.envconfig import ClientConfig
+
+async def main():
+    # load_client_connect_config is a helper that loads a profile and prepares
+    # the config dictionary for Client.connect. By default, it loads the
+    # "default" profile.
+    connect_config = ClientConfig.load_client_connect_config()
+
+    print(f"  Address: {connect_config.get('target_host')}")
+    print(f"  Namespace: {connect_config.get('namespace')}")
+    print(f"  gRPC Metadata: {connect_config.get('rpc_metadata')}")
+
+    print("\nAttempting to connect to client...")
+    try:
+        await Client.connect(**connect_config)  # type: ignore
+        print("✅ Client connected successfully!")
+    except Exception as e:
+        print(f"❌ Failed to connect: {e}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+</TabItem>
+
+<TabItem value="code" label="代码">
+
+你也可以直接在代码中指定连接选项以连接到 Temporal Cloud。要创建初始连接，
+将端点、Namespace 和账户 ID 组合以及 API 密钥值提供给 `Client.connect` 方法。
+
+```python
+client = await Client.connect(
+    <endpoint>,
+    namespace=<namespace_id>.<account_id>,
+    api_key=<APIKey>,
+    tls=True,
+)
+```
+
+要使用 mTLS 而不是 API 密钥进行连接，请按如下方式提供 mTLS 证书和私钥：
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/run_workflow_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+```python
+from temporalio.client import Client, TLSConfig
+# ...
+# ...
+async def main():
+    with open("client-cert.pem", "rb") as f:
+        client_cert = f.read()
+    with open("client-private-key.pem", "rb") as f:
+        client_private_key = f.read()
+    client = await Client.connect(
+        "your-custom-namespace.tmprl.cloud:7233",
+        namespace="<your-custom-namespace>.<account-id>",
+        tls=TLSConfig(
+            client_cert=client_cert,
+            client_private_key=client_private_key,
+            # domain=domain, # TLS domain
+            # server_root_ca_cert=server_root_ca_cert, # ROOT CA to validate the server cert
+        ),
+    )
+```
+
+有关配置 TLS 以保护 Temporal Service 的内部和外部通信的更多信息，请参阅
+[Temporal 自定义示例](https://github.com/temporalio/samples-server)。
+
+</TabItem>
+
+</Tabs>
+
+## 启动 Workflow 执行 {#start-workflow-execution}
+
+**如何使用 Python SDK 启动 Workflow 执行。**
+
+[Workflow 执行](/workflow-execution) 语义依赖几个参数——即启动 Workflow 执行时
+必须提供将用于任务（Worker 正在轮询的任务队列）的任务队列、Workflow 类型、
+语言特定的上下文数据和 Workflow 函数参数。
+
+在下面的示例中，所有 Workflow 执行都使用 Temporal Client 启动。要从另一个 Workflow 执行中生成 Workflow 执行，请使用 [子 Workflow](/develop/python/workflows/child-workflows) 或外部 Workflow API。
+
+请参阅[自定义 Workflow 类型](/develop/python/workflows/basics#workflow-type) 部分以了解如何自定义 Workflow 类型的名称。
+
+生成 Workflow 执行的请求会导致 Temporal Service 创建第一个事件
+（[WorkflowExecutionStarted](/references/events#workflowexecutionstarted)）在 Workflow 执行事件历史中。Temporal Service 然后创建第一个 Workflow 任务，产生第一个
+[WorkflowTaskScheduled](/references/events#workflowtaskscheduled) 事件。
+
+要在 Python 中启动 Workflow 执行，请使用 Client 中的
+[`start_workflow()`](https://python.temporal.io/temporalio.client.Client.html#start_workflow) 或
+[`execute_workflow()`](https://python.temporal.io/temporalio.client.Client.html#execute_workflow) 异步方法。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/run_workflow_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+async def main():
+    client = await Client.connect("localhost:7233")
+
+    result = await client.execute_workflow(
+        YourWorkflow.run,
+        "your name",
+        id="your-workflow-id",
+        task_queue="your-task-queue",
+    )
+
+    print(f"Result: {result}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+### 设置 Workflow 的任务队列 {#set-task-queue}
+
+**如何使用 Python SDK 设置 Workflow 的任务队列。**
+
+在大多数 SDK 中，唯一必须设置的 Workflow 选项是 [任务队列](/task-queue) 的名称。
+
+对于任何要执行的代码，必须运行一个包含正在轮询同一任务队列名称的 Worker 实体的 Worker 进程。
+
+要在 Python 中设置任务队列，请在执行 Workflow 时指定 `task_queue` 参数，
+使用 [`start_workflow()`](https://python.temporal.io/temporalio.client.Client.html#start_workflow) 或
+[`execute_workflow()`](https://python.temporal.io/temporalio.client.Client.html#execute_workflow) 方法。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/run_workflow_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+async def main():
+    client = await Client.connect("localhost:7233")
+
+    result = await client.execute_workflow(
+        YourWorkflow.run,
+        "your name",
+        id="your-workflow-id",
+        task_queue="your-task-queue",
+    )
+
+    print(f"Result: {result}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+### 设置 Workflow Id {#workflow-id}
+
+**如何使用 Python SDK 设置 Workflow Id。**
+
+你必须设置 [Workflow Id](/workflow-execution/workflowid-runid#workflow-id)。
+
+设置 Workflow Id 时，我们建议你将其映射到业务流程或业务实体标识符，例如订单标识符或客户标识符。
+
+要在 Python 中设置 Workflow Id，请在执行 Workflow 时指定 `id` 参数，
+使用 [`start_workflow()`](https://python.temporal.io/temporalio.client.Client.html#start_workflow) 或
+[`execute_workflow()`](https://python.temporal.io/temporalio.client.Client.html#execute_workflow) 方法。
+
+`id` 参数应该是 Workflow 执行的唯一标识符。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/run_workflow_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+async def main():
+    client = await Client.connect("localhost:7233")
+
+    result = await client.execute_workflow(
+        YourWorkflow.run,
+        "your name",
+        id="your-workflow-id",
+        task_queue="your-task-queue",
+    )
+
+    print(f"Result: {result}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+### 获取 Workflow 执行的结果 {#get-workflow-results}
+
+**如何使用 Python SDK 获取 Workflow 执行的结果。**
+
+如果启动 Workflow 执行的调用成功，你将可以访问 Workflow 执行的 Run Id。
+
+Workflow Id、Run Id 和 Namespace 可用于在系统中唯一标识 Workflow 执行并获取其结果。
+
+可以阻塞结果（同步执行）或在其他时间点获取结果（异步执行）。
+
+在 Temporal 平台中，也可以使用查询作为访问 Workflow 执行状态和结果的首选方法。
+
+使用 [`start_workflow()`](https://python.temporal.io/temporalio.client.Client.html#start_workflow) 或
+[`get_workflow_handle()`](https://python.temporal.io/temporalio.client.Client.html#get_workflow_handle) 返回一个
+Workflow 句柄。然后使用 [`result`](https://python.temporal.io/temporalio.client.WorkflowHandle.html#result) 方法
+等待 Workflow 的结果。
+
+要通过其 Id 获取现有 Workflow 的句柄，你可以使用
+[`get_workflow_handle()`](https://python.temporal.io/temporalio.client.Client.html#get_workflow_handle)，或使用
+[`get_workflow_handle_for()`](https://python.temporal.io/temporalio.client.Client.html#get_workflow_handle_for) 以获得类型安全。
+
+然后使用 [`describe()`](https://python.temporal.io/temporalio.client.WorkflowHandle.html#describe) 获取 Workflow 的当前状态。如果 Workflow 不存在，此调用会失败。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/get_workflow_results_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+async def main():
+    client = await Client.connect("localhost:7233")
+
+    handle = client.get_workflow_handle(
+        workflow_id="your-workflow-id",
+    )
+    results = await handle.result()
+    print(f"Result: {results}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```

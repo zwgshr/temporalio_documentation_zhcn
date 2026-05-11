@@ -1,0 +1,248 @@
+---
+id: detecting-activity-failures
+title: 检测活动失败
+sidebar_label: 活动
+description: 了解 Temporal 中的活动执行超时；调度到开始、开始到关闭、调度到关闭以及活动心跳，有效管理工作流。
+toc_max_heading_level: 4
+keywords:
+  - explanation
+  - term
+  - timeouts
+tags:
+  - Concepts
+  - Activities
+  - Failures
+  - Timeouts
+---
+
+import { RelatedReadContainer, RelatedReadItem, CaptionedImage } from '@site/src/components';
+
+工作流可以通过以下超时检测不同类型的活动执行失败：
+
+- [调度到开始超时](#schedule-to-start-timeout)
+- [开始到关闭超时](#start-to-close-timeout)
+- [调度到关闭超时](#schedule-to-close-timeout)
+- [活动心跳](#activity-heartbeat)
+
+## 调度到开始超时 {#schedule-to-start-timeout}
+
+**什么是 Temporal 中的调度到开始超时？**
+
+调度到开始超时是从[活动任务](/tasks#activity-task)被调度（即放入任务队列）到 [Worker](/workers#worker) 开始（即从任务队列中拾取）该活动任务所允许的最大时间。换句话说，这是活动任务可以排队的限制。
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/develop/go/activities/timeouts" text="使用 Go SDK 设置调度到开始超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/java/activities/timeouts" text="使用 Java SDK 设置调度到开始超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/php/activities/timeouts#activity-timeouts" text="使用 PHP SDK 设置调度到开始超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/python/activities/timeouts" text="使用 Python SDK 设置调度到开始超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/typescript/activities/timeouts" text="使用 TypeScript SDK 设置调度到开始超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/dotnet/activities/timeouts" text="使用 .NET SDK 设置调度到开始超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/rust/activities/timeouts" text="使用 Rust SDK 设置调度到开始超时" archetype="feature-guide" />
+</RelatedReadContainer>
+
+从任务队列中拾取任务的时刻被认为是调度到开始超时和相关指标的[活动任务执行]开始的时刻(/tasks#activity-task-execution)。这个"开始"的定义避免了 Temporal Service 和 Worker 之间可能存在的时钟差异问题。
+
+<CaptionedImage
+    src="/diagrams/schedule-to-start-timeout.svg"
+    title="Schedule-To-Start Timeout period" />
+
+"调度"在调度到开始和调度到关闭中具有不同的频率保证。
+
+调度到开始超时对每个活动任务强制执行，而调度到关闭超时对每个活动执行强制执行一次。因此，"调度"在调度到开始中指的是组成活动执行的活动任务序列中_每个_活动任务的调度时刻，而"调度"在调度到关闭中指的是该序列中的_第一个_活动任务。
+
+附加到活动执行的[重试策略](/encyclopedia/retry-policies)会重试活动任务。
+
+<CaptionedImage
+    src="/diagrams/schedule-to-start-timeout-with-retry.svg"
+    title="Start-To-Close Timeout period with retries" />
+
+此超时有两个主要用例：
+
+1. 检测单个 Worker 是否崩溃。
+2. 检测轮询任务队列的 Worker  fleet 无法跟上活动任务速率的情况。
+
+**默认调度到开始超时是 ∞（无穷大）。**
+
+如果使用此超时，我们建议将此超时设置为工作流执行愿意在所有可能的 Worker 中断存在的情况下等待活动执行的最长时间，并制定具体计划将活动任务重新路由到不同的任务队列。此超时**不会**触发任何重试，无论重试策略如何，因为重试会将活动任务放回同一任务队列。除非您知道自己在做什么，否则我们不建议使用此超时。
+
+在大多数情况下，我们建议监控 `temporal_activity_schedule_to_start_latency` 指标来了解 Worker 何时减慢拾取活动任务，而不是设置此超时。
+
+## 开始到关闭超时 {#start-to-close-timeout}
+
+**什么是 Temporal 中的开始到关闭超时？**
+
+开始到关闭超时是允许单个[活动任务执行](/tasks#activity-task-execution)的最大时间。
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/develop/go/activities/timeouts" text="使用 Go SDK 设置开始到关闭超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/java/activities/timeouts" text="使用 Java SDK 设置开始到关闭超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/php/activities/timeouts#activity-timeouts" text="使用 PHP SDK 设置开始到关闭超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/python/activities/timeouts" text="使用 Python SDK 设置开始到关闭超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/typescript/activities/timeouts" text="使用 TypeScript SDK 设置开始到关闭超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/dotnet/activities/timeouts" text="使用 .NET SDK 设置开始到关闭超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/rust/activities/timeouts" text="使用 Rust SDK 设置开始到关闭超时" archetype="feature-guide" />
+</RelatedReadContainer>
+
+**默认开始到关闭超时与默认[调度到关闭超时](#schedule-to-close-timeout)相同。**
+
+活动执行必须设置此超时（开始到关闭）或[调度到关闭超时](#schedule-to-close-timeout)。我们建议始终设置此超时；但是，请确保开始到关闭超时始终设置为长于活动执行完成所需的最大可能时间。对于长期运行的活动执行，我们还建议使用[活动心跳](#activity-heartbeat)和[心跳超时](#heartbeat-timeout)。
+
+:::tip
+
+我们强烈建议设置开始到关闭超时。
+
+Temporal Server 在 Worker 与 Server 失去通信或崩溃时不会检测到失败。因此，Temporal Server 依赖开始到关闭超时来强制活动重试。
+
+:::
+
+开始到关闭超时主要用于检测 Worker 在开始执行活动任务后崩溃的情况。
+
+<CaptionedImage
+    src="/diagrams/start-to-close-timeout.svg"
+    title="Start-To-Close Timeout period" />
+
+附加到活动执行的[重试策略](/encyclopedia/retry-policies)会重试活动任务执行。因此，开始到关闭超时应用于活动执行中的每个活动任务执行。
+
+如果第一个活动任务执行第一次返回错误，则完整的活动执行可能如下所示：
+
+<CaptionedImage
+    src="/diagrams/start-to-close-timeout-with-retry.svg"
+    title="Start-To-Close Timeout period with retries" />
+
+如果达到此超时，则执行以下操作：
+
+- [ActivityTaskTimedOut](/references/events#activitytasktimedout) 事件被写入工作流执行的可变状态。
+- 如果重试策略规定重试，Temporal Service 会调度另一个活动任务。
+  - 在工作流执行的可变状态中，尝试计数增加 1。
+  - 开始到关闭超时计时器被重置。
+
+## 调度到关闭超时 {#schedule-to-close-timeout}
+
+**什么是 Temporal 中的调度到关闭超时？**
+
+调度到关闭超时是从第一个[活动任务](/tasks#activity-task)被调度到组成活动执行的活动任务链中最后一个活动任务达到关闭状态所允许的最大总时间。
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/develop/go/activities/timeouts" text="使用 Go SDK 设置调度到关闭超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/java/activities/timeouts" text="使用 Java SDK 设置调度到关闭超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/php/activities/timeouts#activity-timeouts" text="使用 PHP SDK 设置调度到关闭超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/python/activities/timeouts" text="使用 Python SDK 设置调度到关闭超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/typescript/activities/timeouts" text="使用 TypeScript SDK 设置调度到关闭超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/dotnet/activities/timeouts" text="使用 .NET SDK 设置调度到关闭超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/rust/activities/timeouts" text="使用 Rust SDK 设置调度到关闭超时" archetype="feature-guide" />
+</RelatedReadContainer>
+
+<CaptionedImage
+    src="/diagrams/schedule-to-close-timeout.svg"
+    title="Schedule-To-Close Timeout period" />
+
+活动执行具有活动任务执行链的调度到关闭超时周期示例：
+
+<CaptionedImage
+    src="/diagrams/schedule-to-close-timeout-with-retry.svg"
+    title="Schedule-To-Close Timeout period with a retry" />
+
+**默认调度到关闭超时是 ∞（无穷大）。**
+
+活动执行必须设置此超时（调度到关闭）或[开始到关闭](#start-to-close-timeout)。此超时可用于控制活动执行在面对失败（重复活动任务执行）时的总体持续时间，而无需更改重试策略的最大尝试次数字段。
+
+:::tip
+
+我们强烈建议设置开始到关闭超时。
+
+Temporal Server 在 Worker 与 Server 失去通信或崩溃时不会检测到失败。因此，Temporal Server 依赖开始到关闭超时来强制活动重试。
+
+:::
+
+## 活动心跳 {#activity-heartbeat}
+
+**什么是 Temporal 中的活动心跳？**
+
+活动心跳是从执行活动的 Worker 到 Temporal Service 的 ping。每次 ping 通知 Temporal Service 活动执行正在取得进展且 Worker 没有崩溃。
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/develop/go/activities/timeouts#activity-heartbeats" text="使用 Go SDK 心跳活动" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/java/activities/timeouts#activity-heartbeats" text="使用 Java SDK 心跳活动" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/php/activities/timeouts#activity-heartbeats" text="使用 PHP SDK 心跳活动" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/python/activities/timeouts#activity-heartbeats" text="使用 Python SDK 心跳活动" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/typescript/activities/timeouts#activity-heartbeat-timeout" text="使用 TypeScript SDK 心跳活动" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/dotnet/activities/timeouts#activity-heartbeats" text="使用 .NET SDK 心跳活动" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/rust/activities/timeouts#activity-heartbeats" text="使用 Rust SDK 心跳活动" archetype="feature-guide" />
+</RelatedReadContainer>
+
+活动心跳与[心跳超时](#heartbeat-timeout)结合使用。
+
+活动心跳在活动定义中实现。自定义进度信息可以包含在心跳中，然后可以由活动执行在发生重试时使用。
+
+活动心跳可以根据需要频繁记录（例如，每分钟一次或每次循环迭代一次）。对于除最短活动执行外的任何活动来说，心跳通常是一个好习惯。Temporal SDK 控制向 Temporal Service 发送心跳的速率。
+
+[本地活动](/local-activity)不需要心跳，且心跳无效。
+
+对于_长期运行的_活动，我们建议使用相对较短的心跳超时和频繁的心跳。这样，如果 Worker 失败，可以及时处理。
+
+心跳可以包括应用程序层负载，可用于_保存_活动执行进度。如果[活动任务执行](/tasks#activity-task-execution)由于错过心跳而超时，下一个活动任务可以访问并继续使用该负载。
+
+活动取消从 Temporal Service 交付给发送心跳的活动。不发送心跳的活动无法接收取消。心跳限制可能导致取消比预期更晚交付。
+
+### 限制
+
+心跳可能并不总是被发送到 Temporal Service——它们可能会被 Worker 限制。限制间隔是以下两者中较小的：
+
+- 如果提供了 `heartbeatTimeout`，则为 `heartbeatTimeout * 0.8`；否则为 `defaultHeartbeatThrottleInterval`
+- `maxHeartbeatThrottleInterval`
+
+`defaultHeartbeatThrottleInterval` 默认为 30 秒，`maxHeartbeatThrottleInterval` 默认为 60 秒。两者都可在 Worker 选项中设置。
+
+限制实现如下：
+
+- 发送心跳后，Worker 设置一个限制间隔的计时器。
+- Worker 停止发送心跳，但继续从活动接收心跳并记住最近的一个。
+- 当计时器触发时，Worker：
+  - 发送最近的心跳。
+  - 再次设置计时器。
+
+限制允许 Worker 通过抑制对于防止心跳超时不必要的跳动来减少网络流量和 Temporal Service 上的负载。限制不适用于活动失败情况下的最终心跳消息。如果活动在心跳消息中刚刚记录了进度信息失败，则该进度信息将在下一次重试尝试中可用，前提是 Worker 本身在将其交付给 Temporal Service 之前没有崩溃。
+
+### 哪些活动应该发送心跳？
+
+最好不是根据时间来考虑心跳，而是根据"您如何知道您正在取得进展？"来考虑。对于短期操作，进度更新不是必需的。但是，检查运行很长时间的活动执行的进度和状态几乎总是有用的。
+
+在设置活动心跳时考虑以下因素：
+
+- 您的底层任务必须能够报告明确的进度。
+  请注意，您的工作流在活动仍在执行时无法读取此进度信息（否则它必须将其存储在事件历史中）。
+  如果需要向用户公开，您可以向外部源报告进度。
+
+- 您的活动执行是长期运行的，您需要验证处理活动的 Worker 是否仍然存活且没有耗尽内存或无声崩溃。
+
+例如，以下场景适合发送心跳：
+
+- 从 Amazon S3 读取大文件。
+- 在本地 GPU 上运行 ML 训练任务。
+
+而以下场景不适合发送心跳：
+
+- 进行快速 API 调用。
+- 从磁盘读取小文件。
+
+### 心跳超时 {#heartbeat-timeout}
+
+**什么是 Temporal 中的心跳超时？**
+
+心跳超时是[活动心跳](#activity-heartbeat)之间的最大时间。
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/develop/go/activities/timeouts#activity-heartbeats" text="使用 Go SDK 设置心跳超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/java/activities/timeouts#heartbeat-timeout" text="使用 Java SDK 设置心跳超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/php/activities/timeouts#heartbeat-timeout" text="使用 PHP SDK 设置心跳超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/python/activities/timeouts#heartbeat-timeout" text="使用 Python SDK 设置心跳超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/typescript/activities/timeouts#activity-heartbeat-timeout" text="使用 TypeScript SDK 设置心跳超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/dotnet/activities/timeouts#heartbeat-timeout" text="使用 .NET SDK 设置心跳超时" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/rust/activities/timeouts#heartbeat-timeout" text="使用 Rust SDK 设置心跳超时" archetype="feature-guide" />
+</RelatedReadContainer>
+
+<CaptionedImage
+    src="/diagrams/heartbeat-timeout.svg"
+    title="Heartbeat Timeout periods" />
+
+如果达到此超时，活动任务失败，如果[重试策略](/encyclopedia/retry-policies)规定，则进行重试。

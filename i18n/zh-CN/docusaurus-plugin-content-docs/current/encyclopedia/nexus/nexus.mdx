@@ -1,0 +1,125 @@
+---
+id: nexus
+title: Temporal Nexus
+sidebar_label: Temporal Nexus
+description: Temporal Nexus 通过清晰的服務契約、內建的持久性、可觀測性和安全性，連接跨隔離命名空間的 Temporal 應用。
+toc_max_heading_level: 4
+slug: /nexus
+keywords:
+  - nexus
+  - nexus overview
+  - temporal nexus
+tags:
+  - Nexus
+  - Concepts
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+:::tip 支持、穩定性和依賴信息
+
+Temporal Nexus 現在對於 [Temporal Cloud](/cloud/nexus) 和 [自托管部署](/production-deployment/self-hosted-guide/nexus) 已達到 [正式可用](/evaluate/development-production-features/release-stages#general-availability)。
+
+:::
+
+:::info 新接觸 NEXUS？
+
+本頁面解釋什麼是 Nexus 及其如何運作。要評估 Nexus 是否適合您的用例，請參閱 [評估指南](/evaluate/nexus)。
+
+:::
+
+隨著平台增長，跨團隊和應用協調工作變得越來越困難。
+Nexus 讓團隊有選擇地暴露功能，其他團隊可以發現和重用，而無需暴露其內部實現細節。
+這種方法使構建新應用變得更容易，通過重用已存在的內容，形成更模組化和協作平台的基礎。
+
+## 什麼是 Nexus？
+
+Nexus 連接跨（和內）隔離命名空間的 Temporal 應用。
+每個團隊都有自己的命名空間用於安全和故障隔離，同時通過 [Nexus Endpoint](/nexus/endpoints) 向其他人暴露清晰的服務契約。
+
+Nexus 專為持久執行而設計，結合了熟悉的 SDK 程式設計模型與可靠執行、內建可觀測性和 Temporal Cloud 中的多區域連接。
+
+Nexus 是點對點的，而非層級式的。
+呼叫者和處理程序工作流是跨命名空間邊界通信的對等方。
+
+<CaptionedImage
+    src="/img/cloud/nexus/nexus-overview-short.png"
+    title="Nexus 通過 Nexus Endpoint 連接呼叫者和處理程序命名空間"
+    width="100%"
+    zoom="true"
+/>
+
+## Nexus 如何運作
+
+### 服務和操作
+
+[Nexus 服務](/nexus/services) 是團隊暴露的 [Nexus 操作](/nexus/operations) 的命名集合。
+操作抽象了底層實現——呼叫者不需要知道操作是啟動工作流、發送信號、運行查詢還是執行其他可靠代碼。
+
+[操作生命週期](/nexus/operations#operation-lifecycle) 支持兩種模式：
+
+- **異步** - 啟動工作流（相同或不同任務隊列，可選 [積極啟動](/develop/worker-performance#eager-workflow-start)）。最長可運行 [60 天](/cloud/limits#nexus-operation-duration-limits)。
+- **同步** - 在 [10 秒處理程序截止時間](/cloud/limits#nexus-operation-request-timeout) 內完成。用於信號、查詢、更新，或使用 [Temporal SDK Client](/nexus/operations#executing-arbitrary-code-from-a-sync-handler) 進行其他可靠的低延遲調用。
+
+服務和操作使用 Temporal SDK 構建，通常 [與它們抽象的 Temporal 原語](/nexus/patterns#collocated-pattern) 托管在同一 Worker 中，或在使用 [路由器隊列模式](/nexus/patterns#router-queue-pattern) 的專用路由器 Worker 中。
+
+:::tip SDK 指南
+
+- [Go](/develop/go/nexus/feature-guide) |
+  [Java](/develop/java/nexus) |
+  [Python](/develop/python/nexus) |
+  [TypeScript](/develop/typescript/nexus) |
+  [.NET](/develop/dotnet/nexus)
+
+:::
+
+### 端點和註冊表
+
+[Nexus Endpoint](/nexus/endpoints) 是將呼叫者與處理程序解耦的反向代理。
+呼叫者按名稱引用 Endpoint。Endpoint 將請求路由到目標命名空間和任務隊列。
+呼叫者永遠不需要知道處理程序的命名空間、任務隊列或內部實現。
+
+Endpoint 使用 UI、CLI 或 Cloud Ops API 在 [Nexus 註冊表](/nexus/registry) 中管理。
+
+### 基於隊列的 Worker 架構
+
+Nexus 使用與其餘 Temporal 相同的基於隊列的 Worker 架構。
+處理程序 Worker 從 Endpoint 的目標任務隊列輪詢 [Nexus 任務](/tasks#nexus-task)。
+如果 Nexus 服務關閉，呼叫者工作流繼續安排操作——它們在服務恢復時處理。
+不需要定制的服務部署。負載平衡是自動的。
+
+<CaptionedImage
+    src="/img/cloud/nexus/nexus-workers-short.png"
+    title="Nexus Worker 輪詢 Endpoint 的目標任務隊列"
+    width="100%"
+    zoom="true"
+/>
+
+請參閱 [系統交互](/nexus/operations#system-interactions) 了解完整請求流程。
+
+### 內建 Nexus 機制
+
+當呼叫者工作流執行 Nexus 操作時，[Nexus 機制](/glossary#nexus-machinery) 處理傳遞，確保 [至少一次](/nexus/operations#execution-semantics) 執行：
+
+- 具有指數退避的自動重試
+- 速率限制和並發限制
+- [熔斷](/nexus/operations#circuit-breaking)（連續 5 次可重試錯誤後跳閘）
+- 自動負載平衡
+
+機制在線上使用 [Nexus RPC](/glossary#nexus-rpc)——一種支持任意持續時間操作的協議。
+您只與 Temporal SDK 交互，而非直接與 Nexus RPC 交互。
+
+### 多級調用
+
+Nexus 操作可以跨多個服務和團隊組合。處理程序工作流可以調用另一個 Nexus 操作，形成鏈：
+
+- 工作流 A -> Nexus Op 1 -> 工作流 B -> Nexus Op 2 -> 工作流 C
+
+每個步驟都是一個單獨的持久操作，有自己的重試和故障處理。這支持跨命名空間的服務組合，無需團隊之間的直接連接或共享配置。
+
+## 操作參考
+
+- [Nexus 安全](/nexus/security) - 訪問控制、安全連接和有效負載加密。
+- [Nexus 執行調試](/nexus/execution-debugging) - 雙向鏈接、待處理操作和追蹤。
+- [Nexus 錯誤處理](/nexus/error-handling) - 錯誤類型及其在呼叫者工作流中的呈現方式。
+- [Nexus 指標](/nexus/metrics) - SDK、Cloud 和 OSS 集群指標。

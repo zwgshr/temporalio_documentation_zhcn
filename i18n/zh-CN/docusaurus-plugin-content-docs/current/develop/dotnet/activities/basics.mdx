@@ -1,0 +1,55 @@
+---
+id: basics
+title: Activity基础 - .NET SDK
+sidebar_label: Activity基础
+description: 本节介绍.NET SDK的Activity基础
+toc_max_heading_level: 4
+keywords:
+  - .NET SDK
+tags:
+  - .NET SDK
+  - Temporal SDKs
+---
+
+## 开发Activity {#develop-activity}
+
+Workflow主要做的事情之一是编排Activity的执行。
+Activity是正常方法执行，旨在执行单个定义良好的操作（短期或长期），例如查询数据库、调用第三方API或转码媒体文件。
+Activity可以与Temporal Platform外部的世界交互，或使用Temporal Client与Temporal Service交互。
+为了让Workflow能够执行Activity，我们必须定义[Activity Definition](/activity-definition)。
+
+您可以使用`Temporalio.Activities`命名空间中的`[Activity]`属性在方法上开发Activity Definition。
+要使用自定义名称将方法注册为Activity，请使用属性参数，例如`[Activity("your-activity")]`。
+否则，activity名称是不合格的方法名称（如果方法是异步的，则不含"Async"后缀）。
+
+Activity可以是异步或同步的。
+
+```csharp
+using Temporalio.Activities;
+
+public class MyActivities
+{
+    // Activities can be async and/or static too. We just demonstrate instance methods since many
+    // use them that way.
+    [Activity]
+    public string MyActivity(MyActivityParams input) =>
+        $"{input.Greeting}, {input.Name}!";
+}
+```
+
+[Activity Definition](/activity-definition)支持的总参数数量没有明确限制。
+但是，编码到gRPC消息Payload中的数据大小有限制。
+
+单个参数最大限制为2 MB。
+而gRPC消息的总大小（包括所有参数）最大限制为4 MB。
+
+另外，请记住，所有Payload数据都记录在[Workflow Execution Event History](/workflow-execution/event#event-history)中，大型Event History会影响Worker性能。
+这是因为整个Event History可能会通过[Workflow Task](/tasks#workflow-task)传输到Worker Process。
+
+某些SDK需要您传递上下文对象，有些则不需要。
+当涉及到您的应用程序数据时——即序列化和编码到Payload中的数据——我们建议您使用单个对象作为包装传递给Activity的应用程序数据的参数。
+这样您就可以更改传递给Activity的数据而不会破坏方法签名。
+
+Activity参数是带有`[Activity]`属性的方法的参数。
+这些可以是Temporal可以转换的任何数据类型，包括record。
+技术上可以有多个参数，但Temporal强烈建议使用包含所有输入字段的单个参数。

@@ -1,0 +1,252 @@
+---
+id: converters-and-encryption
+title: 转换器和加密 - Java SDK
+sidebar_label: 转换器和加密
+description: 使用 Temporal SDK 在 Java 中创建和实现自定义 Payload 编解码器和 Payload 转换器，以进行自定义数据加密、压缩和类型转换。
+toc_max_heading_level: 4
+keywords:
+  - java sdk
+  - data converter
+  - payload conversion
+  - payload converter
+tags:
+  - Security
+  - Codec Server
+  - Data Converters
+  - Encryption
+  - Java SDK
+  - Temporal SDKs
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+Temporal 的安全模型围绕客户端对 Payload 的加密而设计。
+客户端可以在将 Payload 发送到服务器之前对其进行加密，并在从服务器接收后对其进行解密。
+这提供了高度保密性，因为 Temporal Server 本身对实际数据绝对不了解。
+它还为实现者提供了更多关于哪个客户端能够读取哪些数据的权力和自由度——他们可以使用密钥、算法或其他安全措施控制访问。
+
+Temporal 开发人员通过向其客户端提供自定义 Payload 编解码器来添加客户端对 Payload 的加密。
+根据业务需求，Payload 加密的完整实现可能涉及选择适当的加密算法、管理加密密钥、限制部分用户查看有效负载输出，或这些的组合。
+
+服务器本身永远不会对 Payload 添加加密。
+因此，除非实现了客户端加密，否则 Payload 数据将以非加密形式持久化到数据存储，并且任何可以向 Temporal namespace 发出请求的客户端（包括 Temporal UI 和 CLI）都将能够读取 Workflow 中包含的 Payload。
+在处理敏感数据时，您应始终实现 Payload 加密。
+
+## Java 中的自定义 Payload 编解码器 {#custom-payload-codec}
+
+创建 [`PayloadCodec`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/payload/codec/PayloadCodec.html) 的自定义实现，并将其与 [`CodecDataConverter`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/common/converter/CodecDataConverter.html) 中的数据转换器一起使用以设置自定义数据转换器。
+
+Payload 编解码器执行字节到字节的转换，必须与数据转换器一起设置。
+
+在您的 `encode` 方法中定义自定义加密/压缩逻辑，在 `decode` 方法中定义解密/解压缩逻辑。
+
+以下示例来自 [Java 加密示例](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/encryptedpayloads/CryptCodec.java)，展示如何在您的 `encode` 和 `decode` 方法中在 payload 上实现加密和解密逻辑。
+
+```java
+class YourCustomPayloadCodec implements PayloadCodec {
+
+  static final ByteString METADATA_ENCODING =
+      ByteString.copyFrom("binary/encrypted", StandardCharsets.UTF_8);
+
+  private static final String CIPHER = "AES/GCM/NoPadding";
+
+  // 定义您可以添加到编码 Payload 的常量以创建新 Payload。
+  static final String METADATA_ENCRYPTION_CIPHER_KEY = "encryption-cipher";
+
+  static final ByteString METADATA_ENCRYPTION_CIPHER =
+      ByteString.copyFrom(CIPHER, StandardCharsets.UTF_8);
+
+  static final String METADATA_ENCRYPTION_KEY_ID_KEY = "encryption-key-id";
+
+  private static final Charset UTF_8 = StandardCharsets.UTF_8;
+
+  // 有关在此处调用的方法的详细信息，请参阅链接的示例。
+  @NotNull
+  @Override
+  public List<Payload> encode(@NotNull List<Payload> payloads) {
+    return payloads.stream().map(this::encodePayload).collect(Collectors.toList());
+  }
+
+  @NotNull
+  @Override
+  public List<Payload> decode(@NotNull List<Payload> payloads) {
+    return payloads.stream().map(this::decodePayload).collect(Collectors.toList());
+  }
+
+  private Payload encodePayload(Payload payload) {
+    String keyId = getKeyId();
+    SecretKey key = getKey(keyId);
+
+    byte[] encryptedData;
+    try {
+      encryptedData = encrypt(payload.toByteArray(), key); // encrypt 方法包含您的自定义加密逻辑。
+    } catch (Throwable e) {
+      throw new DataConverterException(e);
+    }
+    // 将元数据应用到编码 Payload，您可以在解码之前在解码方法中验证。
+    // 有关设置的元数据值的详细信息，请参阅示例。
+    return Payload.newBuilder()
+        .putMetadata(EncodingKeys.METADATA_ENCODING_KEY, METADATA_ENCODING)
+        .putMetadata(METADATA_ENCRYPTION_CIPHER_KEY, METADATA_ENCRYPTION_CIPHER)
+        .putMetadata(METADATA_ENCRYPTION_KEY_ID_KEY, ByteString.copyFromUtf8(keyId))
+        .setData(ByteString.copyFrom(encryptedData))
+        .build();
+  }
+
+  private Payload decodePayload(Payload payload) {
+    // 在应用解密之前验证传入的编码 Payload 元数据。
+    if (METADATA_ENCODING.equals(
+        payload.getMetadataOrDefault(EncodingKeys.METADATA_ENCODING_KEY, null))) {
+      String keyId;
+      try {
+        keyId = payload.getMetadataOrThrow(METADATA_ENCRYPTION_KEY_ID_KEY).toString(UTF_8);
+      } catch (Exception e) {
+        throw new PayloadCodecException(e);
+      }
+      SecretKey key = getKey(keyId);
+      byte[] plainData;
+      Payload decryptedPayload;
+
+      try {
+        plainData = decrypt(payload.getData().toByteArray(), key); // decrypt 方法包含您的自定义解密逻辑。
+        decryptedPayload = Payload.parseFrom(plainData);
+        return decryptedPayload;
+      } catch (Throwable e) {
+        throw new PayloadCodecException(e);
+      }
+    } else {
+      return payload;
+    }
+  }
+
+  private String getKeyId() {
+    // 当前没有上下文可用于更改所使用的密钥。
+    // 对所有 payload 使用固定密钥。
+    // 这仍然支持密钥轮换，因为密钥 ID 记录在 payload 上，允许
+    // 解密使用以前的密钥。
+
+    return "test-key-test-key-test-key-test!";
+  }
+
+  private SecretKey getKey(String keyId) {
+    // 必须从 KMS 或其他安全存储中获取密钥。
+    // 出于示例目的，此处硬编码。
+    return new SecretKeySpec(keyId.getBytes(UTF_8), "AES");
+  }
+
+  //...
+}
+```
+
+**设置数据转换器以使用自定义 Payload 编解码器**
+
+在 Worker 进程和启动 Workflow 执行时使用的 `WorkflowClient` 选项中，将 `CodecDataConverter` 与数据转换器实例和自定义 `PayloadCodec` 一起使用。
+
+例如，要使用 `DefaultDataConverter` 设置自定义 `PayloadCodec` 实现，请使用以下代码：
+
+```java
+WorkflowServiceStubs service = WorkflowServiceStubs.newLocalServiceStubs();
+  // 可用于启动和发送 Signal 到 Workflow 的客户端
+  WorkflowClient client =
+      WorkflowClient.newInstance(
+          service,
+          WorkflowClientOptions.newBuilder()
+              .setDataConverter(
+                  new CodecDataConverter(
+                      DefaultDataConverter.newDefaultInstance(),
+                      Collections.singletonList(new YourCustomPayloadCodec()))) // 使用默认数据转换器实例设置在 previous 示例中创建的自定义 Payload 编解码器
+              .build());
+```
+
+- 数据**编码**由客户端使用 Temporal 或您的自定义实现提供的转换器和编解码器在将输入传递到 Temporal Cluster 时执行。例如，纯文本输入通常序列化为 JSON 对象，然后可以压缩或加密。
+- 数据**解码**可能由您的应用程序逻辑在 Workflow 或 Activity 中根据需要进行，但解码的 Workflow 结果永远不会持久化回 Temporal Cluster。相反，它们以编码形式存储在 Cluster 上，并且在使用 [temporal workflow show](/cli/workflow#show) 命令或浏览 Web UI 查看输出时需要提供额外参数。
+
+有关参考，请参阅 [加密](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/encryptedpayloads) 示例。
+
+### 使用编解码服务器
+
+编解码服务器是一个 HTTP 服务器，使用您的自定义编解码逻辑远程解码您的数据。
+编解码服务器独立于 Temporal Cluster 运行，通过预定义端点对您的加密 payload 进行解码。
+您在自己的环境中创建、操作和管理对编解码服务器的访问。
+Temporal CLI 和 Web UI 提供了内置钩子来调用编解码服务器以按需解码加密 payload。
+有关如何设计和部署编解码服务器的信息，请参阅 [编解码服务器](/production-deployment/data-encryption) 文档。
+
+有关参考，请参阅 [编解码服务器](https://github.com/temporalio/sdk-java/tree/master/temporal-remote-data-encoder) 示例。
+
+## 使用自定义 Payload 转换 {#custom-payload-conversion}
+
+Temporal SDK 提供了一个 [Payload 转换器](/payload-converter)，可以自定义以将自定义数据类型转换为 [Payload](/dataconversion#payload) 和从 Payload 转换。
+
+实现自定义 Payload 转换是可选的。
+仅在 [默认数据转换器](/default-custom-data-converters#default-data-converter) 不支持您的自定义值时才需要。
+
+要支持自定义 Payload 转换，请创建 [自定义 Payload 转换器](/payload-converter#composite-data-converters) 并在您的客户端选项中配置数据转换器以使用它。
+
+您的编码 Payload 转换器应用的顺序取决于提供给数据转换器的顺序。
+您可以设置多个编码 Payload 转换器来运行您的转换。
+当数据转换器收到要转换的值时，它会按顺序通过每个 Payload 转换器，直到处理该数据类型的转换器完成转换。
+
+Payload 转换器可以独立于 Payload 编解码器进行自定义。
+Temporal 的转换器架构如下：
+
+<CaptionedImage
+    src="/img/info/converter-architecture.png"
+    title="Temporal converter architecture"
+/>
+
+创建 [PayloadConverter](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/common/converter/PayloadConverter.html) 接口的自定义实现，并使用 `withPayloadConverterOverrides` 方法与 `DefaultDataConverter` 实现自定义对象转换。
+
+`PayloadConverter` 序列化和反序列化需要通过网络发送的方法参数。
+您可以为自定义格式创建 `PayloadConverter` 的自定义实现，如以下示例所示：
+
+```java
+/** 特定于您的自定义对象的 Payload 转换器 */
+public class YourCustomPayloadConverter implements PayloadConverter {
+ //...
+  @Override
+  public String getEncodingType() {
+    return "json/plain"; // 编码类型确定要覆盖的默认转换行为。
+  }
+
+  @Override
+  public Optional<Payload> toData(Object value) throws DataConverterException {
+      // 在此处添加您的转换逻辑。
+  }
+
+  @Override
+  public <T> T fromData(Payload content, Class<T> valueClass, Type valueType)
+      throws DataConverterException {
+    // 在此处添加您的反向转换逻辑。
+  }
+//...
+}
+```
+
+您还可以使用 Java SDK 中提供的 [特定实现类](https://www.javadoc.io/static/io.temporal/temporal-sdk/1.18.1/io/temporal/common/converter/package-summary.html)。
+
+例如，要创建自定义 `JacksonJsonPayloadConverter`，请使用以下代码：
+
+```java
+//...
+private static JacksonJsonPayloadConverter yourCustomJacksonJsonPayloadConverter() {
+  ObjectMapper objectMapper = new ObjectMapper();
+  // 在此处添加您的自定义逻辑。
+  return new JacksonJsonPayloadConverter(objectMapper);
+}
+//...
+```
+
+要设置您的自定义 Payload 转换器，请在与 `DefaultDataConverter` 的新实例一起使用时，将其与 [withPayloadConverterOverrides](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/common/converter/DefaultDataConverter.html#withPayloadConverterOverrides(io.temporal.common.converter.PayloadConverter...)) 一起使用，以在 `WorkflowClient` 选项中设置您的自定义对象转换。
+
+以下示例展示如何设置自定义 `YourCustomPayloadConverter` Payload 转换器。
+
+```java
+//...
+DefaultDataConverter ddc =
+        DefaultDataConverter.newDefaultInstance()
+            .withPayloadConverterOverrides(new YourCustomPayloadConverter());
+
+    WorkflowClientOptions workflowClientOptions =
+        WorkflowClientOptions.newBuilder().setDataConverter(ddc).build();
+//...
+```

@@ -1,0 +1,175 @@
+---
+id: setup-cli
+title: 设置 Temporal CLI
+sidebar_label: 设置 CLI
+slug: /cli/setup-cli
+description: 安装 Temporal CLI 并运行本地开发服务器。
+keywords:
+  - Temporal CLI
+  - 安装 CLI
+  - 开发服务器
+  - 运行开发服务器
+---
+
+Temporal CLI 是一个用于与 Temporal Service 交互的命令行工具。
+它帮助你管理、监控和调试 Temporal 应用。
+你也可以使用它来运行本地开发服务器并通过命令行与 Temporal 应用交互。
+
+使用 Temporal CLI，你可以：
+
+- 为开发运行本地 Temporal Service
+- 在任何 Temporal Service（本地、自托管或 Temporal Cloud）上启动 Workflow 执行
+- 与运行中的 Workflow 交互
+- 检查 Workflow 和 Activity 的状态
+- 管理 Namespace、Schedule 和 Task Queue
+- 监控和调试应用行为
+
+## 安装 CLI
+
+CLI 适用于 macOS、Linux 和 Windows，也可通过 Docker 镜像使用。
+
+<Tabs>
+
+<TabItem value="macosinstall" label="macOS">
+
+使用 Homebrew 安装：
+
+```bash
+brew install temporal
+```
+
+或从 CDN 下载：
+
+- [Darwin amd64](https://temporal.download/cli/archive/latest?platform=darwin&arch=amd64)
+- [Darwin arm64](https://temporal.download/cli/archive/latest?platform=darwin&arch=arm64)
+
+解压压缩包并将 `temporal` 二进制文件添加到 `PATH`。
+
+</TabItem>
+
+<TabItem value="linuxinstall" label="Linux">
+
+使用 Homebrew 安装（如果可用）：
+
+```bash
+brew install temporal
+```
+
+或使用 Snap 安装：
+
+```bash
+snap install temporal
+```
+
+或从 CDN 下载：
+
+- [Linux amd64](https://temporal.download/cli/archive/latest?platform=linux&arch=amd64)
+- [Linux arm64](https://temporal.download/cli/archive/latest?platform=linux&arch=arm64)
+
+解压压缩包并将 `temporal` 二进制文件添加到 `PATH`。
+
+</TabItem>
+
+<TabItem value="windowsinstall" label="Windows">
+
+从 CDN 下载：
+
+- [Windows amd64](https://temporal.download/cli/archive/latest?platform=windows&arch=amd64)
+- [Windows arm64](https://temporal.download/cli/archive/latest?platform=windows&arch=arm64)
+
+解压压缩包并将 `temporal.exe` 二进制文件添加到 `PATH`。
+
+</TabItem>
+
+<TabItem value="dockerinstall" label="Docker">
+
+Temporal CLI 容器镜像可在 [DockerHub](https://hub.docker.com/r/temporalio/temporal) 获取，可以直接运行：
+
+```shell
+docker run --rm temporalio/temporal --help
+```
+
+</TabItem>
+
+</Tabs>
+
+## 运行开发服务器
+
+CLI 包含一个本地 Temporal 开发服务，用于在构建应用时提供快速反馈。
+
+启动服务器：
+
+```bash
+temporal server start-dev \
+   --db-filename path/to/local-persistent-store
+```
+
+查看可用选项：
+
+```bash
+temporal server start-dev \
+   --help
+```
+
+:::note
+
+在 Docker 中运行 CLI 时，要使开发服务器可从主机系统访问，
+需要将服务器配置为监听外部 IP，并且需要转发端口：
+
+```shell
+docker run --rm \
+   -p 7233:7233 -p 8233:8233 \
+   temporalio/temporal server start-dev \
+      --ip 0.0.0.0
+# 现在可从主机访问 UI，地址为 http://localhost:8233/
+```
+
+:::
+
+### 本地服务器提供的内容
+
+- Temporal Service 的本地实例
+- Web UI 自动启动
+- 默认 Namespace
+- 使用 SQLite 的可选持久化
+
+省略 `--db-filename` 使用内存数据库。这加快了测试速度，但不会在会话之间持久化 Workflow 数据。
+
+### 访问 Web UI
+
+- Temporal Service：`localhost:7233`
+- Web UI：[http://localhost:8233](http://localhost:8233)
+
+:::tip
+CLI 适用于所有 Temporal SDK。
+在部署到生产环境之前，使用它来开发和测试你的应用。
+:::
+
+## 获取 CLI 帮助
+
+从命令行：
+
+```
+temporal <command> <subcommand> --help
+```
+
+例如：
+
+- `temporal --help`
+- `temporal workflow --help`
+- `temporal workflow delete --help`
+
+可用命令
+
+| Command                            | Description                                                 |
+| ---------------------------------- | ----------------------------------------------------------- |
+| [**activity**](/cli/activity)      | 完成、更新、暂停、取消暂停、重置或失败一个 Activity |
+| [**batch**](/cli/batch)            | 管理运行中的批处理作业                                   |
+| [**completion**](/cli/cmd-options) | 为指定 shell 生成自动补全脚本                         |
+| [**env**](/cli/env)                | 管理环境                                                 |
+| [**operator**](/cli/operator)      | 管理 Temporal 部署                                       |
+| [**schedule**](/cli/schedule)      | 对 Schedule 执行操作                                     |
+| [**server**](/cli/server)          | 运行 Temporal Server                                     |
+| [**task-queue**](/cli/task-queue)  | 管理 Task Queue                                          |
+| [**worker**](/cli/worker)          | 读取或更新 Worker 状态                                   |
+| [**workflow**](/cli/workflow)      | 启动、列出和操作 Workflow                               |

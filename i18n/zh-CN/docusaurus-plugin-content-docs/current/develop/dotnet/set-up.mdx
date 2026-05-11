@@ -1,0 +1,333 @@
+---
+id: set-up-your-local-dotnet
+title: Set up your local with the .NET SDK
+sidebar_label: Quickstart
+description: 配置本地开发环境以开始使用 Temporal 进行开发
+keywords:
+  - set up
+  - getting started
+  - dotnet sdk
+tags:
+  - developer guide
+  - .NET SDK
+  - setup
+  - getting started
+hide_table_of_contents: true
+---
+
+import { SetupSteps, SetupStep, CodeSnippet } from "@site/src/components/elements/SetupSteps";
+import { InfoBox } from "@site/src/components/elements/InfoBox";
+import { CallToAction } from "@site/src/components/elements/CallToAction";
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Quickstart
+
+配置本地开发环境以开始使用 Temporal 进行开发。
+
+<SetupSteps>
+  <SetupStep code={
+    <>
+      <p>The .NET SDK requires .NET 6.0 or later.</p>
+      <p>Install the latest version of .NET by following the <a href="https://dotnet.microsoft.com/download">official .NET instructions</a>.</p>
+    </>
+  }>
+    ## 安装 .NET
+
+    .NET SDK 需要 .NET 6.0 或更高版本。
+    按照[官方 .NET 安装说明](https://dotnet.microsoft.com/download)安装最新版本的 .NET。
+  </SetupStep>
+
+  <SetupStep code={
+    <>
+      <CodeSnippet language="bash">
+{`# Create solution and projects
+mkdir TemporalioHelloWorld
+cd TemporalioHelloWorld
+
+dotnet new sln -n TemporalioHelloWorld
+
+dotnet new classlib -o Workflow
+dotnet new console -o Worker
+dotnet new console -o Client
+
+# Add projects to the solution
+dotnet sln TemporalioHelloWorld.sln add Workflow/Workflow.csproj Worker/Worker.csproj Client/Client.csproj
+
+# Add project references
+dotnet add Worker/Worker.csproj reference Workflow/Workflow.csproj
+dotnet add Client/Client.csproj reference Workflow/Workflow.csproj
+
+# Install Temporal SDK in each project
+dotnet add Workflow/Workflow.csproj package Temporalio
+dotnet add Worker/Worker.csproj package Temporalio
+dotnet add Client/Client.csproj package Temporalio`}
+      </CodeSnippet>
+
+Build the solution:
+      <div style={{ height: '0.75rem' }} />
+      <CodeSnippet language="bash">{`dotnet build`}</CodeSnippet>
+    </>
+  }>
+    ## 安装 Temporal .NET SDK
+
+    创建一个解决方案和本指南中使用的三个项目：`Workflow`（类库）、`Worker`（控制台）和 `Client`（控制台）。将它们添加到解决方案中。
+
+    提示：您还可以在解决方案根目录使用 `Directory.Packages.props` 和 `Directory.Build.props` 为所有项目集中管理 `Temporalio` 包。
+  </SetupStep>
+
+  <SetupStep code={
+    <>
+      <Tabs>
+        <TabItem value="macos" label="macOS" default>
+          <p>Install the Temporal CLI using Homebrew:</p>
+          <CodeSnippet language="bash">{`brew install temporal`}</CodeSnippet>
+        </TabItem>
+        <TabItem value="windows" label="Windows">
+          <p>Download the Temporal CLI archive for your architecture:</p>
+          <ul>
+            <li><a href="https://temporal.download/cli/archive/latest?platform=windows&arch=amd64">Windows amd64</a></li>
+            <li><a href="https://temporal.download/cli/archive/latest?platform=windows&arch=arm64">Windows arm64</a></li>
+          </ul>
+          <p>Extract it and add <code>temporal.exe</code> to your PATH.</p>
+        </TabItem>
+        <TabItem value="linux" label="Linux">
+          <p>Download the Temporal CLI for your architecture:</p>
+          <ul>
+            <li><a href="https://temporal.download/cli/archive/latest?platform=linux&arch=amd64">Linux amd64</a></li>
+            <li><a href="https://temporal.download/cli/archive/latest?platform=linux&arch=arm64">Linux arm64</a></li>
+          </ul>
+          <p>Extract the archive and move the <code>temporal</code> binary into your PATH, for example:</p>
+          <CodeSnippet language="bash">{`sudo mv temporal /usr/local/bin`}</CodeSnippet>
+        </TabItem>
+      </Tabs>
+    </>
+  }>
+    ## 安装 Temporal CLI 并启动开发服务器
+
+    在本地机器上获取开发版本 Temporal Service 的最快方法是使用 [Temporal CLI](https://docs.temporal.io/cli)。
+
+    选择您的操作系统来安装 Temporal CLI：
+  </SetupStep>
+
+  <SetupStep code={
+    <>
+      <p>After installing, open a new Terminal window and start the development server:</p>
+      <CodeSnippet language="bash">{`temporal server start-dev`}</CodeSnippet>
+
+      <div className="port-info">
+        <h4>Change the Web UI port</h4>
+        <div>
+          The Temporal Web UI may be on a different port in some examples or tutorials.
+          To change the <code>--ui-port</code> option when starting the server:
+        </div>
+        <CodeSnippet language="bash">{`temporal server start-dev --ui-port 8080`}</CodeSnippet>
+        <div>
+          The Temporal Web UI will now be available at http://localhost:8080.
+        </div>
+      </div>
+    </>
+  }>
+    ## 启动开发服务器
+
+    安装 Temporal CLI 并将其添加到 PATH 后，打开一个新的终端窗口并运行以下命令。
+
+    此命令启动本地 Temporal Service。它启动 Web UI，创建默认 Namespace，并使用内存数据库。
+
+    Temporal Service 将在 localhost:7233 上可用。
+    Temporal Web UI 将在 http://localhost:8233 上可用。
+
+    在您完成教程和其他项目时，让本地 Temporal Service 保持运行。您可以随时按 CTRL+C 停止 Temporal Service。
+
+    一旦您安装好所有内容，您就可以在本地机器上使用 Temporal 构建应用程序了。
+  </SetupStep>
+</SetupSteps>
+
+## 运行 Hello World：测试您的安装
+
+现在让我们通过创建和运行包含 Workflow 和 Activity 的完整 Temporal 应用程序来验证您的设置是否正常工作。
+
+此测试将确认：
+
+- 您的 .NET SDK 安装正常工作
+- 您的本地 Temporal Service 正在运行
+- 您可以成功创建和执行 Workflow 和 Activity
+- 组件之间的通信正常工作
+
+
+
+
+<details>
+  <summary>Tip: Example Directory Structure</summary>
+
+```text
+TemporalioHelloWorld/
+├── Client/
+│   ├── Client.csproj
+│   └── Program.cs              # Starts a workflow
+├── Worker/
+│   ├── Worker.csproj
+│   └── Program.cs              # Runs a worker
+├── Workflow/
+│   ├── Workflow.csproj
+│   ├── MyActivities.cs         # Activity definition
+│   └── SayHelloWorkflow.cs     # Workflow definition
+└── TemporalioHelloWorld.sln
+```
+
+</details>
+
+### 1. 创建 Activity 和 Workflow 
+
+#### 在 Workflow 项目中创建 Activity 文件 (MyActivities.cs)：
+
+```csharp
+namespace MyNamespace;
+
+using Temporalio.Activities;
+
+public class MyActivities
+{
+    // Activities can be async and/or static too! We just demonstrate instance
+    // methods since many will use them that way.
+    [Activity]
+    public string SayHello(string name) => $"Hello, {name}!";
+}
+```
+
+Activity 是一个执行单个、定义明确操作的普通函数或方法（可以是短期或长期运行），通常涉及与外部世界的交互，例如发送电子邮件、发出网络请求、写入数据库或调用 API，这些操作容易失败。
+如果 Activity 失败，Temporal 会根据您的配置自动重试。
+
+#### 在 Workflow 项目中创建 Workflow 文件 (SayHelloWorkflow.cs)： 
+
+```csharp
+namespace MyNamespace;
+
+using Temporalio.Workflows;
+
+[Workflow]
+public class SayHelloWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync(string name)
+    {
+        // This workflow just runs a simple activity to completion.
+        // StartActivityAsync could be used to just start and there are many
+        // other things that you can do inside a workflow.
+        return await Workflow.ExecuteActivityAsync(
+            // This is a lambda expression where the instance is typed. If this
+            // were static, you wouldn't need a parameter.
+            (MyActivities act) => act.SayHello(name),
+            new() { StartToCloseTimeout = TimeSpan.FromMinutes(5) }
+        );
+    }
+}
+```
+
+Workflow 编排 Activity 并包含应用程序逻辑。
+Temporal Workflow 具有弹性。
+它们可以运行并持续多年，即使底层基础设施发生故障。
+如果应用程序本身崩溃，Temporal 会自动重建其故障前状态，以便它可以从中断处继续。
+
+### 2. 创建 Worker 
+
+定义了 Activity 和 Workflow 后，您需要一个 Worker 来执行它们。
+
+#### 在 Worker 项目中创建 Worker 文件 (Program.cs)：
+
+```csharp
+using MyNamespace;
+using Temporalio.Client;
+using Temporalio.Worker;
+
+// Create a client to localhost on "default" namespace
+var client = await TemporalClient.ConnectAsync(new("localhost:7233"));
+
+// Cancellation token to shutdown worker on ctrl+c
+using var tokenSource = new CancellationTokenSource();
+Console.CancelKeyPress += (_, eventArgs) =>
+{
+    tokenSource.Cancel();
+    eventArgs.Cancel = true;
+};
+
+// Create an activity instance since we have instance activities. If we had
+// all static activities, we could just reference those directly.
+var activities = new MyActivities();
+
+// Create worker with the activity and workflow registered
+using var worker = new TemporalWorker(
+    client,
+    new TemporalWorkerOptions("my-task-queue")
+        .AddActivity(activities.SayHello)
+        .AddWorkflow<SayHelloWorkflow>()
+);
+
+// Run worker until cancelled
+Console.WriteLine("Running worker");
+try
+{
+    await worker.ExecuteAsync(tokenSource.Token);
+}
+catch (OperationCanceledException)
+{
+    Console.WriteLine("Worker cancelled");
+}
+```
+
+运行 Worker：
+
+```bash
+dotnet run --project Worker/Worker.csproj
+```
+
+Keep this terminal running - you should see `Running worker` displayed.
+
+A Worker polls a Task Queue, that you configure it to poll, looking for work to do. 
+Once the Worker dequeues the Workflow or Activity task from the Task Queue, it then executes that task.
+
+Workers 是 Temporal 应用程序的关键部分，因为它们实际上是执行 Workflow 和 Activity 中定义的任务的组件。
+有关 Worker 的更多信息，请参阅[理解 Temporal](/evaluate/understanding-temporal#workers) 和 [Worker 深入了解](/workers)。
+
+### 3. 执行 Workflow 
+
+现在您的 Worker 正在运行，是时候启动 Workflow 执行了。
+这最后一步将验证一切是否正常工作。 
+
+#### 在 Client 项目中创建 Client 文件 (Program.cs)： 
+
+```csharp
+using MyNamespace;
+using Temporalio.Client;
+
+// Create a client to localhost on "default" namespace
+var client = await TemporalClient.ConnectAsync(new("localhost:7233"));
+
+// Run workflow
+var result = await client.ExecuteWorkflowAsync(
+    (SayHelloWorkflow wf) => wf.RunAsync("Temporal"),
+    new(id: $"my-workflow-id-{Guid.NewGuid()}", taskQueue: "my-task-queue")
+);
+
+Console.WriteLine("Workflow result: {0}", result);
+```
+
+在 Worker 仍在运行的情况下，运行 Workflow：
+
+```bash
+dotnet run --project Client/Client.csproj
+```
+
+### 验证成功
+
+如果一切正常，您应该看到：
+
+- Worker 处理 workflow 和 activity
+- 输出：`Workflow result: Hello Temporal`
+- 在 [Temporal Web UI](http://localhost:8233) 中查看 Workflow 执行详情
+
+
+<CallToAction href="https://learn.temporal.io/getting_started/dotnet/first_program_in_dotnet/">
+  <h3>下一步：运行您的第一个 Temporal 应用程序</h3>
+  <p>创建一个基本 Workflow 并使用 Temporal .NET SDK 运行它</p>
+</CallToAction>

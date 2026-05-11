@@ -1,0 +1,57 @@
+---
+id: remote-data-encoding
+title: 远程数据编码
+sidebar_label: 远程数据编码
+description: 使用远程编码为 Temporal CLI 和 Web UI 转换数据。
+slug: /remote-data-encoding
+toc_max_heading_level: 4
+keywords:
+  - encryption
+  - explanation
+  - keys
+  - payloads
+  - secrets
+  - data-converters
+  - remote-data-encoding
+tags:
+  - Concepts
+  - Encryption
+  - Data Converters
+  - Security
+---
+
+本页面讨论[远程数据编码](#remote-data-encoding)。
+
+## 什么是远程数据编码？ {#remote-data-encoding}
+
+远程数据编码是通过 HTTP 端点公开您的 Payload Codec 以支持远程编码和解码。
+
+远程运行编码允许您将其与 [Temporal CLI](/cli) 结合使用，以对 `temporal workflow show` 等命令的数据进行编码/解码，并与 Temporal Web UI 结合使用，以在工作流执行详细信息视图中解码数据。
+
+要远程运行数据编码/解码，请使用 [Codec Server](/codec-server)。Codec Server 是一个 HTTP 服务器，使用您的自定义编解码器逻辑来远程解码您的数据。
+Codec Server 独立于 Temporal Service，并通过预定义端点解码您的加密 Payload。
+您在自己的环境中创建、操作和管理对 Codec Server 的访问。
+Temporal CLI 和 Web UI 提供内置钩子来调用 Codec Server 以按需解码加密 Payload。
+
+### 在 Web UI 和 CLI 上编码数据
+
+您可以使用 Temporal CLI 和 Web UI 对您的工作流执行执行某些操作。
+例如，您可以从 Temporal CLI 启动或发送信号给活动的工作流执行，或者从 Web UI 取消工作流执行，这可能需要包含敏感数据的输入。
+
+要对此数据进行编码，请在 [Temporal CLI](/cli) 中使用 `codec-endpoint` 参数指定您的 [Codec Server 端点](/codec-server)，并配置您的 Web UI 使用 Codec Server 端点。
+
+### 在 Web UI 和 CLI 上解码数据
+
+如果您使用自定义编码，Temporal Service 处理的 Payload 数据以编码形式存储。由于 Web UI 使用[可见性](/temporal-service/visibility)数据库显示存储在 Temporal Server 上的事件和数据，因此 Web UI 中工作流执行历史中的所有数据都以编码格式显示。
+
+要在使用 Web UI 和 Temporal CLI 时解码输出，请使用 [Codec Server](/codec-server)。
+
+请注意，远程数据编码器是一个独立系统，有权访问您的加密密钥，并公开 API 来编码和解码任何数据。
+评估并确保您的远程数据编码器端点是安全的，只有授权用户可以访问。
+
+示例：
+
+- [Go](https://github.com/temporalio/samples-go/tree/main/codec-server)
+- [Java](https://github.com/temporalio/sdk-java/tree/master/temporal-remote-data-encoder)
+- [Python](https://github.com/temporalio/samples-python/tree/main/encryption)
+- [TypeScript](https://github.com/temporalio/samples-typescript/tree/main/encryption)

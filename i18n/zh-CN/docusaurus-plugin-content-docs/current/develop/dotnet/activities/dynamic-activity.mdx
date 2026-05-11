@@ -1,0 +1,36 @@
+---
+id: dynamic-activity
+title: 动态 Activity -.NET SDK
+sidebar_label: 动态 Activity
+description: 本节介绍 .NET SDK 中的动态 Activity
+toc_max_heading_level: 4
+keywords:
+  - .NET SDK
+tags:
+  - .NET SDK
+  - Temporal SDKs
+---
+
+## 设置动态 Activity {#set-a-dynamic-activity}
+
+**如何使用 Temporal .NET SDK 设置动态 Activity**
+
+Temporal 中的动态 Activity 是一种在运行时动态调用的 Activity（如果没有其他同名的 Activity 已注册）。
+可以通过将 `[Activity]` 属性上的 `Dynamic` 设置为 `true` 来使 Activity 变为动态的。
+必须在调用 Activity 之前将其注册到 Worker。
+一个 Worker 上只能存在一个动态 Activity。
+
+Activity 定义必须接受一个类型为 `Temporalio.Converters.IRawValue[]` 的单个参数。
+`ActivityExecutionContext` 上的 [PayloadConverter](https://dotnet.temporal.io/api/Temporalio.Activities.ActivityExecutionContext.html#Temporalio_Activities_ActivityExecutionContext_PayloadConverter) 属性用于使用 `Temporalio.Converters` 命名空间中的扩展方法将 `IRawValue` 对象转换为您想要的类型。
+
+```csharp
+public class MyActivities
+{
+    [Activity(Dynamic = true)]
+    public string DynamicActivity(IRawValue[] args)
+    {
+        var input = ActivityExecutionContext.Current.PayloadConverter.ToValue<MyActivityParams>(args.Single());
+        return $"{input.Greeting}, {input.Name}!";
+    }
+}
+```

@@ -1,0 +1,233 @@
+---
+id: aws-lambda
+title: AWS Lambda 上的无服务器 Workers - TypeScript SDK
+sidebar_label: AWS Lambda 上的无服务器 Workers
+description: 使用 @temporalio/lambda-worker 包编写在 AWS Lambda 上运行的 Temporal Worker。
+slug: /develop/typescript/workers/serverless-workers/aws-lambda
+toc_max_heading_level: 4
+keywords:
+  - serverless
+  - lambda
+  - aws
+  - typescript sdk
+  - worker
+  - serverless worker
+tags:
+  - Workers
+  - TypeScript SDK
+  - Serverless
+  - AWS Lambda
+---
+
+:::tip 支持、稳定性 和 依赖信息
+
+无服务器 Workers 处于[预发布](/evaluate/development-production-features/release-stages#pre-release)阶段。
+
+API 是实验性的，可能会有向后不兼容的更改。
+
+:::
+
+`@temporalio/lambda-worker` 包让您可以在 AWS Lambda 上运行 Temporal 无服务器 Worker。
+将您的 Worker 代码部署为 Lambda 函数，Temporal Cloud 在任务到达时调用它。
+每次调用启动一个 Worker，轮询任务，然后在可配置的调用截止日期之前正常关闭。
+您注册工作流和活动的方式与标准 Worker 相同。
+
+有关涵盖 AWS IAM 设置、计算配置和验证的完整端到端部署指南，请参阅[在 AWS Lambda 上部署无服务器 Worker](/production-deployment/worker-deployments/serverless-workers/aws-lambda)。
+
+## 在 Lambda 中创建和运行 Worker {#create-and-run}
+
+使用 `runWorker` 函数创建一个运行 Temporal Worker 的 Lambda 处理程序。
+传递部署版本和配置回调，设置您的工作流和活动。
+
+<!--SNIPSTART typescript-lambda-worker {"selectedLines": ["1", "3-11", "13"]}-->
+[samples-typescript/lambda-worker/src/index.ts](https://github.com/temporalio/samples-typescript/blob/lambda-worker/samples-typescript/lambda-worker/src/index.ts)
+```ts
+import { runWorker } from '@temporalio/lambda-worker';
+// ...
+import * as activities from './activities';
+import { TASK_QUEUE } from './workflows';
+
+export const handler = runWorker({ deploymentName: 'sdk-demo', buildId: 'v1' }, (config) => {
+  config.workerOptions.taskQueue = TASK_QUEUE;
+  config.workerOptions.workflowBundle = {
+    codePath: require.resolve('./workflow-bundle.js'),
+  };
+  config.workerOptions.activities = activities;
+// ...
+});
+```
+<!--SNIPEND-->
+
+部署版本是必需的。无服务器 Workers 始终启用 Worker 部署版本控制。
+每个工作流必须声明[版本控制行为](/worker-versioning#versioning-behaviors)，`AutoUpgrade` 或 `Pinned`。
+默认版本控制行为是 `PINNED`。要更改它，请在配置回调中设置 `workerDeploymentOptions.defaultVersioningBehavior`。
+
+### 预捆绑工作流代码 {#pre-bundle}
+
+使用带有预捆绑代码的 `workflowBundle` 而不是 `workflowsPath`。
+预捆绑避免了在每次 Lambda 冷启动时的 webpack 捆绑开销。
+
+作为单独的构建步骤构建捆绑包：
+
+```typescript
+import { bundleWorkflowCode } from '@temporalio/worker';
+import { writeFile } from 'fs/promises';
+
+const { code } = await bundleWorkflowCode({
+  workflowsPath: require.resolve('./workflows'),
+});
+await writeFile('./workflow-bundle.js', code);
+```
+
+然后使用 `workflowBundle: { codePath: require.resolve('./workflow-bundle.js') }` 在处理程序中引用捆绑包。
+
+## 配置 Temporal 连接 {#configure-connection}
+
+`@temporalio/lambda-worker` 包自动从 TOML 配置文件和环境变量加载 Temporal 客户端配置。更多详细信息请参阅[环境配置](/develop/environment-configuration)。
+
+配置文件按以下顺序解析：
+
+1. `TEMPORAL_CONFIG_FILE` 环境变量（如果已设置）。
+2. `$LAMBDA_TASK_ROOT`（通常为 `/var/task`）中的 `temporal.toml`。
+3. 当前工作目录中的 `temporal.toml`。
+
+文件是可选的。如果不存在，则仅使用环境变量。
+
+加密 TLS 密钥或 API 密钥等敏感值。请参阅 [AWS 文档](https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars-encryption.html) 了解选项。
+
+## 调整 Lambda 的 Worker 默认值 {#lambda-tuned-defaults}
+
+`@temporalio/lambda-worker` 包应用适合短期 Lambda 调用的保守默认值。
+这些默认值与标准 Worker 默认值不同，以避免在受限环境中过度提交资源。
+
+| 设置 | Lambda 默认值 |
+|---|---|
+| `maxConcurrentActivityTaskExecutions` | 2 |
+| `maxConcurrentWorkflowTaskExecutions` | 10 |
+| `maxConcurrentLocalActivityExecutions` | 2 |
+| `maxConcurrentNexusTaskExecutions` | 5 |
+| `workflowTaskPollerBehavior` | `SimpleMaximum(2)` |
+| `activityTaskPollerBehavior` | `SimpleMaximum(1)` |
+| `nexusTaskPollerBehavior` | `SimpleMaximum(1)` |
+| `shutdownGraceTime` | 5 秒 |
+| `maxCachedWorkflows` | 30 |
+| `shutdownDeadlineBufferMs` | 7000 |
+
+不支持 Eager Activities。Lambda 调用不维护持久连接。
+
+`shutdownDeadlineBufferMs` 是 `@temporalio/lambda-worker` 包特有的。
+它控制 Worker 开始正常关闭距离 Lambda 截止日期的时间。
+默认值为 `shutdownGraceTime`（5s）+ 2s。
+
+如果您的 Worker 处理长时间运行的活动，请一起增加 `shutdownGraceTime`、`shutdownDeadlineBufferMs` 和 Lambda 调用截止日期（`--timeout`）。
+有关这些值如何相关的指导，请参阅[为长时间运行的活动调整](/serverless-workers#tuning-for-long-running-activities)。
+
+## 使用 OpenTelemetry 添加可观测性 {#add-observability}
+
+`@temporalio/lambda-worker/otel` 模块提供 OpenTelemetry 集成，默认配置为适配 [AWS Distro for OpenTelemetry (ADOT)](https://aws-otel.github.io/docs/getting-started/lambda) Lambda 层。
+启用此功能后，Worker 为工作流和活动执行发出 SDK 指标和分布式追踪。
+
+底层指标和追踪与 TypeScript SDK 在任何环境中发出的相同。
+有关一般可观测性概念和可用指标完整列表，请参阅[可观测性 - TypeScript SDK](/develop/typescript/platform/observability) 和 [SDK 指标参考](/references/sdk-metrics)。
+
+<!--SNIPSTART typescript-lambda-worker-->
+[samples-typescript/lambda-worker/src/index.ts](https://github.com/temporalio/samples-typescript/blob/lambda-worker/samples-typescript/lambda-worker/src/index.ts)
+```ts
+import { runWorker } from '@temporalio/lambda-worker';
+import { applyDefaults } from '@temporalio/lambda-worker/otel';
+import * as activities from './activities';
+import { TASK_QUEUE } from './workflows';
+
+export const handler = runWorker({ deploymentName: 'sdk-demo', buildId: 'v1' }, (config) => {
+  config.workerOptions.taskQueue = TASK_QUEUE;
+  config.workerOptions.workflowBundle = {
+    codePath: require.resolve('./workflow-bundle.js'),
+  };
+  config.workerOptions.activities = activities;
+  applyDefaults(config);
+});
+```
+<!--SNIPEND-->
+
+`applyDefaults` 注册 Temporal SDK 拦截器以进行追踪，并配置 Core SDK 通过 OpenTelemetry Protocol (OTLP) 导出指标。
+默认情况下，遥测数据发送到 `localhost:4317`，这是 ADOT Lambda 层的默认收集器端点。
+
+要收集此遥测数据，请附加两个 ADOT Lambda 层：
+
+1. 用于 Node.js 端自动仪器化和追踪导出的 [ADOT JavaScript 层](https://aws-otel.github.io/docs/getting-started/lambda/lambda-js)。
+2. [ADOT Collector 层](https://aws-otel.github.io/docs/getting-started/lambda)（`aws-otel-collector-amd64`）用于将 OTel Collector 作为 Lambda 扩展运行，通过 OTLP 在 `localhost:4317` 接收遥测数据，并将追踪转发到 X-Ray，将指标转发到 CloudWatch。
+
+默认 Collector 配置不将 OTLP 数据路由到追踪管道。
+您必须提供自定义 Collector 配置，将 OTLP 接收器连接到追踪和指标管道。
+在 Lambda 部署包中绑定以下 `otel-collector-config.yaml`：
+
+<!--SNIPSTART typescript-lambda-worker-otel-collector-config-->
+[samples-typescript/lambda-worker/otel-collector-config.yaml](https://github.com/temporalio/samples-typescript/blob/lambda-worker/samples-typescript/lambda-worker/otel-collector-config.yaml)
+```yaml
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 'localhost:4317'
+      http:
+        endpoint: 'localhost:4318'
+
+exporters:
+  debug:
+  awsxray:
+    region: us-west-2
+  awsemf:
+    # AWS EMF exporter for metrics
+    # These are example configurations
+    namespace: TemporalWorkerMetrics
+    # log_group_name: /aws/lambda/<your-function-name>
+    log_group_name: /aws/lambda/sdk-worker-typescript
+    region: us-west-2
+    dimension_rollup_option: NoDimensionRollup
+    resource_to_telemetry_conversion:
+      enabled: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [awsxray, debug]
+    metrics:
+      receivers: [otlp]
+      exporters: [awsemf]
+  telemetry:
+    logs:
+      level: debug
+    metrics:
+      address: localhost:8888
+```
+<!--SNIPEND-->
+
+在 Lambda 函数上设置以下环境变量：
+
+- `OPENTELEMETRY_COLLECTOR_CONFIG_URI=/var/task/otel-collector-config.yaml`
+
+在 Lambda 函数上启用 X-Ray 主动追踪：
+
+```bash
+aws lambda update-function-configuration \
+  --function-name <your-function-name> \
+  --tracing-config Mode=Active
+```
+
+Lambda 执行角色必须具有写入 X-Ray 和 CloudWatch 的权限。
+将 `xray:PutTraceSegments`、`xray:PutTelemetryRecords` 和 `cloudwatch:PutMetricData` 权限添加到执行角色。
+没有这些权限，Collector 会静默失败，不会出现任何遥测数据。
+
+预捆绑工作流代码时，传递 `makeOtelPlugin()` 中的插件，以便工作流拦截器模块包含在捆绑包中：
+
+```typescript
+import { bundleWorkflowCode } from '@temporalio/worker';
+import { makeOtelPlugin } from '@temporalio/lambda-worker/otel';
+
+const { plugin } = makeOtelPlugin();
+const { code } = await bundleWorkflowCode({
+  workflowsPath: require.resolve('./workflows'),
+  plugins: [plugin],
+});
+```

@@ -1,0 +1,320 @@
+---
+id: errors
+title: 错误
+sidebar_label: 错误
+description: 本参考文档概述了 Temporal 中可能出现的 Workflow Task 错误、原因和解决方法。涵盖了属性失败、大小限制和系统资源问题等各种错误场景。
+toc_max_heading_level: 4
+keywords:
+  - error
+  - errors
+  - strongly-typed
+tags:
+  - Reference
+---
+
+本参考文档列出了可能的 [Workflow Task](/tasks#workflow-task) 错误及其解决方法。
+
+> 有关其他类型的错误，请参阅 [Temporal Failures](https://docs.temporal.io/kb/failures)。
+
+以下每个错误都对应一个 [WorkflowTaskFailedCause](https://api-docs.temporal.io/#temporal.api.enums.v1.WorkflowTaskFailedCause)，它出现在 [Events](/workflow-execution/event#event) 的 `workflow_task_failed_event_attributes` 中。
+
+## Bad Cancel Timer Attributes {#bad-cancel-timer-attributes}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 在尝试取消 Timer 时失败。
+
+{/* TODO add Timer term definition and link to it */}
+
+检查 Timer 属性是否缺少 Timer Id 值。
+添加有效的 Timer Id 并重新部署代码。
+
+## Bad Cancel Workflow Execution Attributes {#bad-cancel-workflow-execution-attributes}
+
+[Workflow Task](/tasks#workflow-task) 因未设置 [CancelWorkflowExecution](/references/commands#cancelworkflowexecution) 属性而失败。
+
+重置所有缺失的属性并重新部署 Workflow Task。
+
+## Bad Complete Workflow Execution Attributes {#bad-complete-workflow-execution-attributes}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 因未设置 [CompleteWorkflowExecution](/references/commands#completeworkflowexecution) 上的属性而失败。
+
+重置所有缺失的属性。
+如果 Payload 超过大小限制，请调整其大小。
+
+## Bad Continue as New Attributes {#bad-continue-as-new-attributes}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 无法验证 [ContinueAsNew](/references/commands#continueasnewworkflowexecution) 属性。
+该属性可能未设置或无效。
+
+重置所有缺失的属性。
+如果 payload 或 memo 超过大小限制，请调整输入大小。
+
+检查 [Workflow](/workflows) 是否在取消别名密钥后验证搜索属性。
+
+## Bad Fail Workflow Execution Attributes {#bad-fail-workflow-execution-attributes}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 因未设置 [FailWorkflowExecution](/references/commands#failworkflowexecution) 属性而失败。
+
+如果遇到此错误，请确保设置了 `StartToCloseTimeout` 或 `ScheduleToCloseTimeout`。
+重启注册了 [Workflow](/workflows) 和 [Activity](/activities) 的 [Worker](/workers)。
+
+## Bad Modify Workflow Properties Attributes {#bad-modify-workflow-properties-attributes}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 无法验证 Upsert Memo 或 payload 中属性的属性。
+这些属性要么未设置，要么超出大小限制。
+
+重置所有未设置和空的属性。
+调整 [Memo](/workflow-execution#memo) 或 payload 的大小以符合系统限制。
+
+## Bad Record Marker Attributes {#bad-record-marker-attributes}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 因未设置或不正确的 [Marker](/references/events#markerrecorded) 名称而失败。
+
+输入有效的 Marker 名称并重新部署 Task。
+
+## Bad Request Cancel Activity Attributes {#bad-request-cancel-activity-attributes}
+
+此错误要么表示 [RequestCancelActivity](/references/commands#requestcancelactivitytask) 的属性可能未设置，要么表示 History Builder 状态无效。
+
+将 [Temporal SDK](/encyclopedia/temporal-sdks) 更新到最新版本。
+重试 [Workflow Task](/tasks#workflow-task) 前重置所有未设置的属性。
+
+如果仍然看到此错误，请检查代码中是否存在 [不确定性原因](/workflow-definition#non-deterministic-change)。
+
+## Bad Request Cancel External Workflow Execution Attributes {#bad-request-cancel-external-workflow-execution}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 在尝试取消外部 Workflow 时失败。
+未设置或无效的属性可能导致此问题。
+
+重置所有缺失的属性（如 Workflow Id 或 Run Id）。
+调整任何超出长度限制的字段。
+
+如果 [Child Workflow](/child-workflows) 设置为 `Start` 和 `RequestCancel`，请删除其中一个属性。
+Child Workflow 不能在同一 Workflow Task 中执行这两个操作。
+
+## Bad Schedule Activity Attributes {#bad-schedule-activity-attributes}
+
+此错误表示 [`ScheduleActivityTask`](/references/commands#scheduleactivitytask) 或 [`CompleteWorkflowExecution`](/references/commands#completeworkflowexecution) 的属性未设置或无效。
+
+重置所有未设置或空的属性。
+调整接收到的 payload 大小以保持在给定的大小限制内。
+
+## Bad Schedule Nexus Operation Attributes
+
+此错误表示 ScheduleNexusOperation 的属性未设置或无效，例如调用者 Workflow 中使用的 Nexus Endpoint 名称不存在。
+
+请查看错误中给出的原因以进行可能的缓解。
+
+## Bad Search Attributes {#bad-search-attributes}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 的 [Search Attributes](/search-attribute) 未设置或无效。
+这可能导致 Workflow Task 无成功重试地继续重试。
+
+确保在重试 Task 前定义了所有属性。
+调整 Payload 大小以符合系统大小限制。
+
+## Bad Signal Input Size {#bad-signal-input-size}
+
+此错误表示 Payload 已超过 [Signal](/sending-messages#sending-signals) 的可用输入大小。
+
+调整 Payload 大小，并重新部署 [Workflow Task](/tasks#workflow-task)。
+
+## Bad Signal Workflow Execution Attributes {#bad-signal-workflow-execution-attributes}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 无法验证 [SignalExternalWorkflowExecution](/references/commands#signalexternalworkflowexecution) 的属性。
+
+重置所有未设置、缺失、nil 或无效的属性。
+调整输入大小以符合系统大小限制。
+
+## Bad Start Child Execution Attributes {#bad-start-child-execution-attributes}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 无法验证 [`StartChildWorkflowExecution`](/references/commands#startchildworkflowexecution) 的属性
+
+调整属性输入大小以符合系统大小限制。
+
+确保 [Search Attribute](/search-attribute) 验证在取消别名密钥后进行。
+
+## Bad Start Timer Attributes {#bad-start-timer-attributes}
+
+此错误表示计划的 [Event](/workflow-execution/event#event) 缺少 Timer Id。
+
+{/* TODO add Timer Id as anchor for term and link to it */}
+
+设置有效的 Timer Id 并重试 [Workflow Task](/tasks#workflow-task)。
+
+## Cause Bad Binary {#cause-bad-binary}
+
+此错误表示 [Worker](/workers) 部署返回了错误的二进制校验和。
+
+{/* TODO: get more information about binary */}
+
+## Cause Bad Update {#cause-bad-update}
+
+{/* TODO: add link to Workflow Update page when written */}
+
+此错误表示 [Workflow Execution](/workflow-execution) 在接收 Update 之前尝试完成。
+
+当 [Worker](/workers#worker) 生成的 [Workflow Task Completed](/references/events#workflowtaskcompleted) 消息缺少字段或 Update 响应格式无效时，可能会发生 `BadUpdate`。
+
+此错误可能表示使用了不支持的 SDK。
+请确保使用的是 [支持的 SDK](/encyclopedia/temporal-sdks)。
+
+## Cause Reset Workflow {#cause-reset-workflow}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 因重置 [Workflow](/workflows) 的请求而失败。
+
+如果系统尚未启动新的 Workflow，请手动重置 Workflow。
+
+## Cause Unhandled Update {#cause-unhandled-update}
+
+当 Workflow Update 被 Temporal Server 接收，而此时 Worker 上正在处理的 Workflow Task 产生了会导致 Workflow 转换到关闭状态的 Command 时，就会发生 `UnhandledUpdate`。
+
+Temporal 拒绝 Workflow Task 完成以保证 Update 最终由 Workflow 代码处理，并回滚 Workflow 以使其能够处理待处理的 Update。
+
+当 Workflow 频繁接收 Update 时，可能会发生此错误。
+
+## Cause Unspecified {#cause-unspecified}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 因未知原因失败。
+
+如果看到此错误，请检查 Workflow 定义。
+
+## Failover Close Command {#failover-close-command}
+
+此错误表示 [Namespace](/namespaces) 故障转移强制 [Workflow Task](/tasks#workflow-task) 关闭。
+系统会在出现此错误时自动计划重试。
+
+{/* TODO: troubleshooting */}
+
+## Force Close Command {#force-close-command}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 被强制关闭。
+如果错误可恢复，则会计划重试。
+
+{/* TODO: more info */}
+
+## gRPC Message Too Large {#grpc-message-too-large}
+
+当 Workflow Task 响应超过 4 MB 的 gRPC 消息大小限制时，会发生此错误。
+Workflow Execution 会自动终止，因为这是一个不可恢复的错误。
+
+当 Workflow 在单个 Workflow Task 中安排过多 Activity、Child Workflow 或命令时，通常会发生这种情况，或者当 Workflow 返回较大结果时。
+
+要解决此错误，请修复 Workflow 代码并启动新的 Workflow Execution。
+将工作分成更小的批次，减少 Workflow 返回的大小，对长时间运行的 Workflow 使用 Continue-As-New，或使用自定义 Payload Codec 压缩大 payload。
+
+请参阅 [BlobSizeLimitError 故障排除指南](/troubleshooting/blob-size-limit-error) 获取详细的解决策略。
+
+## Nondeterminism Error {#non-deterministic-error}
+
+[Workflow Task](/tasks#workflow-task) 因 [不确定性错误](/workflow-definition#non-deterministic-change) 而失败。
+
+{/* TODO: info */}
+
+## Pending Activities Limit Exceeded {#pending-activities-limit-exceeded}
+
+[Workflow](/workflows) 已达到待处理 [Activities](/activities) 的容量。
+因此，[Workflow Task](/tasks#workflow-task) 失败以防止创建另一个 Activity。
+
+让 Workflow 完成任何当前 Activities 后再重新部署代码。
+
+## Pending Child Workflows Limit Exceeded {#pending-child-workflows-limit-exceeded}
+
+此错误表示 [Workflow](/workflows) 已达到待处理 [Child Workflows](/child-workflows) 的容量。
+因此，[Workflow Task](/tasks#workflow-task) 失败以防止添加更多 Child Workflow。
+
+等待系统完成任何当前正在运行的 Child Workflow 后再重新部署此 Task。
+
+## Pending Nexus Operations Limit Exceeded {#pending-nexus-operations-limit-exceeded}
+
+Workflow 已达到待处理 Nexus Operations 的容量。因此，Workflow Task 失败以防止创建另一个 Nexus Operation。
+
+让 Workflow 完成任何当前 Nexus Operation 后再重试 Task。
+
+有关详细信息，请参阅 [每个 Workflow 的 Nexus Operation 限制](/cloud/limits#per-workflow-nexus-operation-limits)。
+
+## Pending Request Cancel Limit Exceeded {#pending-request-cancel-limit-exceeded}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 在尝试添加更多取消请求后失败。
+[Workflow](/workflows) 已达到待处理取消其他 Workflow 请求的容量，无法接受更多请求。
+
+如果看到此错误，请在重试 Task 前给系统时间处理待处理的请求。
+
+## Pending Signals Limit Exceeded {#pending-signals-limit-exceeded}
+
+Workflow 已达到待处理 Signals 的容量。
+因此，[Workflow Task](/tasks#workflow-task) 在尝试向外部 Workflow 添加更多 [Signals](/sending-messages#sending-signals) 后失败。
+
+等待 Signals 被 Workflow 处理后再重试 Task。
+
+## Reset Sticky Task Queue {#reset-sticky-task-queue}
+
+此错误表示 Sticky [Task Queue](/task-queue) 需要重置。
+
+如果看到此错误，请重置 Sticky Task Queue。
+系统会自动重试。
+
+## Resource Exhausted Cause Concurrent Limit {#resource-exhausted-cause-concurrent-limit}
+
+此错误表示并发 [poller 数量](/develop/worker-performance#poller-count) 已耗尽。
+
+{/* TODO: more info needed */}
+
+调整每个 [Worker](/workers) 的 poller 数量。
+
+## Resource Exhausted Cause Persistence Limit {#resource-exhausted-cause-persistence-limit}
+
+此错误表示已达到持久化速率限制。
+
+{/* TODO: more info needed */}
+
+## Resource Exhausted Cause RPS Limit {#resource-exhausted-cause-rps-limit}
+
+此错误表示 [Workflow](/workflows) 已耗尽其 RPS 限制。
+
+{/* TODO: more info needed */}
+
+## Resource Exhausted Cause System Overload {#resource-exhausted-cause-system-overload}
+
+此错误表示系统过载，无法为 [Workflow Tasks](/tasks#workflow-task) 分配更多资源。
+
+{/* TODO: more info needed */}
+
+## Resource Exhausted Cause Unspecified {#resource-exhausted-cause-unspecified}
+
+此错误表示存在未知原因阻止资源分配给更多 [Workflow Tasks](/tasks#workflow-task)。
+
+{/* TODO: more info needed */}
+
+## Schedule Activity Duplicate Id {#schedule-activity-duplicate-id}
+
+[Workflow Task](/tasks#workflow-task) 失败，因为 [Activity](/activities) Id 已被使用。
+
+检查代码以查看是否已在 [Workflow](/workflows) 中指定了相同的 Activity Id。
+输入另一个 Activity Id，然后再次尝试运行 Workflow Task。
+
+## Start Timer Duplicate Id {#start-timer-duplicate-id}
+
+此错误表示具有给定 Timer Id 的 Timer 已启动。
+
+{/* TODO link to Timer term when exists */}
+
+尝试输入不同的 Timer Id，然后重试 [Workflow Task](/tasks#workflow-task)。
+
+## Unhandled Command {#unhandled-command}
+
+此错误表示自上一个 [Workflow Task](/tasks#workflow-task) 启动以来出现了新的可用 [Events](/references/events)。
+Workflow Task 失败，因为 [Workflow](/workflows) 试图在未处理新 Events 的情况下关闭自身。
+
+当 Workflow 收到大量 [Signals](/sending-messages#sending-signals) 时，可能会发生 `UnhandledCommand`。
+如果 Workflow 没有足够时间处理这些 Signals，则会计划一个 RetryWorkflow Task 来处理这些新 Events。
+
+要防止此错误，请使用 ReceiveAsync 函数排空 Signal Channel。
+
+如果仍然看到此错误，请检查日志中是否有失败的 Workflow Tasks。
+Workflow 可能已被不同的 [Worker](/workers#worker) 拾取。
+
+## Workflow Worker Unhandled Failure {#workflow-worker-unhandled-failure}
+
+此错误表示 [Workflow Task](/tasks#workflow-task) 遇到来自 [Workflow 定义](/workflow-definition) 的未处理失败。
+
+{/* TODO: more info needed */}
