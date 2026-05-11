@@ -1,0 +1,127 @@
+---
+id: asynchronous-activity
+title: Asynchronous Activity Completion - PHP SDK
+sidebar_label: 异步 Activity 完成
+slug: /develop/php/activities/asynchronous-activity
+toc_max_heading_level: 2
+keywords:
+  - asynchronous-activity-completion
+tags:
+  - Activities
+  - PHP SDK
+  - Temporal SDKs
+description:
+  Perform Asynchronous Activity Completion in Temporal, enabling Activities to return without execution completion and
+  facilitating parallel operations in Workflows.
+---
+
+## 如何异步完成 Activity {#asynchronous-activity-completion}
+
+[异步 Activity 完成](/activity-execution#asynchronous-activity-completion) 使 Activity 函数能够返回而无需 Activity 执行完成。
+
+需要遵循三个步骤：
+
+1. Activity 向外部系统提供完成 Activity 执行所需的标识信息。
+   标识信息可以是 [Task Token](/activity-execution#task-token)，或者是 Namespace、Workflow Id 和 Activity Id 的组合。
+2. Activity 函数以一种标识其正在等待外部系统完成的方式完成。
+3. 使用 Temporal Client 来 Heartbeat 并完成 Activity。
+
+有时 Workflows 需要并行执行某些操作。
+
+不使用 `yield` 调用 activity stub 将返回 Activity 结果 promise，该 promise 可以在稍后解析。
+在 promise 上调用 `yield` 会阻塞直到有结果可用。
+
+> Activity promise 还暴露了 `then` 方法来构建 promise 链。在 [此处](https://github.com/reactphp/promise) 阅读更多关于 Promise 的信息。
+
+或者，您可以使用 `Workflow::async` 显式包装您的代码（包括 `yield` 结构），这将在单独的协程中与主 Workflow 代码并行执行。
+在 `Workflow::async` 返回的 Promise 上调用 `yield` 将执行结果合并回主 Workflow 方法。
+
+```php
+public function greet(string $name): \Generator
+{
+    // Workflow::async 在单独的协程中运行其 activities 和子 workflows。使用 yield 关键字将其合并回父进程。
+
+    $first = Workflow::async(
+        function () use ($name) {
+            $hello = yield $this->greetingActivity->composeGreeting('Hello', $name);
+            $bye = yield $this->greetingActivity->composeGreeting('Bye', $name);
+
+            return $hello . '; ' . $bye;
+        }
+    );
+
+    $second = Workflow::async(
+        function () use ($name) {
+            $hello = yield $this->greetingActivity->composeGreeting('Hola', $name);
+            $bye = yield $this->greetingActivity->composeGreeting('Chao', $name);
+
+            return $hello . '; ' . $bye;
+        }
+    );
+
+    // 阻塞直到 $first 和 $second 完成
+    return (yield $first) . "\n" . (yield $second);
+}
+```
+
+**异步完成**
+
+某些情况下，无法或不希望在 Activity 函数完成后继续。例如，您可能有一个需要用户输入才能完成 Activity 的应用程序。您可以使用轮询机制实现 Activity，但更简单且资源消耗更少的实现是异步完成 Temporal Activity。
+
+实现异步完成的 Activity 有两部分：
+
+1. Activity 提供外部系统完成所需的信息，并通知 Temporal service 它正在等待外部回调。
+2. 外部服务调用 Temporal service 来完成 Activity。
+
+以下示例演示第一部分：
+
+<!--SNIPSTART samples-php-async-activity-completion-activity-class-->
+[app/src/AsyncActivityCompletion/GreetingActivity.php](https://github.com/temporalio/samples-php/blob/main/app/src/AsyncActivityCompletion/GreetingActivity.php)
+```php
+class GreetingActivity implements GreetingActivityInterface
+{
+    private LoggerInterface $logger;
+
+    public function __construct()
+    {
+        $this->logger = new Logger();
+    }
+    /**
+     * 演示如何异步实现 Activity。
+     * 当调用 {@link Activity::doNotCompleteOnReturn()} 时，
+     * 返回的 Activity 实现函数不会完成 Activity。
+     */
+    public function composeGreeting(string $greeting, string $name): string
+    {
+        // 在实际生活中，这个请求可以在任何地方执行。例如由单独的服务执行。
+        $this->logger->info(sprintf('GreetingActivity token: %s', base64_encode(Activity::getInfo()->taskToken)));
+        // 将 taskToken 发送到将完成 Activity 的外部服务。
+        // 从 Activity 返回一个函数，表示 Temporal 应等待异步完成消息。
+        Activity::doNotCompleteOnReturn();
+        // 当调用 doNotCompleteOnReturn() 时，返回值被忽略。
+        return 'ignored';
+    }
+}
+```
+<!--SNIPEND-->
+
+以下代码演示如何使用 `WorkflowClient` 成功完成 Activity：
+
+<!--SNIPSTART samples-php-async-activity-completion-completebytoken-->
+[app/src/AsyncActivityCompletion/CompleteCommand.php](https://github.com/temporalio/samples-php/blob/main/app/src/AsyncActivityCompletion/CompleteCommand.php)
+```php
+$client = $this->workflowClient->newActivityCompletionClient();
+// 完成 Activity。
+$client->completeByToken(
+    base64_decode($input->getArgument('token')),
+    $input->getArgument('message')
+);
+```
+<!--SNIPEND-->
+
+要使 Activity 失败，您需要执行以下操作：
+
+```php
+// 使 Activity 失败。
+$activityClient->completeExceptionallyByToken($taskToken, new \Error("activity failed"));
+```

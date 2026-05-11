@@ -1,0 +1,244 @@
+---
+id: search-attribute
+title: 搜索属性
+sidebar_label: 搜索属性
+description: 本指南介绍如何在 Temporal Server 版本中设置、配置和使用默认和自定义搜索属性。了解支持的类型、限制，以及如何使用它们来增强工作流筛选和查询。
+slug: /search-attribute
+toc_max_heading_level: 4
+keywords:
+  - explanation
+  - filtered-lists
+  - term
+  - visibility
+  - search attribute
+tags:
+  - Concepts
+  - Visibility
+  - Search Attributes
+---
+
+本页讨论以下内容：
+
+- [搜索属性](#search-attribute)
+- [默认搜索属性](#default-search-attribute)
+- [自定义搜索属性](#custom-search-attribute)
+
+## 什么是搜索属性？{#search-attribute}
+
+搜索属性是在[列表过滤器](/list-filter)中用于筛选工作流执行列表的索引字段，这些工作流执行的元数据中包含该搜索属性。
+
+每个搜索属性是包含在工作流执行可见性信息中的键值对元数据对象。
+此信息在可见性存储中可用。
+
+:::caution 不要在搜索属性中使用敏感数据或 PII
+
+不要在搜索属性的**名称或值**中包含敏感数据、密钥或个人信息 (PII)。
+搜索属性值以未加密方式存储在可见性存储中，不会被自定义[负载编解码器](/payload-codec#payload-codec)处理。
+Temporal Server 必须能够以明文形式读取这些值以支持筛选和排序，因此加密是不可能的，否则会破坏搜索功能。
+
+属性名称也显示在命名空间配置、查询表达式和 Temporal UI 中。
+在这些名称或值中使用敏感数据会使任何具有命名空间访问权限的人面临暴露风险，并可能违反 GDPR、HIPAA 或 SOC 2 等数据保护法规。
+
+:::
+
+Temporal 提供一些[默认搜索属性](/search-attribute#default-search-attribute)，如 `ExecutionStatus`，即工作流执行的当前状态。
+您还可以在可见性存储中创建[自定义搜索属性](/search-attribute#custom-search-attribute)键，并在启动工作流执行时或在工作流代码中分配值。
+
+使用 [Continue-As-New](/workflow-execution/continue-as-new) 或 [Temporal Cron Job](/cron-job) 时，搜索属性键默认会携带到新的工作流运行。
+搜索属性值仅在工作流存在的时间内可用。
+
+搜索属性对于搜索目的或需要基于集合的结果的任务最有效。
+对于需要获取有关工作流执行信息的业务逻辑，请考虑以下之一：
+
+- 在本地变量中存储状态并使用查询暴露。
+- 通过活动将状态存储在外部数据存储中，并直接从存储中获取。
+
+如果您的业务逻辑需要高吞吐量或低延迟，请通过活动存储和获取数据。
+您可能会遇到工作流状态更改和活动更新可见性存储之间的时间延迟。
+
+### 默认搜索属性 {#default-search-attribute}
+
+Temporal Service 有一组已可用的默认搜索属性。
+默认搜索属性在任何命名空间中全局设置。
+这些搜索属性在创建初始索引时创建。
+
+| 名称                               | 类型         | 定义                                                                                                                                                                                                   |
+| ---------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| BatcherUser                        | Keyword      | 由在 `TemporalBatcher` 命名空间 division 中运行的内部批处理工作流使用，指示启动批处理操作的用户。                                                                    |
+| BinaryChecksums                    | Keyword List | 运行工作流执行的 Worker 的二进制 Id 列表。自服务器版本 1.21 起弃用，转而使用 `BuildIds` 搜索属性。                                                             |
+| BuildIds                           | Keyword List | 已处理工作流执行的 Worker Build Id 列表，格式为 `versioned:{BuildId}` 或 `unversioned:{BuildId}`，或哨兵值 `unversioned`。自服务器版本 1.21 起可用。 |
+| CloseTime                          | Datetime     | 工作流执行完成的时间。                                                                                                                                                          |
+| ExecutionDuration                  | Int          | 运行工作流执行所需的时间（以纳秒为单位）。仅适用于已关闭的工作流。                                                                                                         |
+| ExecutionStatus                    | Keyword      | 工作流执行的当前状态。                                                                                                                                                                 |
+| ExecutionTime                      | Datetime     | 工作流执行实际开始运行的时间；与大多数情况下的 `StartTime` 相同，但与 Cron 工作流和重试工作流不同。                                                 |
+| HistoryLength                      | Int          | 工作流执行历史中的事件数量。仅适用于已关闭的工作流。                                                                                                              |
+| HistorySizeBytes                   | Long         | 事件历史的大小。                                                                                                                                                                               |
+| RunId                              | Keyword      | 标识当前工作流执行运行。                                                                                                                                                               |
+| StartTime                          | Datetime     | 工作流执行开始的时间。                                                                                                                                                            |
+| StateTransitionCount               | Int          | 工作流执行已持久化其状态的次数。仅适用于已关闭的工作流。                                                                                                    |
+| TaskQueue                          | Keyword      | 工作流执行使用的任务队列。                                                                                                                                                              |
+| TemporalChangeVersion              | Keyword List | 如果启用 GetVersion API，则存储更改/版本对。                                                                                                                                                |
+| TemporalReportedProblems           | Keyword List | 存储有关工作流任务失败的信息。格式为 `category=<category> cause=<cause>`。 |
+| TemporalScheduledStartTime         | Datetime     | 根据调度规范计划开始工作流的时间。可以手动触发。在调度上设置。                                                                                 |
+| TemporalScheduledById              | Keyword      | 启动工作流的调度的 Id。                                                                                                                                                            |
+| TemporalSchedulePaused             | Boolean      | 指示调度是否已暂停。在调度上设置。                                                                                                                                            |
+| TemporalWorkerDeployment           | Keyword      | 指示关联的 Worker Deployment 的名称。                                                                                                                                                      |
+| TemporalWorkerDeploymentVersion    | Keyword      | 指示关联的 Worker Deployment 的版本字符串，格式为 `<deployment name>:<build id>`。                                                                                              |
+| TemporalWorkflowVersioningBehavior | Keyword      | 指示关联的 Worker Versioning 行为（"Pinned"、"Auto-Upgrade"，如果不使用 Worker Versioning 则为 null）。                                                                                      |
+| WorkflowId                         | Keyword      | 标识工作流执行。                                                                                                                                                                           |
+| WorkflowType                       | Keyword      | 工作流类型。                                                                                                                                                                                        |
+
+- 所有默认搜索属性都是保留的和只读的。
+  您不能创建同名自定义属性或更改现有属性。
+
+- 搜索属性在系统中未加密。
+  不要使用敏感数据或 PII 作为搜索属性名称或值。
+
+- 要在列表过滤器中使用带 `Temporal` 前缀的默认搜索属性，您可以使用它们的非前缀别名。
+  有关详细信息，请参阅[搜索属性别名](./list-filter.mdx#search-attribute-aliasing)。
+
+- ExecutionStatus 值对应工作流执行状态：Running、Completed、Failed、Canceled、Terminated、ContinuedAsNew、TimedOut。
+
+- StartTime、CloseTime 和 ExecutionTime 存储为日期，但支持使用纳秒级 EpochTime 或 [RFC3339Nano 格式](https://pkg.go.dev/time#pkg-constants) 的字符串进行查询（例如 "2006-01-02T15:04:05.999999999Z07:00"）。
+
+- ExecutionDuration 以纳秒存储，但支持使用纳秒整数、[Golang duration 格式](https://pkg.go.dev/time#ParseDuration) 或 "hh:mm:ss" 格式的查询。
+
+- CloseTime、HistoryLength、StateTransitionCount 和 ExecutionDuration 仅存在于已关闭的工作流执行中。
+
+- ExecutionTime 在重试和 cron 使用案例中可能与 StartTime 不同。
+
+您可以在列表过滤器中使用默认搜索属性，例如在 Temporal Web UI 中或使用 `temporal workflow list` 命令，条件如下：
+
+- 没有高级可见性，您只能在列表过滤器中将 `=` 运算符与单个默认搜索属性一起使用。
+  例如：`temporal workflow list --query "ExecutionStatus = 'Completed'"` 或 `temporal workflow list --query "WorkflowType = 'YourWorkflow'"`。
+- 有了高级可见性，您可以在列表过滤器中组合默认搜索属性以获取特定工作流执行列表。
+  例如：`temporal workflow list --query "WorkflowType = 'main.YourWorkflowDefinition' and ExecutionStatus != 'Running' and (StartTime > '2022-06-07T16:46:34.236-08:00' or CloseTime < '2022-06-08T16:46:34-08:00')"`
+
+### 自定义搜索属性 {#custom-search-attribute}
+
+您可以使用与您的业务需求相关的唯一键名[创建自定义搜索属性](/self-hosted-guide/visibility#create-custom-search-attributes)。
+
+在列表过滤器（如 Temporal Web UI 或 `temporal workflow list` 命令）中使用自定义搜索属性，条件如下：
+
+- 没有高级可见性，您不能在列表过滤器中使用自定义搜索属性。
+- 有了高级可见性，您可以创建多个自定义搜索属性，并在列表过滤器中组合使用它们以获取特定工作流执行列表。
+  例如：`temporal workflow list --query "WorkflowType = 'main.YourWorkflowDefinition' and YourCustomSA = 'YourCustomSAValue' and (StartTime > '2022-06-07T16:46:34.236-08:00' or CloseTime < '2022-06-08T16:46:34-08:00')"`
+  - 在 Temporal Server v1.19 及更早版本上，您必须[集成 Elasticsearch](/self-hosted-guide/visibility#elasticsearch) 才能在列表过滤器中使用自定义搜索属性。
+  - 在 Temporal Server v1.20 及更高版本上，自定义搜索属性功能在 MySQL（v8.0.17 或更高版本）、PostgreSQL（v12 及更高版本）和 SQLite（v3.31.0 及更高版本）以及 Elasticsearch 上可用。
+
+如果您使用 Elasticsearch 作为可见性存储，您的自定义搜索属性全局适用，可跨命名空间使用。
+但是，如果使用[支持的 SQL 数据库](/self-hosted-guide/visibility)与 Temporal Server v1.20 及更高版本，您的自定义搜索属性与特定命名空间关联，可用于该命名空间中的工作流执行。
+
+请参阅[自定义搜索属性限制](/search-attribute#custom-search-attribute-limits)以了解您可以创建的自定义搜索属性的数量和大小的限制。
+
+#### 支持的类型 {#supported-types}
+
+自定义搜索属性必须是以下类型之一：
+
+- Bool
+- Datetime
+- Double
+- Int
+- Keyword
+- KeywordList
+- Text
+
+注意：
+
+- **Double** 由 Elasticsearch 类型 `scaled_float` 支持，缩放因子为 10000（4 个小数位）。
+- **Datetime** 由 Elasticsearch 6 中的 `date` 类型支持，毫秒精度，以及 Elasticsearch 7 中的 `date_nanos` 类型支持，纳秒精度。
+- **Int** 是 64 位整数（Elasticsearch `long` 类型）。
+- **Keyword** 和 **Text** 类型是从 Elasticsearch 中获取的概念。**Text** 中的每个单词都被视为可搜索关键字。
+  对于 UUID，这可能有问题，因为 Elasticsearch 分别索引 UUID 的每个部分。
+  要将整个字符串视为可搜索关键字，请使用 **Keyword** 类型。
+  例如，如果键 `ProductId` 的值为 `2dd29ab7-2dd8-4668-83e0-89cae261cfb1`：
+  - 作为 **Keyword**，它只能通过 `ProductId = "2dd29ab7-2dd8-4668-83e0-89cae261cfb1` 匹配。
+  - 作为 **Text**，它可以通过 `ProductId = 2dd8` 匹配，这可能导致不需要的匹配。
+- 在 Temporal Server v1.19 及更早版本上，**Keyword** 类型可以存储值列表。
+- 在 Temporal Server v1.20 及更高版本上，**Keyword** 类型仅支持单个值。
+  要存储值列表，请使用 **KeywordList**。
+- **Text** 类型不能在 "Order By" 子句中使用。
+
+#### 自定义搜索属性限制 {#custom-search-attribute-limits}
+
+{/* TODO - [How to configure maximum number of Search Attribute keys per Cluster](#) */}
+
+下表列出了按支持的可见性数据库，每个命名空间可以创建的自定义搜索属性的最大数量。
+
+| 搜索属性类型 | MySQL（v8.0.17 及更高版本） | PostgreSQL（v12 及更高版本） | SQLite（v3.31.0 及更高版本） | Temporal Cloud |
+| --------------------- | :-----------------------: | :------------------------: | :------------------------: | :------------: |
+| Bool                  |             3             |             3              |             3              |       20       |
+| Datetime              |             3             |             3              |             3              |       20       |
+| Double                |             3             |             3              |             3              |       20       |
+| Int                   |             3             |             3              |             3              |       20       |
+| Keyword               |            10             |             10             |             10             |       40       |
+| KeywordList           |             3             |             3              |             3              |       5        |
+| Text                  |             3             |             3              |             3              |       5        |
+
+Temporal 对可以使用 Elasticsearch 创建的自定义搜索属性数量没有限制。但是，[Elasticsearch 设置了默认映射限制](https://www.elastic.co/guide/en/elasticsearch/reference/8.6/mapping-settings-limit.html)，这可能适用。
+自定义搜索属性是高级可见性功能，在 Cassandra 上不支持。
+
+自定义搜索属性的大小限制：
+
+{/*
+_This refers to the SA key you create in the visibility store with `tctl search-attribute create`. this value is no longer applicable so commenting out for ref later_
+Default total maximum number of Search Attribute **keys** per Temporal Service is 100. */}
+
+- 默认单个搜索属性**值**大小限制为 2 KB。
+
+{/* TODO - [How to configure Search Attribute value size limit](#) */}
+
+- 最大总搜索属性大小为 40 KB。
+
+{/* TODO - [How to configure total Search Attribute size limit](#) */}
+
+- 每个搜索属性值的最大总字符数为 255。
+
+{/* temp keeping for reference
+This is configurable with [`SearchAttributesNumberOfKeysLimit`, `SearchAttributesTotalSizeLimit` and `SearchAttributesSizeOfValueLimit`](https://github.com/temporalio/temporal/blob/v1.7.0/service/history/configs/config.go#L440-L442), if you know what you are doing.
+*/}
+
+有关 Temporal Cloud 特定配置，请参阅[默认值、限制和可配置设置 - Temporal Cloud](/cloud/limits#number-of-custom-search-attributes) 指南。
+
+### 使用 {#usage}
+
+可见性存储中可用的搜索属性可与 Temporal Service 的工作流执行一起使用。
+要实际从使用[列表过滤器](/list-filter)中获得结果，必须将搜索属性作为元数据添加到工作流执行。
+
+- 要在可见性存储中创建自定义搜索属性，请参阅[创建自定义搜索属性](/self-hosted-guide/visibility#create-custom-search-attributes)。
+- 要从可见性存储中删除自定义搜索属性，请参阅[删除自定义搜索属性](/self-hosted-guide/visibility#remove-custom-search-attributes)。
+  Temporal Cloud 上不支持删除自定义搜索属性。
+- 要在 Temporal Cloud 上重命名自定义搜索属性，请参阅[`tcld namespace search-attributes rename`](/cloud/tcld/namespace/#rename)。
+
+使用工作流，您可以执行以下操作：
+
+- 在工作流中设置搜索属性的值
+- 在工作流代码中更新为搜索属性设置的值
+- 在工作流代码中删除为搜索属性设置的值
+
+:::info 按 SDK 管理搜索属性
+
+- [如何使用 Go SDK 管理搜索属性](/develop/go/platform/observability#visibility)
+- [如何使用 Java SDK 管理搜索属性](/develop/java/platform/observability#visibility)
+- [如何使用 PHP SDK 管理搜索属性](/develop/php/platform/observability#visibility)
+- [如何使用 Python SDK 管理搜索属性](/develop/python/platform/observability#visibility)
+- [如何使用 TypeScript SDK 管理搜索属性](/develop/typescript/platform/observability#visibility)
+- [如何使用 .NET SDK 管理搜索属性](/develop/dotnet/platform/observability#search-attributes)
+
+:::
+
+- 要使用 Temporal CLI 获取搜索属性列表，请发出 `temporal operator search-attribute list`。请参阅[搜索属性](/search-attribute)。
+
+添加和设置搜索属性后，在列表过滤器中使用您的默认或自定义搜索属性。
+
+{/* commenting out this part. added this detail in how to create a custom search attribute under clusters.
+The [temporalio/auto-setup](https://hub.docker.com/r/temporalio/auto-setup) Docker image uses a pre-defined set of custom Search Attributes that are handy for testing.
+Their names indicate their types:
+
+- CustomBoolField
+- CustomDatetimeField
+- CustomDoubleField
+- CustomIntField
+- CustomKeywordField
+- CustomTextField
+  */}

@@ -1,0 +1,43 @@
+---
+id: event-history
+title: 事件历史
+description: 了解 Temporal 如何使用事件历史来在工作流失败（如 Worker 崩溃）时重建工作流的状态，以及如何使用重放将工作流的状态恢复到故障点。
+sidebar_label: 事件历史
+tags:
+  - Workflows
+  - Activities
+  - Workers
+  - Temporal SDKs
+  - Event History
+keywords:
+  - temporal application
+  - event history
+  - workflow design
+  - business logic activities
+  - temporal workers
+  - temporal SDK tutorial
+  - go sdk temporal guide
+  - java sdk temporal guide
+  - php sdk temporal guide
+  - python sdk temporal guide
+  - typescript sdk temporal guide
+  - learning temporal workflows
+  - developing with temporal
+  - temporal workflow execution
+  - temporal activity management
+  - worker process execution
+---
+
+借助 Temporal，您的工作流可以从崩溃中无缝恢复。这是通过 [事件历史](https://docs.temporal.io/workflow-execution/event) 实现的，事件历史是工作流执行生命周期中发生的所有事情的完整且持久的日志，以及 Temporal Service 在重放期间持久化事件的能力。
+
+Temporal 使用事件历史来记录所采取的每个步骤。每次您的工作流定义调用 API 来执行活动或启动计时器时，它并不直接执行该操作，而是向 Temporal Service 发送一个命令。
+
+命令是工作流任务执行完成后由 Worker 向 Temporal Service 发出的请求操作。Temporal Service 将执行这些命令，例如调度活动或调度计时器。这些命令然后被映射到事件，在发生故障时持久化。例如，如果 Worker 崩溃，Worker 使用事件历史重放代码并重建工作流执行的状态到崩溃前的状态。然后它从故障点继续进度，仿佛故障从未发生过。
+
+有关事件历史如何工作的深入探讨，请参阅下拉菜单中的演练。
+
+- [Go](/encyclopedia/event-history/event-history-go)
+- [Java](/encyclopedia/event-history/event-history-java)
+- [Python](/encyclopedia/event-history/event-history-python)
+- [Typescript](/encyclopedia/event-history/event-history-typescript)
+- [.NET](/encyclopedia/event-history/event-history-dotnet)

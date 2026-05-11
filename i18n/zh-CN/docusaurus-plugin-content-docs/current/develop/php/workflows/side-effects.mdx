@@ -1,0 +1,46 @@
+---
+id: side-effects
+title: Side Effects - PHP SDK
+sidebar_label: 副作用
+slug: /develop/php/workflows/side-effects
+toc_max_heading_level: 2
+keywords:
+  - side-effects
+tags:
+  - Side-effects
+  - PHP SDK
+  - Temporal SDKs
+description: Use Side Effects in PHP to execute non-deterministic code like generating UUIDs or random numbers in a Workflow without compromising its determinism.
+---
+
+## 如何在 PHP 中使用副作用 {#side-effects}
+
+副作用用于执行非确定性代码，例如生成 UUID 或随机数，而不会影响 Workflow 的确定性。
+这是通过将副作用的结果存储到 Workflow [事件历史记录](/workflow-execution/event#event-history)中来实现的。
+
+副作用在重放期间不会重新执行。相反，它从 Workflow 执行事件历史记录中返回记录的结果。
+
+副作用不应失败。从副作用抛出的异常会导致当前 Workflow Task 失败并重试。
+
+Activity 或本地 Activity 也可以代替副作用使用，因为它们的结果也保存在 Workflow 执行历史记录中。
+
+:::note
+
+您不应在副作用内部修改 Workflow 状态，因为它们在重放时不会重新执行。副作用函数应该只返回一个值，该值可用于 Workflow 代码中改变状态。
+
+:::
+
+要在 PHP 中使用副作用，请在 Workflow 定义中使用 `Workflow::sideEffect()` 函数运行非确定性代码并返回一个值。
+
+```php
+#[Workflow\WorkflowMethod]
+public function run()
+{
+    $random = yield Workflow::sideEffect(fn() => random_int(0, 100));
+    if ($random < 50) {
+        // ...
+    } else {
+        // ...
+    }
+}
+```

@@ -1,0 +1,561 @@
+---
+id: aws-lambda
+title: 在 AWS Lambda 上部署无服务器 Worker
+sidebar_label: AWS Lambda
+description: 在 AWS Lambda 上部署 Temporal 无服务器 Worker。
+slug: /production-deployment/worker-deployments/serverless-workers/aws-lambda
+toc_max_heading_level: 4
+keywords:
+  - serverless
+  - lambda
+  - aws
+  - worker
+  - deployment
+tags:
+  - Workers
+  - Deploy
+  - Serverless
+  - AWS Lambda
+---
+
+import SdkTabs from '@site/src/components/elements/SdkTabs';
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+本指南介绍如何在 AWS Lambda 上部署 Temporal [无服务器 Worker](/serverless-workers)。
+
+:::tip 支持、稳定性和依赖信息
+
+无服务器 Workers 处于[预发布](/evaluate/development-production-features/release-stages#pre-release)阶段。
+
+API 是实验性的，可能会有向后不兼容的更改。
+
+:::
+
+## 先决条件 {#prerequisites}
+
+- 一个带有 AWS 托管 Namespace 的 Temporal Cloud 账户，或自托管 Temporal Service v1.31.0 或更高版本。Namespace 的云提供商必须与无服务器计算提供商匹配。
+- 对于自托管部署，在遵循本指南之前完成 [自托管设置](/production-deployment/worker-deployments/serverless-workers/self-hosted-setup)。
+- 每个 Workflow 必须声明 [版本控制行为](/worker-versioning#versioning-behaviors)，或者 Worker 必须设置默认版本控制行为。
+- 一个具有创建和调用 Lambda 函数以及创建 IAM 角色权限的 AWS 账户。
+- 本指南中的 AWS 特定步骤需要安装并配置了 AWS 凭证的 [`aws` CLI](https://aws.amazon.com/cli/)。您可以使用其他工具执行这些步骤，例如 AWS Console 或 AWS SDK。
+
+- [Go SDK](/develop/go)、[Python SDK](/develop/python) 或 [TypeScript SDK](/develop/typescript)，具体取决于您使用的语言。使用选项卡选择您的语言，页面其余部分将相应更新。
+
+  :::tip
+
+  如果您正在探索无服务器 Worker 功能但没有现成的 Workflow，您可以使用以下示例：
+  [Go Lambda Worker 示例](https://github.com/temporalio/samples-go/tree/main/lambda-worker)、
+  [Python Lambda Worker 示例](https://github.com/temporalio/samples-python/tree/main/lambda_worker) 或
+  [TypeScript Lambda Worker 示例](https://github.com/temporalio/samples-typescript/tree/main/lambda-worker)。
+
+  :::
+
+## 1. 编写 Worker 代码 {#write-worker-code}
+
+编写一个在 Lambda 函数内运行的 Worker。Worker 处理每次调用的生命周期：连接到 Temporal、轮询任务，以及在调用截止日期前优雅关闭。
+
+<SdkTabs hideUnsupportedLanguages>
+<SdkTabs.Go>
+
+使用 Go SDK 的 `lambdaworker` 包。
+
+```go
+package main
+
+import (
+	lambdaworker "go.temporal.io/sdk/contrib/aws/lambdaworker"
+	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
+)
+
+func main() {
+	lambdaworker.RunWorker(worker.WorkerDeploymentVersion{
+		DeploymentName: "my-app",
+		BuildID:        "build-1",
+	}, func(opts *lambdaworker.Options) error {
+		opts.TaskQueue = "my-task-queue"
+
+		opts.RegisterWorkflowWithOptions(MyWorkflow, workflow.RegisterOptions{
+			VersioningBehavior: workflow.VersioningBehaviorPinned,
+		})
+		opts.RegisterActivity(MyActivity)
+
+		return nil
+	})
+}
+```
+
+每个 Workflow 必须有 [版本控制行为](/worker-versioning#versioning-behaviors)，可以是 `AutoUpgrade` 或 `Pinned`。在注册时为每个 Workflow 设置，或使用 `DeploymentOptions` 中的 `DefaultVersioningBehavior` 设置 Worker 级别默认值。
+
+有关配置选项、Lambda 调优默认值和调用生命周期的详细信息，请参阅
+[无服务器 Workers - Go SDK](/develop/go/workers/serverless-workers/aws-lambda)。
+
+</SdkTabs.Go>
+<SdkTabs.Python>
+
+使用 Python SDK 的 `lambda_worker` contrib 包。
+
+```python
+from temporalio.common import WorkerDeploymentVersion
+from temporalio.contrib.aws.lambda_worker import LambdaWorkerConfig, run_worker
+
+from my_workflows import MyWorkflow
+from my_activities import my_activity
+
+
+def configure(config: LambdaWorkerConfig) -> None:
+    config.worker_config["task_queue"] = "my-task-queue"
+    config.worker_config["workflows"] = [MyWorkflow]
+    config.worker_config["activities"] = [my_activity]
+
+
+lambda_handler = run_worker(
+    WorkerDeploymentVersion(
+        deployment_name="my-app",
+        build_id="build-1",
+    ),
+    configure,
+)
+```
+
+每个 Workflow 必须有 [版本控制行为](/worker-versioning#versioning-behaviors)，可以是 `PINNED` 或 `AUTO_UPGRADE`。在 `@workflow.defn` 装饰器中为每个 Workflow 设置，或在 worker config 中使用 `default_versioning_behavior` 设置 Worker 级别默认值。
+
+```python
+from temporalio import workflow
+from temporalio.common import VersioningBehavior
+
+
+@workflow.defn(versioning_behavior=VersioningBehavior.PINNED)
+class MyWorkflow:
+    @workflow.run
+    async def run(self, input: str) -> str:
+        ...
+```
+
+有关配置选项、Lambda 调优默认值和可观测性的详细信息，请参阅
+[无服务器 Workers - Python SDK](/develop/python/workers/serverless-workers/aws-lambda)。
+
+</SdkTabs.Python>
+<SdkTabs.TypeScript>
+
+使用 `@temporalio/lambda-worker` 包。
+
+```typescript
+import { runWorker } from '@temporalio/lambda-worker';
+import * as activities from './activities';
+
+export const handler = runWorker({ deploymentName: 'my-app', buildId: 'build-1' }, (config) => {
+  config.workerOptions.taskQueue = 'my-task-queue';
+  config.workerOptions.workflowBundle = {
+    codePath: require.resolve('./workflow-bundle.js'),
+  };
+  config.workerOptions.activities = activities;
+  config.workerOptions.workerDeploymentOptions!.defaultVersioningBehavior = 'PINNED';
+});
+```
+
+使用带有预捆绑代码的 `workflowBundle` 而不是 `workflowsPath`，以避免 Lambda 冷启动时的 webpack 捆绑开销。
+
+每个 Workflow 必须声明 [版本控制行为](/worker-versioning#versioning-behaviors)，可以是 `AUTO_UPGRADE` 或 `PINNED`。在 Workflow 文件中使用 `setWorkflowOptions` 为每个 Workflow 设置，或在 configure 回调中使用 `defaultVersioningBehavior` 为所有 Workflow 设置默认值。
+
+有关配置选项、Lambda 调优默认值和可观测性的详细信息，请参阅
+[无服务器 Workers - TypeScript SDK](/develop/typescript/workers/serverless-workers/aws-lambda)。
+
+</SdkTabs.TypeScript>
+</SdkTabs>
+
+## 2. 部署 Lambda 函数 {#deploy-lambda-function}
+
+为 Lambda 运行时构建 Worker，将其打包为 zip，并部署到 AWS Lambda。
+
+### i. 构建和打包 {#build-and-package}
+
+<SdkTabs hideUnsupportedLanguages>
+<SdkTabs.Go>
+
+为 Lambda 的 Linux 运行时交叉编译：
+
+```bash
+GOOS=linux GOARCH=amd64 go build -tags lambda.norpc -o bootstrap ./worker
+```
+
+将二进制文件打包成 zip 文件：
+
+```bash
+zip function.zip bootstrap
+```
+
+</SdkTabs.Go>
+<SdkTabs.Python>
+
+将依赖项安装到本地目录以进行打包。使用 `--platform` 获取 Lambda 运行时的 Linux 兼容二进制文件：
+
+```bash
+pip install --target ./package --platform manylinux2014_x86_64 --only-binary=:all: temporalio
+```
+
+要包含 [OpenTelemetry 支持](/develop/python/workers/serverless-workers/aws-lambda#add-observability)，请安装 `temporalio[lambda-worker-otel]`。
+
+将依赖项和应用程序代码打包成 zip 文件：
+
+```bash
+cd package && zip -r ../function.zip . && cd ..
+zip function.zip lambda_function.py my_workflows.py my_activities.py
+```
+
+</SdkTabs.Python>
+<SdkTabs.TypeScript>
+
+构建 Workflow 捆绑包并编译项目：
+
+```bash
+npx ts-node src/scripts/build-workflow-bundle.ts
+npx tsc
+```
+
+安装生产依赖项并将所有内容打包成 zip：
+
+```bash
+npm install --omit=dev
+zip -r function.zip lib/ node_modules/ workflow-bundle.js
+```
+
+</SdkTabs.TypeScript>
+</SdkTabs>
+
+### ii. 部署 Lambda 函数 {#deploy-lambda-function-step}
+
+替换占位符值并运行以下命令以在您的 AWS 环境中创建 Lambda 函数。
+
+<SdkTabs hideUnsupportedLanguages>
+<SdkTabs.Go>
+
+```bash
+aws lambda create-function \
+  --function-name my-temporal-worker \
+  --runtime provided.al2023 \
+  --handler bootstrap \
+  --role <EXECUTION_ROLE_ARN> \
+  --zip-file fileb://function.zip \
+  --timeout 600 \
+  --memory-size 256 \
+  --environment '{"Variables":{"HOME":"/tmp","TEMPORAL_ADDRESS":"<your-temporal-address>:7233","TEMPORAL_NAMESPACE":"<your-namespace>","TEMPORAL_API_KEY":"<your-api-key>"}}'
+```
+
+| 参数          | 描述                                                                                     |
+| ------------- | --------------------------------------------------------------------------------------- |
+| `--function-name` | Lambda 函数名称。                                                                        |
+| `--runtime`       | Lambda 运行时。对于自定义 Go 二进制文件，使用 `provided.al2023`。                                 |
+| `--handler`       | 入口点二进制文件名。使用 `provided.al2023` 自定义运行时时必须为 `bootstrap`。 |
+
+</SdkTabs.Go>
+<SdkTabs.Python>
+
+```bash
+aws lambda create-function \
+  --function-name my-temporal-worker \
+  --runtime python3.13 \
+  --handler lambda_function.lambda_handler \
+  --role <EXECUTION_ROLE_ARN> \
+  --zip-file fileb://function.zip \
+  --timeout 600 \
+  --memory-size 256 \
+  --environment '{"Variables":{"TEMPORAL_ADDRESS":"<your-temporal-address>:7233","TEMPORAL_NAMESPACE":"<your-namespace>","TEMPORAL_API_KEY":"<your-api-key>"}}'
+```
+
+| 参数          | 描述                                                                                |
+| ------------- | ---------------------------------------------------------------------------------- |
+| `--function-name` | Lambda 函数名称。                                                                   |
+| `--runtime`       | Lambda 运行时。使用 `python3.13` 或其他支持的 Python 版本。                        |
+| `--handler`       | `module.function` 格式的入口点。必须指向 `run_worker` 返回的处理程序。 |
+
+</SdkTabs.Python>
+<SdkTabs.TypeScript>
+
+```bash
+aws lambda create-function \
+  --function-name my-temporal-worker \
+  --runtime nodejs22.x \
+  --handler lib/index.handler \
+  --role <EXECUTION_ROLE_ARN> \
+  --zip-file fileb://function.zip \
+  --timeout 600 \
+  --memory-size 256 \
+  --environment '{"Variables":{"HOME":"/tmp","TEMPORAL_ADDRESS":"<your-temporal-address>:7233","TEMPORAL_NAMESPACE":"<your-namespace>","TEMPORAL_API_KEY":"<your-api-key>"}}'
+```
+
+| 参数          | 描述                                                                               |
+| ------------- | --------------------------------------------------------------------------------- |
+| `--function-name` | Lambda 函数名称。                                                              |
+| `--runtime`       | Lambda 运行时。使用 `nodejs22.x` 或其他支持的 Node.js 版本（20+）。              |
+| `--handler`       | `module.export` 格式的入口点。必须指向 `runWorker` 导出的处理程序。 |
+
+</SdkTabs.TypeScript>
+</SdkTabs>
+
+以下参数适用于所有 SDK：
+
+| 参数                          | 描述                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--role`                     | Lambda [执行角色](https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html) 的 ARN，授予函数运行权限。受信任主体必须是 `lambda.amazonaws.com`。这与 Temporal 用于调用函数的角色不同（见[步骤 3](#configure-iam)）。该角色必须至少附加 [`AWSLambdaBasicExecutionRole`](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AWSLambdaBasicExecutionRole.html) 托管策略。 |
+| `--zip-file`                   | 打包部署 zip 的路径。                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `--timeout`                    | 调用截止时间（秒）。这是 AWS 终止 Lambda 调用前的最大运行时间。设置足够高，以便 Worker 启动、处理任务并[优雅关闭](/serverless-workers#worker-lifecycle)。                                                                                                                                                                                                                                                              |
+| `--memory-size`                | 分配给每次调用的内存（MB）。                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `TEMPORAL_ADDRESS`             | Temporal 前端地址（例如 `<namespace>.<account>.tmprl.cloud:7233`）。                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `TEMPORAL_NAMESPACE`           | Temporal Namespace。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `TEMPORAL_TASK_QUEUE`          | 任务队列名称。覆盖代码中设置的值。                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `TEMPORAL_TLS_CLIENT_CERT_PATH` | 用于 mTLS 认证的 TLS 客户端证书文件路径。                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `TEMPORAL_TLS_CLIENT_KEY_PATH`  | 用于 mTLS 认证的 TLS 客户端密钥文件路径。                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `TEMPORAL_API_KEY`             | API 密钥认证的 API 密钥。                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+
+无服务器 Worker 包在启动时自动读取环境变量和配置文件。有关支持的环境变量、配置文件格式和配置文件的完整列表，请参阅[环境配置](/develop/environment-configuration)。
+
+TLS 密钥和 API 密钥等敏感值应静态加密。请参阅 [AWS 文档](https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars-encryption.html) 了解选项。
+
+要使用新代码更新现有函数：
+
+```bash
+aws lambda update-function-code \
+  --function-name my-temporal-worker \
+  --zip-file fileb://function.zip
+```
+
+:::caution Lambda 版本控制最佳实践
+
+在 Worker 代码中的每个 build ID 与 [Lambda 函数版本](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html) 之间创建 1:1 映射。如果您使用未版本化的 Lambda，在不同时创建新的 Worker Deployment Version 的情况下，不要更改 Worker 代码中的 Build Id。
+
+:::
+
+## 3. 配置 IAM 以进行 Temporal 调用（仅限 Cloud）{#configure-iam}
+
+本节适用于 Temporal Cloud。对于自托管 Temporal Service 部署，请参阅 [自托管设置](/production-deployment/worker-deployments/serverless-workers/self-hosted-setup#create-invocation-role) 了解使用不同 CloudFormation 模板的 IAM 配置。
+
+Temporal 需要调用 Lambda 函数的权限。Temporal 服务器假设您 AWS 账户中的 IAM 角色来调用 `lambda:InvokeFunction`。角色上的信任策略包含 External ID 条件以防止[混淆代理](https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html)攻击。
+
+部署以下 CloudFormation 模板以创建调用角色及其权限。
+[下载模板](/files/temporal-cloud-serverless-worker-role.yaml)。
+
+| 参数                | 描述                                                                                                                                                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AssumeRoleExternalId` | 您选择的字符串，用于防止[混淆代理](https://docs.aws.amazon.com/IAM/latest/UserGuide/confused-deputy.html)攻击。可以是任何值。在创建 Worker Deployment Version 时使用相同的值。 |
+| `LambdaFunctionARNs`   | Temporal 可调用的 Lambda 函数 ARN 的逗号分隔列表。一个角色可以授权多个 Worker Lambda。                                                                                             |
+| `RoleName`            | 创建的 IAM 角色的基础名称。默认为 `Temporal-Cloud-Serverless-Worker`。                                                                                                                                |
+
+<details>
+<summary>CloudFormation 模板</summary>
+
+```yaml
+# CloudFormation template for creating an IAM role that Temporal Cloud can assume to invoke Lambda functions.
+AWSTemplateFormatVersion: '2010-09-09'
+Description:
+  Creates an IAM role that Temporal Cloud can assume to invoke multiple Lambda functions for Serverless Workers.
+
+Parameters:
+  AssumeRoleExternalId:
+    Type: String
+    Description: A string you choose. Can be any value.
+    AllowedPattern: '[a-zA-Z0-9_+=,.@-]*'
+    MinLength: 5
+    MaxLength: 45
+
+  LambdaFunctionARNs:
+    Type: CommaDelimitedList
+    Description: >-
+      Comma-separated list of Lambda function ARNs to invoke (e.g.,
+      arn:aws:lambda:us-west-2:123456789012:function:worker-1,arn:aws:lambda:us-west-2:123456789012:function:worker-2)
+
+  RoleName:
+    Type: String
+    Default: 'Temporal-Cloud-Serverless-Worker'
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: 'Temporal Cloud Configuration'
+        Parameters:
+          - AssumeRoleExternalId
+      - Label:
+          default: 'Lambda Configuration'
+        Parameters:
+          - LambdaFunctionARNs
+          - RoleName
+    ParameterLabels:
+      AssumeRoleExternalId:
+        default: 'External ID'
+      LambdaFunctionARNs:
+        default: 'Lambda Function ARNs (comma-separated list)'
+      RoleName:
+        default: 'IAM Role Name'
+
+Resources:
+  TemporalCloudServerlessWorker:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${RoleName}-${AWS::StackName}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS:
+                [
+                  arn:aws:iam::902542641901:role/wci-lambda-invoke,
+                  arn:aws:iam::160190466495:role/wci-lambda-invoke,
+                  arn:aws:iam::819232936619:role/wci-lambda-invoke,
+                  arn:aws:iam::829909441867:role/wci-lambda-invoke,
+                  arn:aws:iam::354116250941:role/wci-lambda-invoke,
+                ]
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                'sts:ExternalId': [!Ref AssumeRoleExternalId]
+      Description: 'The role Temporal Cloud uses to invoke Lambda functions for Serverless Workers'
+      MaxSessionDuration: 3600 # 1 hour
+
+  TemporalCloudLambdaInvokePermissions:
+    Type: AWS::IAM::Policy
+    DependsOn: TemporalCloudServerlessWorker
+    Properties:
+      PolicyName: 'Temporal-Cloud-Lambda-Invoke-Permissions'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - lambda:InvokeFunction
+              - lambda:GetFunction
+            Resource: !Ref LambdaFunctionARNs
+      Roles:
+        - !Sub '${RoleName}-${AWS::StackName}'
+
+Outputs:
+  RoleARN:
+    Description: The ARN of the IAM role created for Temporal Cloud
+    Value: !GetAtt TemporalCloudServerlessWorker.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-RoleARN'
+
+  RoleName:
+    Description: The name of the IAM role
+    Value: !Ref RoleName
+
+  LambdaFunctionARNs:
+    Description: The Lambda function ARNs that can be invoked
+    Value: !Join [', ', !Ref LambdaFunctionARNs]
+```
+
+</details>
+
+部署模板：
+
+```bash
+aws cloudformation create-stack \
+  --stack-name <STACK_NAME> \
+  --template-body file://temporal-cloud-serverless-worker-role.yaml \
+  --parameters \
+    ParameterKey=AssumeRoleExternalId,ParameterValue=<EXTERNAL_ID> \
+    ParameterKey=LambdaFunctionARNs,ParameterValue='"<LAMBDA_FUNCTION_ARN>"' \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --region <AWS_REGION>
+```
+
+堆栈创建完成后，从堆栈输出中检索 IAM 角色 ARN：
+
+```bash
+aws cloudformation describe-stacks --stack-name <STACK_NAME> --query 'Stacks[0].Outputs[?OutputKey==`RoleARN`].OutputValue' --output text --region <AWS_REGION>
+```
+
+在 Worker Deployment Version 的计算配置中使用此角色 ARN。
+
+## 4. 创建 Worker Deployment Version {#create-worker-deployment-version}
+
+使用指向 Lambda 函数的计算提供商创建 [Worker Deployment Version](/production-deployment/worker-deployments/worker-versioning)。计算配置告诉 Temporal 如何调用您的 Worker：提供商类型 (`aws-lambda`)、Lambda 函数 ARN 和要假设的 IAM 角色。部署名称和 build ID 必须与您 Worker 代码中的值匹配。
+
+您可以使用 Temporal UI 或 Temporal CLI 创建版本。
+
+<Tabs groupId="create-version-approach">
+<TabItem value="ui" label="Temporal UI">
+
+1. 在 Temporal UI 中，打开您的 Namespace。
+2. 在左侧窗格中，选择 **Workers**。
+3. 点击右上角的 **Create Worker Deployment**。
+4. 在 **Configuration** 下，输入 **Name** 和 **Build ID**。这些必须与您 Worker 代码中的 `DeploymentName` 和 `BuildID` 匹配。
+5. 在 **Compute** 下，选择 **AWS Lambda** 并提供：
+   - **Lambda ARN**：您的 Lambda 函数的 ARN。
+   - **IAM Role ARN**：Temporal 假设用于调用 Lambda 函数的 IAM 角色 ARN。这是[步骤 3](#configure-iam) CloudFormation 堆栈的输出中的角色 ARN。这不是[步骤 2](#deploy-lambda-function) 中的 Lambda 执行角色或您自己的 IAM 用户/角色。
+   - **External ID**：您传递给 CloudFormation 模板的相同值。
+6. 点击 **Save**。
+
+通过 UI 创建版本时，该版本会自动设置为 current。跳至[验证部署](#verify-deployment)。
+
+</TabItem>
+<TabItem value="cli" label="Temporal CLI">
+
+使用 CLI 进行手动设置、shell 脚本和 CI/CD 管道。通过 CLI 创建版本时，您需要作为单独步骤[将版本设置为 current](#set-current-version)。
+
+首先，如果 Worker Deployment 尚不存在，请创建它：
+
+```bash
+temporal worker deployment create \
+  --namespace <YOUR_NAMESPACE> \
+  --name my-app
+```
+
+然后使用计算提供商配置创建版本：
+
+```bash
+temporal worker deployment create-version \
+  --namespace <YOUR_NAMESPACE> \
+  --deployment-name my-app \
+  --build-id build-1 \
+  --aws-lambda-function-arn <LAMBDA_FUNCTION_ARN> \
+  --aws-lambda-assume-role-arn <INVOCATION_ROLE_ARN> \
+  --aws-lambda-assume-role-external-id <EXTERNAL_ID>
+```
+
+| 标志                                   | 描述                                                                                                                                                                                                                                         |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--deployment-name`                    | Worker Deployment 名称。必须与您 Worker 代码中的 `DeploymentName` 匹配。                                                                                                                                                                        |
+| `--build-id`                           | Worker Deployment Version build ID。必须与您 Worker 代码中的 `BuildID` 匹配。                                                                                                                                                                 |
+| `--aws-lambda-function-arn`            | Temporal 为此版本调用的 Lambda 函数的 ARN。                                                                                                                                                                                     |
+| `--aws-lambda-assume-role-arn`         | Temporal 假设用于调用函数的 IAM 角色。这是[步骤 3](#configure-iam) CloudFormation 堆栈的 `RoleARN` 输出。这不是[步骤 2](#deploy-lambda-function) 中的 Lambda 执行角色或您自己的 IAM 用户/角色。 |
+| `--aws-lambda-assume-role-external-id` | 在 IAM 角色信任策略中配置的 External ID。                                                                                                                                                                                              |
+
+</TabItem>
+</Tabs>
+
+要验证 Temporal 可以访问您的 Lambda 函数，请转到 **Workers** > **Deployments** > 选择您的部署 > 打开 **Actions** 菜单并点击 **Validate Connection**。这会检查 Temporal 是否可以假设 IAM 角色并调用函数。
+
+## 5. 将版本设置为 current {#set-current-version}
+
+如果您通过 Temporal UI 创建了版本，该版本已经是 current，您可以跳过此步骤。
+
+如果您使用 CLI，请将版本设置为 current。没有此步骤，任务队列上的任务将不会路由到该版本，Temporal 也不会调用 Lambda 函数。
+
+```bash
+temporal worker deployment set-current-version \
+  --deployment-name my-app \
+  --build-id build-1
+```
+
+## 6. 验证部署 {#verify-deployment}
+
+在同一任务队列上启动一个 Workflow，以确认 Temporal 调用了您的 Lambda Worker。
+
+```bash
+temporal workflow start \
+  --task-queue my-task-queue \
+  --type MyWorkflow \
+  --input '"Hello, serverless!"'
+```
+
+当任务落在没有活动轮询器的任务队列上时，Temporal 检测到计算提供商配置并调用您的 Lambda 函数。Worker 启动，连接到 Temporal，获取任务并处理。
+
+您可以通过检查以下内容来验证调用：
+
+- **Temporal UI：** Workflow 执行应在事件历史中显示任务完成。
+- **AWS CloudWatch Logs：** Lambda 函数的日志组 (`/aws/lambda/my-temporal-worker`) 应显示调用日志，其中包含 Worker 启动、任务处理和优雅关闭。
+
+如果 Workflow 没有进展或 Lambda 未被调用，请参阅[无服务器 Workers 故障排除](/troubleshooting/serverless-workers)。

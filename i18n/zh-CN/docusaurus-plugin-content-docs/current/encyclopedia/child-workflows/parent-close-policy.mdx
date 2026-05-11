@@ -1,0 +1,61 @@
+---
+id: parent-close-policy
+title: 父关闭策略
+sidebar_label: 父关闭策略
+description: 了解父子工作流关系，包括何时使用子工作流和父关闭策略。
+slug: /parent-close-policy
+toc_max_heading_level: 4
+keywords:
+  - child workflow execution
+  - temporal workflow management
+  - parent close policy
+  - workflow execution scalability
+  - temporal SDK child workflow
+  - manage workflows with temporal
+  - workflow partitioning
+  - asynchronous child workflows
+  - child workflow serialization
+  - temporal namespace workflows
+  - child vs activity execution
+  - workflow periodic execution
+  - temporal SDK guides
+  - parent workflow termination
+  - child workflow best practices
+tags:
+  - Concepts
+  - Child Workflows
+  - Parent Close Policy
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+本页面讨论[父关闭策略](#parent-close-policy)。
+
+## 什么是父关闭策略？ {#parent-close-policy}
+
+父关闭策略决定如果父工作流执行变为关闭状态（已完成、失败或超时），子工作流执行会发生什么。
+
+- [如何使用 Go SDK 设置父关闭策略](/develop/go/workflows/child-workflows#parent-close-policy)
+- [如何使用 Java SDK 设置父关闭策略](/develop/java/workflows/child-workflows#parent-close-policy)
+- [如何使用 PHP SDK 设置父关闭策略](/develop/php/workflows/child-workflows#parent-close-policy)
+- [如何使用 Python SDK 设置父关闭策略](/develop/python/workflows/child-workflows#parent-close-policy)
+- [如何使用 TypeScript SDK 设置父关闭策略](/develop/typescript/workflows/child-workflows#parent-close-policy)
+- [如何使用 .NET SDK 设置父关闭策略](/develop/dotnet/workflows/child-workflows#parent-close-policy)
+- [如何使用 Rust SDK 设置父关闭策略](/develop/rust/workflows/child-workflows#parent-close-policy)
+
+有三个可能的值：
+
+- **放弃：** 子工作流执行不受影响。
+- **请求取消：** 取消请求被发送到子工作流执行。
+- **终止**（默认）：子工作流执行被强制终止。
+
+[`ParentClosePolicy`](https://github.com/temporalio/api/blob/c1f04d0856a3ba2995e92717607f83536b5a44f5/temporal/api/enums/v1/workflow.proto#L44) proto 定义。
+
+每个子工作流执行可以有自己的父关闭策略。此策略仅适用于子工作流执行，否则无效。
+
+<CaptionedImage
+    src="/diagrams/parent-close-policy.svg"
+    title="Parent Close Policy entity relationship"
+    />
+
+您可以为每个子设置策略，这意味着您可以选择不传播基于每个子的终止/取消。这对于异步启动子工作流很有用（请参阅[相关问题](https://community.temporal.io/t/best-way-to-create-an-async-child-workflow/114)或相应的 SDK 文档）。

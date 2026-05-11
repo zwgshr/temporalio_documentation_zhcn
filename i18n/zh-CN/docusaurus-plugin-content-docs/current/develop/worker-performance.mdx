@@ -1,0 +1,472 @@
+---
+id: worker-performance
+title: Worker 性能
+description: 通过微调 maxConcurrentWorkflowTaskExecutionSize、Worker Cache 选项和 Poll Success Rate 优化 Temporal SDK 性能。确保平衡的 Worker 资源并监控指标以获得最佳结果。
+sidebar_label: Worker 性能
+toc_max_heading_level: 3
+tags:
+  - Workers
+  - Performance
+---
+
+import { CaptionedImage } from '@site/src/components';
+import { LANGUAGE_TAB_GROUP, getLanguageLabel } from '@site/src/constants/languageTabs';
+import SdkTabs from '@site/src/components';
+
+本页面记录了驱动 Worker 舰队效率的指标和配置。它提供了性能指标系列、Worker 配置选项、任务队列信息、积压计数、任务速率以及如何评估 Worker 可用性的覆盖范围。本内容涵盖了查询任务队列信息的实用方法，以及调整 Worker 和任务队列处理的策略，以便您有效地管理资源。
+
+:::info
+
+本页上的所有指标都带有 `temporal_` 前缀。
+例如，`worker_task_slots_available` 在使用时实际上是 `temporal_worker_task_slots_available`。
+省略的前缀使名称更具可读性和描述性。
+
+:::
+
+## Worker 性能概念 {#worker-performance-concepts}
+
+Worker 的性能特征受以下元素影响，但不仅限于这些元素。
+
+### 任务槽 {#slots}
+
+**Worker 任务槽**代表 Temporal Worker 执行单个并发任务的能力。槽对于管理 Temporal 应用程序中 Worker 的工作负载和性能至关重要。它们用于 Workflow 和活动任务。当 Worker 开始处理任务时，它占用一个槽。可用槽的数量直接影响 Worker 可以同时处理的任务数量。
+
+### 槽供应商 {#slot-suppliers}
+
+**槽供应商**定义了一种策略，为 Worker 提供槽，增加或减少 Worker 的槽计数。供应商决定何时可以开始新任务。每个供应商管理一种槽类型。有用于活动、工作流、Nexus 或本地活动任务的槽类型。可用槽决定 Worker 是否愿意轮询并执行该类型的新任务。
+
+槽供应商策略包括手动分配固定槽计数和基于资源平衡的"自动调谐器"分配。基于资源的供应商根据 CPU 和内存使用情况调整槽计数。可用的槽供应商包括：
+
+- **固定大小槽供应商**：
+  发放最多预设限制的槽。
+  当您清楚了解任务将要消耗的资源数量，并且可以轻松确定同时应运行数量的上限时，这很有用。
+  当您需要最佳性能时，请查看您的硬件和环境特征。
+  这些信息让您计算适当的固定大小限制。
+  评估您可以在不超订或遇到内存不足条件（"OOMing"）的情况下支持的最大槽数。
+  将该值与固定大小供应商一起使用可提供最低开销的最佳结果。
+
+- **基于资源的槽供应商**：
+  根据实时 CPU 和内存使用情况发放槽。
+  您为 CPU 和内存设置目标利用率，槽供应商尝试达到这些值而在负载下不超过它们。
+  基于资源的供应商将考虑容器化环境中强加的内存限制。
+  它会根据当前系统资源动态调整不同任务类型的可用槽数。
+
+:::info
+
+在容器化环境中运行时，所有 SDK 都使用 cgroups 进行 CPU 和内存核算。CPU 在容器级别进行核算。
+
+:::
+
+- **自定义槽供应商**：
+  根据您定义的自定义逻辑发放槽。
+  当您需要完全控制 Worker 接受和执行任务的时间时，请使用此方法。
+  有关实现详细信息，请参阅[实现自定义槽供应商](#custom-slot-implementation)。
+
+:::caution
+
+- 您无法保证基于资源的供应商的目标永远不会被超过。
+  任务期间消耗的资源无法事先知道。
+
+- 在选择之前，请阅读[选择适当的槽供应商类型](#choosing-slot-supplier-types)。
+
+- Worker tuners 取代了现有的 `maxConcurrentXXXTask` 样式 Worker 选项。
+  同时使用两种样式会导致 Worker 初始化时出错。
+
+:::
+
+### Worker 调优 {#worker-tuning}
+
+Worker 调优是定义 Worker 不同任务槽的自定义槽供应商以微调其性能的过程。
+您使用称为 **Worker tuners** 的特殊类型，将槽供应商分配给各种任务类型，包括 Worker、活动、Nexus 和本地活动任务。
+
+有关如何配置和使用 Worker tuners 的更多信息，请参阅 [Worker 运行时性能调优](#worker-performance-tuning)。
+
+:::caution
+
+Worker tuners 取代了现有的 `maxConcurrentXXXTask` 样式 Worker 选项。
+同时使用两种样式会导致 Worker 初始化时出错。
+
+:::
+
+### 任务轮询器
+
+Worker 的 **任务轮询器** 在 Temporal 架构中发挥着关键作用，通过高效地获取工作来支持 Worker，以支持可扩展的弹性工作流执行。
+轮询器创建到 Temporal Service 的长轮询连接，并主动轮询任务队列以获取要处理的任务。当任务轮询器接收任务时，它将任务交付给适当的执行器槽进行 processing。
+
+Temporal SDK 实现支持 *轮询器自动扩展*，它根据给定数量的 worker 和任务积压的大小动态调整正在使用的轮询器数量，以最大化吞吐量。
+Temporal 建议在大多数用例中使用轮询器自动扩展，因为为工作负载手动设置过多或过少的轮询器会导致性能下降。
+要配置轮询器自动扩展，请参阅[配置轮询器选项](#configuring-poller-options) 和每个 Temporal SDK 的示例。
+
+### 急切任务执行
+
+:::caution
+eager start 不遵守 Worker versioning。eager 启动的工作流可以在任何可用的本地 Worker 上运行，即使该 Worker 不是其 Worker 部署的 Current 或 Ramping 版本。
+:::
+
+作为延迟优化，活动和工作流任务可以在适当的情况下在本地 Worker 中急切启动。
+
+#### 急切活动启动
+
+如果处理工作流任务的 Worker 也注册了被调用的活动定义，则可能会自动发生急切活动启动。
+如果是这样，它可能会为活动执行保留一个活动槽，并且服务器可能会以活动任务响应工作流任务完成，以便 Worker 立即执行。
+
+#### 急切工作流启动
+
+:::tip 支持、稳定性和依赖信息
+
+急切工作流启动在 Go、Java、Python 和 .NET SDK 中处于[公开预览版](/evaluate/development-production-features/release-stages#public-preview)。
+急切工作流启动已为所有 Temporal Cloud 用户和自托管 Temporal Server 1.29.0+ 启用。无需额外配置或访问请求。但是，在启动每个工作流时必须将 Request-Eager-Start 设置为 true 才能使用急切工作流启动。
+
+:::
+
+急切工作流启动减少了启动工作流执行所需的延迟。
+它适用于使用本地活动与外部服务交互的短生命周期工作流，特别是在这些交互在第一个工作流任务中启动且工作流部署在 Temporal Server 附近以最小化网络延迟时。
+
+此功能对于具有"快乐路径"的工作流特别有益，该路径必须在毫秒内开始外部交互，同时仍依赖 Temporal 的服务器驱动重试和补偿机制来确保故障场景中的可靠性。
+
+**快速开始**
+
+急切工作流启动需要启动器和 Worker 共享位于同一进程中的客户端，并在启动工作流调用中将 `request_eager_start`（或类似名称）设置为 true。
+当设置后，如果 Worker 有可用的工作流任务槽且工作流定义已注册，Worker 可以在不首先往返 Temporal Server 的情况下在本地执行工作流的第一个任务。
+这在与第一个工作流任务中执行的本地活动结合时最有用，因为其他需要等待某些内容的工作流 API 调用将强制往返。
+
+:::tip 资源
+
+- [Go SDK - 代码示例](https://github.com/temporalio/samples-go/tree/main/eager-workflow-start)
+- [Java SDK - 代码示例](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/hello/HelloEagerWorkflowStart.java)
+- Python SDK - 在调用 `start_workflow` 或 `execute_workflow` 时使用 `request_eager_start`
+- .NET SDK - 在启动工作流时在 `WorkflowOptions` 中使用 `RequestEagerStart`
+- [博客：通过急切工作流启动改善延迟](https://temporal.io/blog/improving-latency-with-eager-workflow-start)
+
+:::
+
+**它是如何工作的**
+
+启动工作流的传统方式通过在启动器程序和工作器之间共享任务队列名称来解耦它们，类似于发布/订阅模式。
+这有许多优点：例如，我们可以可靠地调度没有运行 Worker 的工作流执行，或将 Worker 和工作流实现与启动器应用程序分离并独立托管它们。
+
+但解耦也使得优化延迟变得更加困难。
+相反，当**启动器和 Worker 位于同一进程中**并且彼此了解时，它们可以绕过服务器进行交互，节省一些时间密集型操作。
+
+<CaptionedImage
+    src="/img/develop/worker-performance/eager-workflow-start-flow.png"
+    title="Eager Workflow Start"
+/>
+
+上图显示了急切工作流启动的工作原理：
+
+1. 该过程从启动器在启动工作流选项中将 `request_eager_start`（或类似名称）设置为 true 开始。
+2. SDK 将尝试找到一个愿意执行第一个工作流任务的本地 Worker，并为其保留一个执行槽。
+3. 如果成功，SDK 将向服务器提供一个提示，表明新工作流首选 eager 模式。
+4. 服务器不仅在历史记录中注册工作流的开始，还同时将第一个工作流任务分配给启动器，全部在同一个数据库更新中。
+5. 第一个任务包含在服务器响应中，不需要匹配步骤。
+6. SDK 从响应中提取任务，并将其分派给本地 worker。
+
+为了从错误中恢复，急切工作流启动会回退到非急切路径。例如，当第一个任务被急切返回但本地 Worker 在处理任务时失败或超时时，服务器会在 WorkflowTaskTimeout 后非急切地重试此任务。
+
+## 在 UI 中可视化 Worker {#visualize-workers}
+
+Temporal SDK 包含一个 Worker 进程的心跳，该心跳被发送到服务器，携带诸如可用任务槽、CPU 使用率和 Worker 配置等信息。服务器通过 API 公开这些数据，在 Temporal UI 中显示 Worker 详细信息。通过选择左侧导航菜单中的 Worker 来查看所有运行中的 Worker 列表。通过在工作流详情页面中选择 Worker 选项卡，查看分配给工作流任务队列的 Worker 列表并检查 Worker 详情，以排查处理延迟的工作流。
+
+此功能需要 Temporal Server 1.30 或更高版本以及 API 版本 1.62 或更高版本，也可在 Temporal Cloud 中使用。需要 Worker 心跳；请参阅[管理 Worker 心跳](/cloud/worker-health#manage-worker-heartbeating) 获取最低 SDK 版本。
+
+## 调优的性能指标 {#metrics}
+
+Temporal SDK 从 Temporal Client 使用和 Worker 进程中发出指标。性能调优使用三个重要的 SDK 指标组：
+
+### 槽可用性指标
+
+Temporal 的 [`worker_task_slots_available`](/references/sdk-metrics#worker_task_slots_available) 和 `worker_task_slots_used` 仪表可以报告当前可用且未被 Worker 类型占用的执行"槽"数量。
+使用 `worker_type=WorkflowWorker` 标记工作流任务 Worker，或使用 `worker_type=ActivityWorker` 标记活动 Worker。
+
+:::tip
+
+与 `worker_task_slots_used` 不同，`worker_task_slots_available` 只能与固定大小槽供应商一起使用，不能与基于资源的槽供应商一起使用。
+
+:::
+
+### 延迟指标
+
+Temporal 提供两个延迟计时器：用于工作流任务的 [`workflow_task_schedule_to_start_latency`](/references/sdk-metrics#workflow_task_schedule_to_start_latency) 和用于活动的 [`activity_schedule_to_start_latency`](/references/sdk-metrics#activity_schedule_to_start_latency)。
+计划到开始延迟是从任务被调度（即放入队列）到 Worker 开始（即从任务队列中拾取）处理该任务的时间。
+这些指标有助于确保任务从队列中及时处理。
+有关 `schedule_to_start` 超时和延迟的更多信息，请参阅[计划到开始超时](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout)。
+
+### 缓存指标
+
+[`sticky_cache_size`](/references/sdk-metrics#sticky_cache_size) 和 [`workflow_active_thread_count`](/references/sdk-metrics#workflow_active_thread_count) 指标报告工作流缓存的大小和缓存的工作流线程数。
+
+## Worker 性能选项 {#configuration}
+
+每个 Worker 都可以通过在实例化时提供自定义 Worker 选项（`WorkerOptions`）进行配置。
+选项特定于单个 Worker，不影响舰队中的其他成员。
+
+### 执行器槽选项
+
+`maxConcurrentWorkflowTaskExecutionSize` 和 `maxConcurrentActivityExecutionSize` 选项定义 Worker 可用的工作流任务和活动任务槽的总数。
+
+:::caution
+
+- Worker tuners 取代了现有的 `maxConcurrentXXXTask` 样式 Worker 选项。
+  同时使用两种样式会导致 Worker 初始化时出错。
+
+:::
+
+### 配置轮询器选项
+
+#### 推荐方法
+
+Temporal SDK 支持轮询器自动扩展，它根据需要自动选择适当数量的轮询器。使用此功能可以更有效地使用轮询器、改善吞吐量和计划到开始延迟改进。您可以通过将 `*_task_poller_behavior` 选项设置为 `PollerBehaviorAutoscaling` 来启用此功能。名称可能因 SDK 而异。有关启用轮询器自动扩展的特定示例，请参阅下面的 SDK 示例部分。轮询器自动扩展将在未来版本的 Temporal SDK 中成为默认配置。
+
+:::tip
+
+`PollerBehaviorAutoscaling` 仅在 Temporal Server v1.28.0 及更高版本中启用。
+
+:::
+
+#### 手动配置
+
+有选项可手动配置最小、最大和初始轮询器计数，但不建议为生产用例手动设置这些值。要手动设置这些值，以下选项可用：
+
+- `maxConcurrentWorkflowTaskPollers`（在 JavaSDK 中：`workflowPollThreadCount`）
+- `maxConcurrentActivityTaskPollers`（在 JavaSDK 中：`activityPollThreadCount`）
+
+这些选项分别定义对工作流和活动任务队列执行轮询请求的轮询器的最大数量。
+
+#### SDK 示例
+
+<SdkTabs>
+<SdkTabs.Go>
+[Go SDK 文档](https://pkg.go.dev/go.temporal.io/sdk/worker#PollerBehaviorAutoscalingOptions)
+```go
+w := worker.New(c, "my-task-queue", worker.Options{
+  WorkflowTaskPollerBehavior: worker.NewPollerBehaviorAutoscaling(worker.PollerBehaviorAutoscalingOptions{}),
+  ActivityTaskPollerBehavior: worker.NewPollerBehaviorAutoscaling(worker.PollerBehaviorAutoscalingOptions{}),
+  NexusTaskPollerBehavior: worker.NewPollerBehaviorAutoscaling(worker.PollerBehaviorAutoscalingOptions{}),
+})
+```
+</SdkTabs.Go>
+<SdkTabs.Java>
+[Java SDK 文档](https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/worker/tuning/PollerBehaviorAutoscaling.html)
+```java
+public class WorkerExample {
+    public static void main(String[] args) {
+        WorkflowServiceStubs service = WorkflowServiceStubs.newLocalServiceStubs();
+        WorkflowClient client = WorkflowClient.newInstance(service);
+        WorkerFactory factory = WorkerFactory.newInstance(client);
+        WorkerOptions workerOptions = WorkerOptions.newBuilder()
+            .setWorkflowTaskPollersBehavior(new PollerBehaviorAutoscaling())
+            .setActivityTaskPollersBehavior(new PollerBehaviorAutoscaling())
+            .setNexusTaskPollersBehavior(new PollerBehaviorAutoscaling())
+            .build();
+
+        Worker worker = factory.newWorker("my-task-queue", workerOptions);
+    }
+}
+```
+</SdkTabs.Java>
+<SdkTabs.Python>
+[Python SDK 文档](https://python.temporal.io/temporalio.worker.PollerBehaviorAutoscaling.html)
+```python
+worker = Worker(
+    client,
+    task_queue="my-task-queue",
+    workflows=[MyWorkflow],
+    activities=[my_activity],
+    
+    workflow_task_poller_behavior=PollerBehaviorAutoscaling(),
+    activity_task_poller_behavior=PollerBehaviorAutoscaling(),
+    nexus_task_poller_behavior=PollerBehaviorAutoscaling(),
+)
+```
+</SdkTabs.Python>
+<SdkTabs.TypeScript>
+[TypeScript SDK 文档](https://typescript.temporal.io/api/interfaces/proto.temporal.api.sdk.v1.WorkerConfig.IAutoscalingPollerBehavior)
+```ts
+const worker = await Worker.create({
+  connection,
+  taskQueue: 'my-task-queue',
+  workflowsPath: require.resolve('./workflows'),
+  activities,
+  
+  workflowTaskPollerBehavior: PollerBehavior.autoscaling(),
+  activityTaskPollerBehavior: PollerBehavior.autoscaling(),
+  nexusTaskPollerBehavior: PollerBehavior.autoscaling(),
+});
+```
+</SdkTabs.TypeScript>
+<SdkTabs.DotNet>
+[DotNet SDK 文档](https://dotnet.temporal.io/api/Temporalio.Worker.Tuning.PollerBehavior.Autoscaling.html)
+```csharp
+using var worker = new TemporalWorker(
+    client,
+    new TemporalWorkerOptions("my-task-queue")
+    {
+        WorkflowTaskPollerBehavior = new PollerBehavior.Autoscaling(),
+        ActivityTaskPollerBehavior = new PollerBehavior.Autoscaling(),
+        NexusTaskPollerBehavior = new PollerBehavior.Autoscaling(),
+    }
+    .AddWorkflow<MyWorkflow>()
+    .AddActivity(MyActivities.MyActivity)
+);
+```
+</SdkTabs.DotNet>
+<SdkTabs.Ruby>
+[Ruby SDK 文档](https://ruby.temporal.io/Temporalio/Worker/PollerBehavior/Autoscaling.html)
+```ruby
+worker = Temporalio::Worker.new(
+  client,
+  'my-task-queue',
+  workflows: [MyWorkflow],
+  activities: [MyActivity],
+  
+  workflow_task_poller_behavior: Temporalio::Worker::PollerBehavior::Autoscaling.new,
+  activity_task_poller_behavior: Temporalio::Worker::PollerBehavior::Autoscaling.new,
+  nexus_task_poller_behavior: Temporalio::Worker::PollerBehavior::Autoscaling.new,
+)
+
+```
+
+</SdkTabs.Ruby>
+</SdkTabs>
+
+### 缓存选项（Java SDK）{#cache-options}
+
+工作流缓存是在单个主机上的所有 Worker 之间创建和共享的。
+它旨在限制每个主机/进程使用的缓存资源。这些选项在 `WorkerFactoryOptions` 上定义：
+
+- `WorkerFactoryOptions#workflowCacheSize` 定义缓存工作流执行的最大数量。
+  每个缓存的工作流至少包含一个工作流线程及其资源（内存等）。
+- `maxWorkflowThreadCount` 定义可能同时存在的最大工作流线程数。
+
+这些缓存选项限制内存工作流缓存的资源消耗。工作流缓存选项在所有 Worker 之间共享，因为工作流缓存与整个主机的资源消耗紧密集成。这包括内存和总线程数，应该在每个主机/JVM 上限制。
+
+对于 Go，使用 [`SetStickyWorkflowCacheSize`](https://pkg.go.dev/go.temporal.io/sdk/worker#SetStickyWorkflowCacheSize)。对于 Python，使用 `max_cached_workflows` Worker 选项。
+
+### "大值"的缺点
+
+当您"到处使用大值"时存在缺点。与任何多线程系统一样，在没有使用 SDK 和系统指标进行监控的情况下指定过大的值会导致持续的资源争用/窃取
+这会降低系统总吞吐量并增加延迟抖动。
+
+### 不变式（仅 JavaSDK）{#invariants}
+
+这些属性对于 Worker 的配置应始终为真。
+
+在调整 Worker 设置后执行此健全性检查。
+
+1. `workflowCacheSize` 应该 ≤ `maxWorkflowThreadCount`。每个工作流至少有一个工作流线程。
+2. `maxConcurrentWorkflowTaskExecutionSize` 应该 ≤ `maxWorkflowThreadCount`。比工作流缓存大小更多的 Worker 槽将导致执行器之间的资源争用/窃取和不可预测的延迟。建议 `maxWorkflowThreadCount` 至少是 `maxConcurrentWorkflowTaskExecutionSize` 的 2 倍。
+3. `maxConcurrentWorkflowTaskPollers` 应该显著 ≤ `maxConcurrentWorkflowTaskExecutionSize`。并且 `maxConcurrentActivityTaskPollers` 应该显著 ≤ `maxConcurrentActivityExecutionSize`。轮询器的数量应始终低于执行器的数量。
+
+## Worker 运行时性能调优 {#worker-performance-tuning}
+
+Worker 调优管理槽供应商的分配。
+**Worker Tuner** 实例存在于每个 Worker，为不同槽类型（活动、工作流、Nexus 或本地活动任务）提供槽供应商。
+调谐器为每个槽类型分配不同的供应商。
+例如，它可能为工作流提供固定分配槽供应商，并为活动使用基于资源的供应商。
+
+### 选择槽供应商类型 {#choosing-slot-supplier-types}
+
+Temporal 提供三种类型的槽供应商：固定分配、基于资源和自定义。
+以下是根据您的系统要求和工作负载特征选择最佳方法的方法。
+
+在选择固定分配还是基于资源的供应商时，请考虑：
+
+- 工作流任务对 CPU 的需求最小，通常不消耗太多内存。
+  它们非常适合固定大小的槽供应商。
+- 当非常低的任务完成延迟和最大吞吐量很重要时，避免使用基于资源的自动调谐槽供应商。
+- 将自动调谐基于资源的槽供应商保留用于工作负载，其资源使用模式您不完全了解且不想了解的部署。它可以为您不想分析的工作负载提供**足够好**的性能。
+
+对于每个任务资源需求可变或非常高的情况，应依赖固定大小供应商和手动调优。基于资源的调谐器永远无法像配置适当的固定大小调谐器那样出色，但可以在不需要分析的情况下提供合理的性能。
+
+以下用例非常适合基于资源的自动调谐槽供应商：
+
+- **您希望以最小的努力获得可接受的性能**：
+  基于资源的供应商可以在不需要分析工作负载的情况下提供合理的性能。它们可能是开始新工作负载的好方法。如果工作负载变得非常性能敏感，我们建议您分析它并选择适当的固定大小数字。
+- **每项任务消耗低且波动的工作负载**：
+  当每个任务消耗很少资源但可能运行（相对）很长时间时，基于资源的供应商工作得很好。
+  例如：HTTP 调用或其他阻塞 I/O，它们大部分时间都在等待外部事件。
+- **面对不可预测的每任务消耗时防止内存不足和过度订阅：**
+  您的任务是否经常消耗不可预测数量的资源？
+  您是否想避免因设置过于保守的限制而崩溃？
+  在这些情况下，基于资源的供应商是一个很好的匹配。
+  请记住，自动调谐永远无法做到_完美_的工作，并且可能有时会超过您请求的 CPU 和内存限制。
+
+对于槽分配的最高控制级别，请考虑自定义槽供应商。
+这允许您根据系统要求定制槽分配逻辑。
+自定义供应商提供灵活性来优化特定用例，这些用例可能无法通过固定分配和基于资源的供应商完全解决。
+
+选择正确的槽供应商取决于工作负载复杂性和您对资源分配的控制需求。
+对于可预测的任务、波动的工作负载或复杂的动态场景，Temporal 槽供应商可以满足您的需求。
+
+### 实现自定义槽供应商 {#custom-slot-implementation}
+
+实现您自己的槽供应商，以控制如何为 Worker 分配任务以及管理工作流、活动和 Nexus 操作的处理。
+自定义槽供应商让您可以根据应用程序的需求微调任务处理。
+
+每个 SDK 的参考文档都解释了接口的细节，但核心概念在 SDK 之间是一致的：
+
+| 语言                                               | 槽供应商参考                                                                                                  |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| <img src="/img/sdks/png/golang.png" height="24" />     | [`SlotSupplier`](https://pkg.go.dev/go.temporal.io/sdk/worker#SlotSupplier)                                              |
+| <img src="/img/sdks/png/java.png" height="24" />       | [`SlotSupplier`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/worker/tuning/SlotSupplier.html) |
+| <img src="/img/sdks/png/python.png" height="24" />     | [`CustomSlotSupplier`](https://python.temporal.io/temporalio.worker.CustomSlotSupplier.html)                             |
+| <img src="/img/sdks/png/typescript.png" height="24" /> | [`CustomSlotSupplier`](https://typescript.temporal.io/api/interfaces/worker.CustomSlotSupplier)                          |
+| <img src="/img/sdks/png/dotnet.png" height="24" />     | [`CustomSlotSupplier`](https://dotnet.temporal.io/api/Temporalio.Worker.Tuning.CustomSlotSupplier.html)                  |
+
+槽供应商发出 `SlotPermit`。
+这些代表使用特定类型槽的权利，即工作流、活动、本地活动或 Nexus。
+您通过发出或扣留许可证来控制 Worker 是否可以执行某些任务。
+
+自定义槽供应商必须实现这些函数：
+
+- `reserveSlot` - 在轮询新任务之前调用。您的实现可以阻塞，一旦决定接受新工作，必须返回一个槽许可证。
+- `tryReserveSlot` - 在急切活动处理等情况下的槽预留调用。这不能阻塞。
+- `markSlotUsed` - 当槽即将用于任务时调用（不是在轮询期间持有时）。它提供有关任务的信息。
+- `releaseSlot` - 当槽不再需要时调用，无论是否被使用。
+
+自定义策略需要更多努力，但可以更好地控制任务处理。
+通过实现您自己的槽供应商，您可以定制工作流、活动和 Nexus 操作的处理方式，为您的特定需求优化性能。
+
+### 槽供应商节流阀
+
+自动调谐供应商可能偏离请求的阈值。
+无法提前知道给定任务将使用哪些资源。
+关于槽供应商接受新任务的速度与尊重定义阈值的程度之间存在根本的权衡。
+
+槽节流是一种控制新槽可用于处理并发任务的速率的机制。
+这个概念是 Worker 基于资源的自动调谐功能的一部分。
+通过在使槽可用之间等待一小段时间，Worker 可以评估自上次任务开始处理以来资源使用情况的变化。
+
+这个节流在基于资源的槽供应商的 SDK 选项中称为 `rampThrottle`。
+它定义了 Worker 在通过最小槽数后分发新槽之间等待的最短时间。
+
+**更高的 `rampThrottle` 以牺牲性能换取安全性。**
+
+例如：
+
+如果刚启动的 Worker 没有节流，并且有积压的任务，它可能立即接受 100 个任务。
+如果每个任务分配 1GB RAM，Worker 可能会耗尽内存并崩溃。
+节流强制在分发新槽之前等待（在占据最小槽数之后），以便您可以测量新消耗的资源。
+
+## 性能调优示例 {#examples}
+
+以下示例展示如何创建和配置复合 Worker tuners 以及设置其他性能相关选项。
+每个调谐器为各种任务类型提供槽供应商。这些示例侧重于活动和本地活动，因为工作流任务通常不需要基于资源的调优。
+
+### Go SDK
+
+**基于资源的调谐器：**
+
+<!--SNIPSTART go-resource-based-tuner-->
+[features/snippets/worker_tuner/worker_tuner.go](https://github.com/temporalio/features/blob/main/features/snippets/worker_tuner/worker_tuner.go)
+```go
+func resourceBasedTuner() (worker.Options, error) {
+	tuner, err := worker.NewResourceBasedTuner(worker.ResourceBasedTunerOptions{
+		TargetMem:    0.8,
+		TargetCpu:    0.9,
+		InfoSupplier: sysinfo.SysInfoProvider(),
+	})
+	if err != nil {
+		return worker.Options{}, err
+	}

@@ -1,0 +1,141 @@
+---
+id: commands
+title: Temporal 命令参考
+sidebar_label: 命令
+description: 发现 Worker 在 Workflow 任务执行完成后可以向 Temporal Service 发出的命令范围，从完成 Workflow 执行到启动计时器和向外部 Workflow 发信号。
+toc_max_heading_level: 4
+keywords:
+  - reference
+tags:
+  - Reference
+---
+
+[命令](/workflow-execution#command) 是 [Worker](/workers#worker) 在 [Workflow 任务执行](/tasks#workflow-task-execution) 完成后向 [Temporal Service](/temporal-service) 发出的请求操作。
+
+以下是可命令的完整列表。
+
+### CompleteWorkflowExecution
+
+当 Workflow 函数执行返回时触发此命令。
+它通知 Temporal Service [Workflow 执行](/workflow-execution) 已完成。
+此命令对应的 [事件](/workflow-execution/event#event) 是将成为 Workflow 执行 [事件历史](/workflow-execution/event#event-history) 中最后的事件之一。
+
+- 可等待：否，Workflow 执行无法等待此命令导致的动作。
+- 对应事件：[WorkflowExecutionCompleted](/references/events#workflowexecutioncompleted)
+
+### ContinueAsNewWorkflowExecution
+
+当从 [Workflow](/workflows) 内部调用 [Continue-As-New](/workflow-execution/continue-as-new) 时触发此命令。
+此命令对应的事件是将成为 Workflow 执行事件历史中最后的事件之一。
+
+- 可等待：否，Workflow 执行无法等待此命令导致的动作。
+- 对应事件：[WorkflowExecutionContinuedAsNew](/references/events#workflowexecutioncontinuedasnew)
+
+### FailWorkflowExecution
+
+当 Workflow 执行返回错误或抛出异常时触发此命令。
+
+- 可等待：否，Workflow 执行无法等待此命令导致的动作。
+- 对应事件：[WorkflowExecutionFailed](/references/events#workflowexecutionfailed)
+
+### CancelWorkflowExecution
+
+当 Workflow 在收到取消请求后成功清理时触发此命令（该请求将作为 [WorkflowExecutionCancelRequestedEvent](/references/events#workflowexecutioncancelrequested) 出现在事件历史中）。
+此命令对应的事件是将成为 Workflow 执行事件历史中最后的事件之一。
+
+- 可等待：否，Workflow 执行无法等待此命令导致的动作。
+- 对应事件：[WorkflowExecutionCanceled](/references/events#workflowexecutioncanceled)
+
+### StartChildWorkflowExecution
+
+当调用生成 [子 Workflow 执行](/child-workflows) 时触发此命令。
+
+- 可等待：是，Workflow 执行可以等待此命令导致的动作。
+- 对应事件：[ChildWorkflowExecutionStarted](/references/events#childworkflowexecutionstarted)
+
+默认情况下，您不能有超过 2,000 个挂起的子 Workflow。
+
+### SignalExternalWorkflowExecution
+
+当调用向另一个 Workflow 执行 [发信号](/sending-messages#sending-signals) 时触发此命令。
+
+- 可等待：是，Workflow 执行可以等待此命令导致的动作。
+- 对应事件：[SignalExternalWorkflowExecutionInitiated](/references/events#signalexternalworkflowexecutioninitiated)
+
+默认情况下，您不能有超过 2,000 个向其他 Workflow 的挂起信号。
+
+### RequestCancelExternalWorkflowExecution
+
+当调用请求取消另一个 Workflow 执行时触发此命令。
+
+- 可等待：是，Workflow 执行可以等待此命令导致的动作。
+- 对应事件：[RequestCancelExternalWorkflowExecutionInitiated](/references/events#requestcancelexternalworkflowexecutioninitiated)
+
+默认情况下，您不能有超过 2,000 个向其他 Workflow 的挂起信号。
+
+### ScheduleActivityTask
+
+当调用执行 [活动](/activities) 时触发此命令。
+
+- 可等待：是，Workflow 执行可以等待此命令导致的动作。
+- 对应事件：[ActivityTaskScheduled](/references/events#activitytaskscheduled)
+
+默认情况下，您不能同时调度超过 2,000 个活动。
+
+### RequestCancelActivityTask
+
+当调用请求取消 [活动任务](/tasks#activity-task) 时触发此命令。
+
+- 可等待：否，Workflow 执行无法等待此命令导致的动作。
+- 对应事件：[ActivityTaskCancelRequested](/references/events#activitytaskcancelrequested)
+
+### StartTimer
+
+当调用启动计时器时触发此命令。
+
+- 可等待：是，Workflow 执行可以等待此命令导致的动作。
+- 对应事件：[TimerStarted](/references/events#timerstarted)
+
+### CancelTimer
+
+当调用取消计时器时触发此命令。
+
+- 可等待：否，Workflow 执行无法等待此命令导致的动作。
+- 对应事件：[TimerCanceled](/references/events#timercanceled)
+
+### RecordMarker
+
+由 SDK 触发此命令。
+
+- 可等待：否，Workflow 执行无法等待此命令导致的动作。
+- 对应事件：[MarkerRecorded](/references/events#markerrecorded)
+
+### UpsertWorkflowSearchAttributes
+
+当调用"upsert" Workflow [搜索属性](/search-attribute) 时触发此命令。
+
+- 可等待：否，Workflow 执行无法等待此命令导致的动作。
+- 对应事件：[UpsertWorkflowSearchAttributes](/references/events#upsertworkflowsearchattributes)
+
+### ProtocolMessageCommand
+
+此命令有助于保证更新等功能的有序约束。
+
+此命令指向创建事件的消息。
+因此，仅从命令，您无法预测产生的事件类型。
+
+### ScheduleNexusOperation
+
+当调用在调用者 Workflow 中执行 Nexus 操作时触发此命令。
+
+- 可等待：是，Workflow 执行可以等待此命令导致的动作。
+- 对应事件：[NexusOperationScheduled](/references/events#nexusoperationscheduled)
+
+默认情况下，您不能同时调度超过 30 个 Nexus 操作，有关详细信息，请参阅[限制](/workflow-execution/limits#workflow-execution-nexus-operation-limits)。
+
+### CancelNexusOperation
+
+当调用请求取消 Nexus 操作时触发此命令。
+
+- 可等待：否，Workflow 执行无法等待此命令导致的动作。
+- 对应事件：[NexusOperationCancelRequested](/references/events#nexusoperationcancelrequested)

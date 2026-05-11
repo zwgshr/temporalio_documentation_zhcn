@@ -1,0 +1,62 @@
+---
+id: limits
+title: 工作流执行限制
+sidebar_label: 限制
+description: 工作流执行的事件历史限制为 51,200 个事件或 50 MB，在达到 10,240 个事件或 10 MB 时会发出警告。
+slug: /workflow-execution/limits
+keywords:
+  - limits
+  - history size
+  - workflow event limit
+  - scalability
+tags:
+  - Concepts
+  - Workflows
+---
+
+本页面讨论 [工作流执行限制](#workflow-execution-limits)、[工作流执行回调限制](#workflow-execution-callback-limits) 和 [Nexus 操作限制](#workflow-execution-nexus-operation-limits)。
+
+## 限制 {#workflow-execution-limits}
+
+并发工作流执行的数量没有限制，尽管您必须遵守工作流执行的事件历史限制。
+
+:::caution
+
+作为预防措施，工作流执行的事件历史限制为 [51,200 个事件](https://github.com/temporalio/temporal/blob/e3496b1c51bfaaae8142b78e4032cc791de8a76f/service/history/configs/config.go#L382) 或 [50 MB](https://github.com/temporalio/temporal/blob/e3496b1c51bfaaae8142b78e4032cc791de8a76f/service/history/configs/config.go#L380)，在 10,240 个事件或 10 MB 时会发出警告。
+
+:::
+
+某些类型的不完整操作的数量也有限制。
+
+每个进行中的活动都会在工作流执行的可变状态中生成一个元数据条目。
+单个工作流执行的可变状态中条目过多会导致持久化不稳定。
+为了保护系统，Temporal 对每个工作流执行的不完整活动、子工作流、信号或取消请求强制执行最大数量（默认情况下，每种操作类型为 2,000）。
+一旦达到某种操作类型的限制，如果工作流执行尝试启动该类型的另一个操作（通过生成 `ScheduleActivityTask`、`StartChildWorkflowExecution`、`SignalExternalWorkflowExecution` 或 `RequestCancelExternalWorkflowExecution` 命令），它将无法执行（工作流任务执行将失败并重试）。
+
+这些限制通过以下 [动态配置键](https://github.com/temporalio/temporal/blob/main/service/history/configs/config.go) 设置：
+
+- `NumPendingActivitiesLimit`
+- `NumPendingChildExecutionsLimit`
+- `NumPendingSignalsLimit`
+- `NumPendingCancelRequestsLimit`
+
+## 工作流执行回调限制 {#workflow-execution-callback-limits}
+
+可以附加到单个工作流执行的回调总数有限制。
+将 [多个 Nexus 调用者附加到处理程序工作流](/nexus/operations#attaching-multiple-nexus-callers) 可能会超过这些限制。
+
+这些限制可以通过以下动态配置键设置：
+- [MaxCallbacksPerWorkflow](https://github.com/temporalio/temporal/blob/3b626075691c483871630d4a4df266e783f86328/common/dynamicconfig/constants.go#L998)
+- [MaxCHASMCallbacksPerWorkflow](https://github.com/temporalio/temporal/blob/3b626075691c483871630d4a4df266e783f86328/common/dynamicconfig/constants.go#L1005)
+
+## 工作流执行 Nexus 操作限制 {#workflow-execution-nexus-operation-limits}
+
+在工作流需要 Continue-As-New 之前，其中的 Nexus 操作数量有限制。
+每个进行中的 Nexus 操作都会在工作流执行的可变状态中生成一个元数据条目。
+单个工作流执行的可变状态中条目过多会导致持久化不稳定。
+为了保护系统，Temporal 对每个工作流执行的不完整 Nexus 操作请求强制执行最大数量（默认为 30 个 Nexus 操作）。
+一旦达到某种操作类型的限制，如果工作流执行尝试启动另一个 Nexus 操作（通过生成 ScheduleNexusOperation），它将无法执行（工作流任务执行将失败并重试）。
+
+这些限制通过以下 [动态配置键](https://github.com/temporalio/temporal/blob/de7c8879e103be666a7b067cc1b247f0ac63c25c/components/nexusoperations/config.go#L38) 设置：
+
+- MaxConcurrentOperations

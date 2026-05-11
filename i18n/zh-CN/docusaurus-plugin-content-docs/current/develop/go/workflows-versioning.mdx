@@ -1,0 +1,242 @@
+---
+id: versioning
+title: Versioning - Go SDK
+description: Temporal 的 Go SDK 通过补丁 API 和 Worker 版本控制确保工作流确定性。在不导致非确定性问题的前提下更新工作流代码，了解版本控制最佳实践，并使用动态配置参数无缝更新长时间运行的工作流。
+sidebar_label: 版本控制
+toc_max_heading_level: 4
+keywords:
+  - determinism
+  - go sdk
+  - patching
+  - versioning
+  - workflows
+tags:
+  - Workflows
+  - Versioning
+  - Patching
+  - Go SDK
+  - Temporal SDKs
+---
+
+由于 Temporal 中的工作流执行可以运行很长时间（有时是几个月甚至几年），因此通常需要更改工作流定义，即使某个特定的工作流执行正在进行中。
+
+Temporal 平台要求工作流代码是[确定性的](/workflow-definition#deterministic-constraints)。如果您对工作流代码进行了更改，而在重放时会导致非确定性行为，则需要使用我们的版本控制方法来优雅地更新正在运行的工作流。这仅适用于工作流编排逻辑。非确定性工作（如 API 调用和数据库查询）应放在活动中， Temporal 会可靠地重试活动。
+
+通过版本控制，您可以修改工作流定义，使新的执行使用更新后的代码，而现有的执行继续运行原始版本。
+您可以使用两种主要的版本控制方法：
+
+- [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)。Worker 版本控制功能允许您标记 Worker 并以版本化部署的方式以编程方式推出它们，以便旧 Worker 可以运行旧代码路径，新 Worker 可以运行新代码路径。
+- [使用补丁进行版本控制](#patching)。此方法通过将分支添加到与特定修订版本关联的代码中来工作。它将代码更改应用于新的工作流执行，同时避免对正在进行的工作流执行造成破坏性更改。
+
+:::danger
+
+2025 年之前对实验性 Worker 版本控制方法的支持将于 2026 年 3 月从 Temporal Server 中移除。请参阅[最新的 Worker 版本控制文档](/worker-versioning)获取指导。如有需要，您仍可参阅 [Worker 版本控制（旧版）](/develop/go/worker-versioning-legacy)文档。
+:::
+
+## Worker 版本控制
+
+Temporal 的 [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning) 功能允许您标记 Worker 并以 Deployment 版本的方式以编程方式推出它们，以便旧 Worker 可以运行旧代码路径，新 Worker 可以运行新代码路径。这样，您可以将工作流固定到特定修订版本，避免了补丁的需要。
+
+## 使用补丁进行版本控制 {#patching}
+
+### 使用 GetVersion 进行补丁
+
+补丁为特定更改定义了一个逻辑分支，类似于功能标志。
+它将代码更改应用于新的工作流执行，同时避免对正在进行的工作流执行造成破坏性更改。
+当您想进行可能影响现有工作流执行的实质性代码更改时，请创建补丁。请注意，[固定工作流](/worker-versioning)无需补丁。
+
+考虑以下工作流定义：
+
+```go
+func YourWorkflow(ctx workflow.Context, data string) (string, error) {
+        ao := workflow.ActivityOptions{
+                ScheduleToStartTimeout: time.Minute,
+                StartToCloseTimeout:    time.Minute,
+        }
+        ctx = workflow.WithActivityOptions(ctx, ao)
+        var result1 string
+        err := workflow.ExecuteActivity(ctx, ActivityA, data).Get(ctx, &result1)
+        if err != nil {
+                return "", err
+        }
+        var result2 string
+        err = workflow.ExecuteActivity(ctx, ActivityB, result1).Get(ctx, &result2)
+        return result2, err
+}
+```
+
+假设您用 `ActivityC` 替换了 `ActivityA` 并部署了更新后的代码。
+
+如果现有工作流执行是由原始版本的工作流代码启动的（其中运行的是 `ActivityA`），然后在一个新 Worker 上恢复运行并被替换为 `ActivityC`，则服务器端的事件历史将不同步。
+这将导致工作流因非确定性错误而失败。
+
+要解决此问题，您可以使用 `workflow.GetVersion()` 为您的工作流打补丁：
+
+```go
+var err error
+v := workflow.GetVersion(ctx, "Step1", workflow.DefaultVersion, 1)
+if v == workflow.DefaultVersion {
+        err = workflow.ExecuteActivity(ctx, ActivityA, data).Get(ctx, &result1)
+} else {
+        err = workflow.ExecuteActivity(ctx, ActivityC, data).Get(ctx, &result1)
+}
+if err != nil {
+        return "", err
+}
+
+var result2 string
+err = workflow.ExecuteActivity(ctx, ActivityB, result1).Get(ctx, &result2)
+return result2, err
+```
+
+当为新的工作流执行运行 `workflow.GetVersion()` 时，它会在事件历史中记录一个标记，以便此工作流执行上该更改 ID（示例中为 `Step1`）的所有未来 `GetVersion` 调用始终返回给定的版本号，即示例中的 `1`。
+
+如果您进行了额外的更改，例如用 `ActivityD` 替换 `ActivityC`，则需要添加一些额外的代码：
+
+```go
+v := workflow.GetVersion(ctx, "Step1", workflow.DefaultVersion, 2)
+if v == workflow.DefaultVersion {
+        err = workflow.ExecuteActivity(ctx, ActivityA, data).Get(ctx, &result1)
+} else if v == 1 {
+        err = workflow.ExecuteActivity(ctx, ActivityC, data).Get(ctx, &result1)
+} else {
+        err = workflow.ExecuteActivity(ctx, ActivityD, data).Get(ctx, &result1)
+}
+```
+
+请注意，我们将 `maxSupported` 从 1 更改为 2。
+已经在此 `GetVersion()` 调用之前运行过的工作流返回 `DefaultVersion`。
+使用 `maxSupported` 设置为 1 运行的工作流返回 1。
+新工作流返回 2。
+
+在版本 1 之前的所有工作流执行离开保留期后，您可以删除该版本的代码：
+
+```go
+v := workflow.GetVersion(ctx, "Step1", 1, 2)
+if v == 1 {
+        err = workflow.ExecuteActivity(ctx, ActivityC, data).Get(ctx, &result1)
+} else {
+        err = workflow.ExecuteActivity(ctx, ActivityD, data).Get(ctx, &result1)
+}
+```
+
+您会注意到 `minSupported` 已从 `DefaultVersion` 更改为 `1`。
+如果在旧版本的工作流执行历史上重放此代码，则会失败，因为最低预期版本为 1。
+在版本 1 的所有工作流执行离开保留期后，您可以删除版本 1，使您的代码如下所示：
+
+```go
+_ := workflow.GetVersion(ctx, "Step1", 2, 2)
+err = workflow.ExecuteActivity(ctx, ActivityD, data).Get(ctx, &result1)
+```
+
+请注意，我们保留了 `GetVersion()` 调用。保留此调用的原因有两个：
+
+1. 这确保如果仍有较旧版本的正在运行的工作流执行，它将
+   在此处失败而不会继续。
+2. 如果您需要对 `Step1` 进行额外的更改，例如将 `ActivityD` 更改为 `ActivityE`，您
+   只需要将 `maxVersion` 从 2 更新为 3 并从那里分支即可。
+
+您只需要为每个 `changeID` 保留第一次 `GetVersion()` 调用。
+所有后续对具有相同更改 ID 的 `GetVersion()` 的调用都可以安全删除。
+如有必要，您可以删除第一个 `GetVersion()` 调用，但需要确保以下条件：
+
+- 旧版本的所有执行都已离开保留期。
+- 您不能再将 `Step1` 用于 changeId。如果您需要在将来更改同一部分，
+  例如将 `ActivityD` 更改为 `ActivityE`，则需要使用不同的 changeId
+  如 `Step1-fix2`，并再次从 `DefaultVersion` 开始 minVersion。代码如下所示：
+
+```go
+v := workflow.GetVersion(ctx, "Step1-fix2", workflow.DefaultVersion, 1)
+if v == workflow.DefaultVersion {
+        err = workflow.ExecuteActivity(ctx, ActivityD, data).Get(ctx, &result1)
+} else {
+        err = workflow.ExecuteActivity(ctx, ActivityE, data).Get(ctx, &result1)
+}
+```
+
+您可以在单个工作流中添加多个 `GetVersion` 调用。
+如果您有许多长时间运行的工作流，这可能会变得难以管理，因为随着时间的推移您会遇到许多代码分支。
+要清理这些，您可以逐渐弃用旧的工作流版本。
+
+### 弃用旧的工作流版本
+
+一旦您确定不再有基于该版本的打开的工作流执行，就可以安全地删除对旧工作流版本的支持。您可以使用以下[列表过滤器](/list-filter)语法（最后一行末尾的 1 代表版本号）：
+
+```
+WorkflowType = "PizzaWorkflow" 
+    AND ExecutionStatus = "Running" 
+    AND TemporalChangeVersion="ChangedNotificationActivityType-1"
+```
+
+由于在代码中添加 `GetVersion` 之前启动的工作流执行在其事件历史中不会有相关的标记，您需要使用不同的查询来确定这些是否仍在运行：
+
+```
+WorkflowType = "PizzaWorkflow" 
+    AND ExecutionStatus = "Running" 
+    AND TemporalChangeVersion IS NULL
+```
+
+如果您发现工作流的前两个版本不再有打开的执行，那么您可以通过如下所示更改代码来删除对它们的支持：
+
+```go
+version := GetVersion(ctx, "ChangedNotificationActivityType", 2, 3)
+if version  == 2 {
+    err = workflow.ExecuteActivity(ctx, SendTextMessage).Get(ctx, nil)
+} else {
+    err = workflow.ExecuteActivity(ctx, SendTweet).Get(ctx, nil)
+}
+```
+
+补丁允许您对正在运行的工作流进行更改。
+这是一种在不引入非确定性错误的情况下引入兼容更改的强大方法。
+
+### 工作流切换
+
+要理解补丁为什么有用，演示整个工作流的切换会很有帮助。
+
+由于不兼容的更改仅影响同一类型的打开的工作流执行，您可以通过在进行更改时创建全新的工作流来避免确定性错误。
+为此，您可以复制工作流定义函数，给它一个不同的名称，并向您的 Worker 注册这两个名称。
+
+例如，您可以将 `PizzaWorkflow` 复制为 `PizzaWorkflowV2`：
+
+```go
+func PizzaWorkflow(ctx workflow.Context, order PizzaOrder) (OrderConfirmation, error) {
+    // 此函数包含原始代码
+}
+
+func PizzaWorkflowV2(ctx workflow.Context, order PizzaOrder) (OrderConfirmation, error) {
+    // 此函数包含更新后的代码
+}
+```
+
+您可以为新函数使用任何喜欢的名称，只要第一个字符保持大写即可（这是任何工作流定义的要求，因为它必须使用导出的函数）。
+使用某种版本标识符（如本例中的 V2）会使识别更改更容易。
+
+然后您需要更新 Worker 配置和任何其他标识符字符串，以注册两个工作流类型：
+
+```go
+w.RegisterWorkflow(pizza.PizzaWorkflow)
+w.RegisterWorkflow(pizza.PizzaWorkflowV2)
+```
+
+此方法的缺点是它要求您复制代码并更新用于启动工作流的任何命令。
+随着时间的推移，这可能会变得不切实际。
+此方法也不提供对仍在运行的工作流进行版本控制的方法——它本质上是切换，而不是补丁。
+
+## 运行时检查 {#runtime-checking}
+
+Temporal Go SDK 执行运行时检查以帮助防止明显的兼容更改。
+在未进行版本控制的情况下添加、删除或重新排序以下任何方法会触发运行时检查并导致非确定性错误：
+
+- `workflow.ExecuteActivity()`
+- `workflow.ExecuteChildWorkflow()`
+- `workflow.NewTimer()`
+- `workflow.RequestCancelWorkflow()`
+- `workflow.SideEffect()`
+- `workflow.SignalExternalWorkflow()`
+- `workflow.Sleep()`
+
+运行时检查不会执行彻底的检查。
+例如，它不检查活动的输入参数或计时器持续时间。
+每个 Temporal SDK 实现这些完整性检查的方式不同，它们并非对非确定性更改的完整检查。
+相反，您应该在进行修订时结合[重放测试](/develop/go/best-practices/testing-suite#replay)。

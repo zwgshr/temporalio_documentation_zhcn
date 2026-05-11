@@ -1,0 +1,91 @@
+---
+id: timeouts
+title: Workflow 超时 - Python SDK
+sidebar_label: 超时
+description: 使用 Temporal Python SDK 优化 Workflow 执行 - 高效设置 Workflow 超时和重试策略。
+toc_max_heading_level: 4
+keywords:
+  - Python
+  - failure detection
+  - timeouts
+tags:
+  - Activities
+  - Workflows
+  - Errors
+  - Failures
+  - Python SDK
+  - Temporal SDKs
+---
+
+## Workflow 超时 {#workflow-timeouts}
+
+每个 Workflow 超时控制着 Workflow 执行不同方面的最大持续时间。
+
+在继续之前，我们想指出，我们通常不建议设置 Workflow 超时，因为 Workflow 旨在长期运行且具有弹性。
+相反，设置超时可能会限制其处理意外延迟或长时间运行的能力。
+如果您需要在 Workflow 内部在特定时间段后执行操作，我们建议使用定时器。
+
+Workflow 超时在[启动 Workflow 执行](#workflow-timeouts)时设置。
+
+- **[Workflow 执行超时 (Workflow Execution Timeout)](/encyclopedia/detecting-workflow-failures#workflow-execution-timeout)** - 限制单个 Workflow 执行可以执行的最大时间。
+- **[Workflow 运行超时 (Workflow Run Timeout)](/encyclopedia/detecting-workflow-failures#workflow-run-timeout)：** 限制单个 Workflow Run 可以持续的最大时间。
+- **[Workflow 任务超时 (Workflow Task Timeout)](/encyclopedia/detecting-workflow-failures#workflow-task-timeout)：** 限制 Worker 执行 Workflow 任务的最大时间。
+
+将超时设置为 [`start_workflow()`](https://python.temporal.io/temporalio.client.Client.html#start_workflow) 或 [`execute_workflow()`](https://python.temporal.io/temporalio.client.Client.html#execute_workflow) 异步方法。
+
+可用的超时设置：
+
+- `execution_timeout`
+- `run_timeout`
+- `task_timeout`
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/workflow_timeouts_retries/workflows_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+    result = await client.execute_workflow(
+        YourWorkflow.run,
+        "your timeout argument",
+        id="your-workflow-id",
+        task_queue="your-task-queue",
+        # Set Workflow Timeout duration
+        execution_timeout=timedelta(seconds=2),
+        # run_timeout=timedelta(seconds=2),
+        # task_timeout=timedelta(seconds=2),
+    )
+```
+
+## Workflow 重试 {#workflow-retries}
+
+**如何使用 Temporal Python SDK 设置 Workflow 重试策略**
+
+重试策略可以与超时协同工作，提供精细控制以优化执行体验。
+
+使用[重试策略](/encyclopedia/retry-policies)在失败时重试 Workflow 执行。
+
+Workflow 执行默认不会重试，重试策略应仅在某些情况下与 Workflow 执行一起使用。
+
+将重试策略设置为 [`start_workflow()`](https://python.temporal.io/temporalio.client.Client.html#start_workflow) 或 [`execute_workflow()`](https://python.temporal.io/temporalio.client.Client.html#execute_workflow) 异步方法。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/workflow_timeouts_retries/workflows_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+    handle = await client.execute_workflow(
+        YourWorkflow.run,
+        "your retry policy argument",
+        id="your-workflow-id",
+        task_queue="your-task-queue",
+        retry_policy=RetryPolicy(maximum_interval=timedelta(seconds=2)),
+    )
+```

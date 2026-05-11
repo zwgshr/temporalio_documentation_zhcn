@@ -1,0 +1,132 @@
+---
+id: basics
+title: Workflow基础 - PHP SDK
+sidebar_label: Workflow基础
+description: 本节介绍PHP SDK的Workflow基础
+toc_max_heading_level: 4
+keywords:
+  - PHP SDK
+tags:
+  - PHP SDK
+  - Temporal SDKs
+---
+
+## 如何开发基础Workflow {#develop-workflows}
+
+Workflow是Temporal Application的基本单元，一切从开发[Workflow Definition](/workflow-definition)开始。
+
+在Temporal PHP SDK编程模型中，Workflow是类方法。类必须实现带有`#[WorkflowInterface]`注解的接口。 作为Workflow的方法必须带有`#[WorkflowMethod]`注解。
+
+```php
+use Temporal\Workflow\YourWorkflowInterface;
+use Temporal\Workflow\WorkflowMethod;
+
+#[WorkflowInterface]
+interface FileProcessingWorkflow
+{
+    #[WorkflowMethod]
+    public function processFile(Argument $args);
+
+}
+```
+
+### 如何定义Workflow参数 {#workflow-parameters}
+
+Temporal Workflow可以有任意数量的自定义参数。
+但是，我们强烈建议使用对象作为参数，以便可以更改对象的单个字段而不会破坏Workflow的签名。
+所有Workflow Definition参数必须是可序列化的。
+
+带有`#[WorkflowMethod]`注解的方法可以有任意数量的参数。
+
+我们建议传递包含所有输入字段的单个参数，以便以向后兼容的方式添加字段。
+
+请注意，所有输入应使用提供的[DataConverter](https://github.com/temporalio/sdk-php/blob/master/src/DataConverter/DataConverterInterface.php)接口序列化为字节数组。
+默认实现使用JSON序列化器，但可以轻松配置替代实现。
+您可以创建自定义对象并将其传递给Workflow方法，如下例所示：
+
+```php
+#[WorkflowInterface]
+interface FileProcessingWorkflow {
+    #[WorkflowMethod]
+    public function processFile(Argument $args);
+}
+```
+
+### 如何定义Workflow返回参数 {#workflow-return-values}
+
+Workflow返回值也必须是可序列化的。
+返回结果、返回错误或抛出异常在每种支持的语言中都是相当惯用的。
+但是，用于获取Workflow Execution结果的Temporal API只能接收结果或错误之一。
+
+Workflow方法返回Generator。
+要在客户端代码中正确类型转换Workflow的返回值，请使用`#[ReturnType()]`属性。
+
+```php
+#[WorkflowInterface]
+interface FileProcessingWorkflow {
+
+    #[WorkflowMethod]
+    #[ReturnType("string")]
+    public function processFile(Argument $args);
+}
+```
+
+### 如何自定义您的Workflow类型 {#workflow-type}
+
+Workflow有一个类型，称为Workflow名称。
+
+以下示例演示如何为Workflow类型设置自定义名称。
+
+要自定义Workflow类型，请使用`WorkflowMethod`属性指定Workflow的名称。
+
+```php
+#[WorkflowMethod(name)]
+```
+
+如果未指定Workflow类型，则Workflow类型默认为接口名称，在本例中为`YourWorkflowDefinitionInterface`。
+
+```php
+#[WorkflowInterface]
+interface YourWorkflowDefinitionInterface
+{
+    #[WorkflowMethod]
+    public function processFile(Argument $args);
+}
+```
+
+### 如何开发Workflow逻辑 {#workflow-logic-requirements}
+
+Workflow逻辑受到[确定性执行要求](/workflow-definition#deterministic-constraints)的约束。每个Temporal SDK提供一组API，可用于在Workflow内部与应用程序代码交互。 在Workflow内部使用的API用于与外部（相对于Workflow）应用程序代码交互。
+
+**Temporal使用[Microsoft Azure事件溯源模式](https://docs.microsoft.com/en-us/azure/architecture/patterns/event-sourcing)来恢复Workflow对象的状态，包括其局部变量值。
+
+本质上，每次需要恢复Workflow状态时，其代码都会从头重新执行。
+在重放时，副作用（如Activity调用）会被忽略，因为它们已记录在Workflow事件历史中。
+编写Workflow逻辑时，重放是不可见的，因此代码应该只写一次，因为它只执行一次。
+此设计对Workflow实现施加了以下约束：
+
+- 不要使用任何可变全局变量，因为多个Workflow实例并行执行。
+- 不要从Workflow代码直接调用任何非确定性函数，如非种子随机数或`UUID`。
+
+始终执行以下操作在Workflow实现代码中：
+
+- 不要执行任何IO或服务调用，因为它们通常不是确定性的。使用Activity来执行此操作。
+- 只使用`Workflow::now()`获取Workflow内部的当前时间。
+- 调用`yield Workflow::timer()`而不是`sleep()`。
+- 不要在**Workflow代码**中使用任何阻塞SPL（ 即 `fopen`、`PDO`等）。
+- 在对Workflow代码进行任何更改时使用`yield Workflow::getVersion()`。否则，部署更新的Workflow代码可能会破坏已开放的Workflow。
+- 不要直接从Workflow访问配置API，因为配置的更改可能会影响Workflow Execution路径。
+  将其作为参数传递给Workflow函数或使用Activity加载它。
+
+Workflow方法参数和返回值可以使用提供的[DataConverter](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/common/converter/DataConverter.html)接口序列化为字节数组。
+默认实现使用JSON序列化器，但您可以使用任何替代序列化机制。
+
+确保使用ReturnType注解您的`WorkflowMethod`以指定具体返回类型。
+
+> 您不能使用默认返回类型声明，因为Workflow方法是生成器。
+
+通过调用参数传入或通过返回值传回给Workflow的值被记录在执行历史中。
+整个执行历史从Temporal服务传输到具有每个需要处理的事件的Workflow worker。
+因此，过大的执行历史可能会影响Workflow的性能。
+因此，请注意通过Activity调用参数或返回值传输的数据量。
+否则，Activity实现没有其他限制。**

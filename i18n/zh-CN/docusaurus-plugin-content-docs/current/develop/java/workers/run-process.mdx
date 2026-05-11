@@ -1,0 +1,138 @@
+---
+id: run-worker-process
+title: Worker 进程 - Java SDK
+sidebar_label: Worker 进程
+description: 本节介绍如何使用 Java SDK 实现 Worker
+toc_max_heading_level: 4
+keywords:
+  - Java SDK
+tags:
+  - Java SDK
+  - Temporal SDKs
+---
+
+## 如何运行 Worker 进程 {#run-a-dev-worker}
+
+[Worker 进程](/workers#worker-process) 是执行 Workflow 函数和 Activity 函数的地方。
+
+- Worker 进程中的每个 [Worker 实体](/workers#worker-entity) 必须注册它可能执行的确切 Workflow 类型和 Activity 类型。
+- 每个 Worker 实体还必须将自己关联到一个且仅一个 [任务队列](/task-queue)。
+- 轮询同一任务队列的每个 Worker 实体必须使用相同的 Workflow 类型和 Activity 类型注册。
+
+[Worker 实体](/workers#worker-entity) 是 Worker 进程内监听特定任务队列的组件。
+
+尽管单个 Worker 进程中可以有多个 Worker 实体，但单个 Worker 实体 Worker 进程可能完全足够。
+更多信息，请参阅 [Worker 调优指南](/develop/worker-performance)。
+
+Worker 实体包含 Workflow Worker 和/或 Activity Worker，它们分别推进 Workflow 执行和 Activity 执行。
+
+在 Java 中，使用 `WorkerFactory` 实例上的 `newWorker` 方法创建一个新的 Worker。
+
+单个 Worker 实体可以包含许多 Worker 对象。
+调用 `WorkerFactory` 实例上的 `start()` 方法来启动此进程中创建的所有 Worker。
+
+```java
+// ...
+import io.temporal.client.WorkflowClient;
+import io.temporal.serviceclient.WorkflowServiceStubs;
+import io.temporal.worker.Worker;
+import io.temporal.worker.WorkerFactory;
+
+public class YourWorker {
+
+  public static void main(String[] args) {
+
+    WorkflowServiceStubs service = WorkflowServiceStubs.newLocalServiceStubs();
+    WorkflowClient client = WorkflowClient.newInstance(service);
+    WorkerFactory factory = WorkerFactory.newInstance(client);
+    Worker yourWorker = factory.newWorker("your_task_queue");
+
+    // 注册 Workflow
+    // 和/或注册 Activities
+
+    factory.start();
+  }
+}
+```
+
+创建 Worker 实体后，注册 Worker 可以执行的所有 Workflow 类型和所有 Activity 类型。
+Worker 可以仅注册 Workflow、仅注册 Activity 或两者兼有。
+
+**操作指南：**
+
+- [如何调优 Worker](/develop/worker-performance)
+
+## 如何注册类型 {#register-types}
+
+所有监听同一任务队列名称的 Worker 必须注册为处理完全相同的 Workflow 类型和 Activity 类型。
+
+如果 Worker 轮询它不知道的 Workflow 类型或 Activity 类型的任务，它会失败该任务。
+但是，任务的失败不会导致相关 Workflow 执行失败。
+
+使用 `worker.registerWorkflowImplementationTypes` 注册 Workflow 类型，使用 `worker.registerActivitiesImplementations` 向 Worker 注册 Activity 实现。
+
+对于 Workflow，Workflow 类型注册到 Worker。
+每个 Worker 实体只能注册一次 Workflow 类型。
+如果您定义了同一类型的多个 Workflow 实现，您会在注册时收到异常。
+
+对于 Activity，Activity 实现实例注册到 Worker，因为它们是无状态且线程安全的。
+您可以在 Activity 实现构造函数中传递任意数量的依赖项，例如数据库连接、服务等。
+
+以下示例显示如何向 Worker 注册 Workflow 和 Activity。
+
+```java
+Worker worker = workerFactory.newWorker("your_task_queue");
+...
+// 注册 Workflow
+worker.registerWorkflowImplementationTypes(GreetingWorkflowImpl.class);
+// 注册 Activity
+worker.registerActivitiesImplementations(new GreetingActivitiesImpl());
+```
+
+当您注册单个 Activity 实例时，您可以拥有多个调用相同 Activity 的 Workflow 执行。
+Activity 代码必须是线程安全的，因为对于调用它的每个 Workflow 执行，都运行相同的 Activity 代码实例。
+
+对于 `DynamicWorkflow`，只能向 Worker 注册一个扩展 `DynamicWorkflow` 的 Workflow 实现。
+以下示例显示如何向 Worker 注册 `DynamicWorkflow` 和 `DynamicActivity` 实现。
+
+```java
+  public static void main(String[] arg) {
+
+    WorkflowServiceStubs service = WorkflowServiceStubs.newInstance();
+    WorkflowClient client = WorkflowClient.newInstance(service);
+    WorkerFactory factory = WorkerFactory.newInstance(client);
+    Worker worker = factory.newWorker(TASK_QUEUE);
+
+    /* 使用 Worker 注册 Dynamic Workflow 实现。Workflow 实现
+    ** 必须在运行时为 Worker 所知，以便分派 Workflow 任务。
+    */
+    worker.registerWorkflowImplementationTypes(DynamicGreetingWorkflowImpl.class);
+
+    // 启动此进程中的所有 Worker。
+    factory.start();
+
+    /* 创建 Workflow stub。请注意，Workflow 类型没有明确注册到 Worker。 */
+    WorkflowOptions workflowOptions =
+        WorkflowOptions.newBuilder().setTaskQueue(TASK_QUEUE).setWorkflowId(WORKFLOW_ID).build();
+    WorkflowStub workflow = client.newUntypedWorkflowStub("DynamicWF", workflowOptions);
+    /**
+     * 使用 Worker 注册 Dynamic Activity 实现。由于 Activity 是无状态
+     * 且线程安全的，我们需要注册一个共享实例。
+    */
+    worker.registerActivitiesImplementations(new DynamicGreetingActivityImpl());
+
+    /* 启动 Workflow 执行并立即发送 Signal。传入 Workflow 参数和 Signal 参数。 */
+    workflow.signalWithStart("greetingSignal", new Object[] {"John"}, new Object[] {"Hello"});
+
+    // 等待 Workflow 完成获取结果。
+    String result = workflow.getResult(String.class);
+
+    System.out.println(result);
+
+    System.exit(0);
+  }
+}
+```
+
+您可以注册多个特定类型的 Workflow 实现以及单个 `DynamicWorkflow` 实现。
+您只能向 Worker 注册一个实现 `DynamicActivity` 的 Activity 实例。

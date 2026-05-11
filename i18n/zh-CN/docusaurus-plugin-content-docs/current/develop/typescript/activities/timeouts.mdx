@@ -1,0 +1,156 @@
+---
+id: timeouts
+title: Activity 超时 - TypeScript SDK
+sidebar_label: 超时
+description: 使用 Temporal TypeScript SDK 优化 Workflow 执行 - 高效设置 Activity 超时和重试策略。
+toc_max_heading_level: 4
+keywords:
+  - typescript
+  - failure detection
+  - timeouts
+tags:
+  - Activities
+  - Workflows
+  - Errors
+  - Failures
+  - TypeScript SDK
+  - Temporal SDKs
+---
+
+本页展示如何执行以下操作：
+
+- [Activity 超时](#activity-timeouts)
+- [Activity 重试策略](#activity-retries)
+- [Activity 下一次重试延迟](#activity-next-retry-delay)
+- [Activity 心跳](#activity-heartbeats)
+- [Activity 心跳超时](#activity-heartbeat-timeout)
+
+## Activity 超时 {#activity-timeouts}
+
+**如何使用 Temporal TypeScript SDK 设置 Activity 超时**
+
+每个 Activity 超时控制 Activity 执行不同方面的最大持续时间。
+
+Activity 选项中提供以下超时：
+
+- **[Schedule-To-Close 超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout)：** 是整个 [Activity 执行](/activity-execution) 允许的最大时间，从 Workflow 最初调度 [Activity Task](/tasks#activity-task) 到服务器接收到该 Activity Task 成功完成之间的时间
+- **[Start-To-Close 超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)：** 是单个 [Activity Task 执行](/tasks#activity-task-execution) 允许的最大时间，从 Activity Task 执行被 [Worker](/workers#worker) 轮询到服务器接收到该 Activity Task 成功完成之间的时间
+- **[Schedule-To-Start 超时](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout)：** 是从 Workflow 最初调度 [Activity Task](/tasks#activity-task) 到 [Worker](/workers#worker) 轮询 Activity Task 执行之间允许的最大时间
+
+Activity 执行必须设置 Start-To-Close 或 Schedule-To-Close 超时。
+
+使用 [`proxyActivities()`](https://typescript.temporal.io/api/namespaces/workflow#proxyactivities) API 创建 Activity 代理函数时，可以在 [`ActivityOptions`](https://typescript.temporal.io/api/interfaces/common.ActivityOptions) 上设置以下属性：
+
+- [`scheduleToCloseTimeout`](https://typescript.temporal.io/api/interfaces/common.ActivityOptions/#scheduletoclosetimeout)
+- [`startToCloseTimeout`](https://typescript.temporal.io/api/interfaces/common.ActivityOptions/#starttoclosetimeout)
+- [`scheduleToStartTimeout`](https://typescript.temporal.io/api/interfaces/common.ActivityOptions/#scheduletostarttimeout)
+
+```typescript
+const { myActivity } = proxyActivities<typeof activities>({
+  scheduleToCloseTimeout: '5m',
+  // startToCloseTimeout: "30s", // recommended
+  // scheduleToStartTimeout: "60s",
+});
+```
+
+## Activity 重试策略 {#activity-retries}
+
+**如何使用 Temporal TypeScript SDK 设置 Activity 重试策略**
+
+重试策略与超时协作，提供精细控制以优化执行体验。
+
+如果未提供自定义重试策略，Activity 执行会自动关联默认的 [重试策略](/encyclopedia/retry-policies)。
+
+要在 TypeScript 中设置 Activity 的重试策略，请在使用 [`proxyActivities()`](https://typescript.temporal.io/api/namespaces/workflow#proxyactivities) API 创建相应 Activity 代理函数时，分配 [`ActivityOptions.retry`](https://typescript.temporal.io/api/interfaces/common.ActivityOptions#retry) 属性。
+
+```typescript
+const { myActivity } = proxyActivities<typeof activities>({
+  // ...
+  retry: {
+    initialInterval: '10s',
+    maximumAttempts: 5,
+  },
+});
+```
+
+## Activity 下一次重试延迟 {#activity-next-retry-delay}
+
+**如何使用 Temporal TypeScript SDK 覆盖 Activity 失败后的下一次重试延迟**
+
+Activity 失败后可重试之前等待下一次重试的时间通常由该 Activity 的重试策略决定。但是，Activity 可以在使用 [`ApplicationFailure`](https://typescript.temporal.io/api/classes/common.ApplicationFailure) 显式失败时，通过设置下一次重试延迟来覆盖该持续时间。
+
+要为 TypeScript 中 Activity 抛出的 `ApplicationFailure` 覆盖下一次重试延迟，请在 [`ApplicationFailure.create()`](https://typescript.temporal.io/api/classes/common.ApplicationFailure#create) 工厂方法的对象参数上提供 [`nextRetryDelay`](https://typescript.temporal.io/api/interfaces/common.ApplicationFailureOptions#nextretrydelay) 属性。
+
+```typescript
+throw ApplicationFailure.create({
+  // ...
+  nextRetryDelay: '15s',
+});
+```
+
+## Activity 心跳 {#activity-heartbeats}
+
+**如何使用 Temporal TypeScript SDK 发送 Activity 心跳**
+
+[Activity 心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat) 是从执行 Activity 的 [Worker 进程](/workers#worker-process) 发送到 [Temporal Service](/temporal-service) 的 ping。每次心跳都会通知 Temporal Service Activity 执行正在取得进展，并且 Worker 没有崩溃。如果 Temporal Service 在 [心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout) 时间段内未收到心跳，Activity 将被视为超时，另一个 [Activity Task 执行](/tasks#activity-task-execution) 可以根据重试策略被调度。
+
+当 Activity 心跳时，Activity 取消会从 Temporal Service 发送到 Activity。不发送心跳的 Activity 无法收到取消请求通知。
+
+:::note 处理 Activity 取消
+在 TypeScript SDK 中，Activity 实现必须选择接收取消。
+
+在您的 Activity 中使用以下之一来接收取消通知：
+- `await Context.current().cancelled` — 使用 `CancelledFailure` 拒绝。
+- `await Context.current().sleep(ms)` — 在取消时拒绝。
+- 将 `Context.current().cancellationSignal`（一个 `AbortSignal`）传递给支持 abort 的库。
+
+> **重要：** Activity 在心跳时接收取消通知；如果 Activity 不发送心跳，取消通知的传递可能会延迟。
+
+有关更多信息，请参阅 [Activity 命名空间参考](https://typescript.temporal.io/api/namespaces/activity#cancellation) 和 [Context API](https://typescript.temporal.io/api/classes/activity.Context)。
+:::
+
+心跳可能并不总是发送到 Temporal Service——它们可能被 Worker [限制](/encyclopedia/detecting-activity-failures#throttling)。心跳限制可能导致取消比预期更晚传递。
+
+要在 TypeScript 中发送 Activity 执行的心跳，请从 Activity 实现中调用 [`heartbeat()`](https://typescript.temporal.io/api/namespaces/activity#heartbeat) 函数。
+
+```typescript
+export async function myActivity(): Promise<void> {
+  for (let progress = 1; progress <= 1000; ++progress) {
+    // Do something that takes time
+    await sleep('1s');
+
+    heartbeat();
+  }
+}
+```
+
+Activity 可以通过向 [`heartbeat()`](https://typescript.temporal.io/api/namespaces/activity#heartbeat) 函数提供 `details` 参数来选择性地检查点其进度。如果 Activity 执行超时并被重试，Temporal Server 会将上次收到的心跳中的 `details` 提供给下一次 Activity 执行。这可以用于允许 Activity 高效地恢复其工作。
+
+```typescript
+export async function myActivity(): Promise<void> {
+  // Resume work from latest heartbeat, if there's one, or start from 1 otherwise
+  const startingPoint = activityInfo().heartbeatDetails?.progress ?? 1;
+
+  for (let progress = startingPoint; progress <= 1000; ++progress) {
+    // Do something that takes time
+    await sleep('1s');
+
+    heartbeat({ progress });
+  }
+}
+```
+
+## Activity 心跳超时 {#activity-heartbeat-timeout}
+
+**如何使用 Temporal TypeScript SDK 设置心跳超时**
+
+[心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout) 与 [Activity 心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat) 配合使用。如果 Temporal Server 在心跳超时到期前未收到心跳，Activity 被视为超时，另一个 [Activity Task 执行](/tasks#activity-task-execution) 可以根据重试策略被调度。
+
+要在 TypeScript 中设置 Activity 的心跳超时，请在创建 Activity 代理函数时使用 [`proxyActivities()`](https://typescript.temporal.io/api/namespaces/workflow#proxyactivities) API 设置 [`ActivityOptions.heartbeatTimeout`](https://typescript.temporal.io/api/interfaces/common.ActivityOptions#heartbeattimeout) 属性。
+
+```typescript
+const { myLongRunningActivity } = proxyActivities<typeof activities>({
+  // ...
+  heartbeatTimeout: '30s',
+});
+```

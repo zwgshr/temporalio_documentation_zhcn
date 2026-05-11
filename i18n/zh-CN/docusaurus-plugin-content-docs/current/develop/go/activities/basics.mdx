@@ -1,0 +1,178 @@
+---
+id: basics
+title: 活动基础 - Go SDK
+sidebar_label: 活动基础
+description: 本节介绍 Go SDK 的活动基础知识
+toc_max_heading_level: 4
+keywords:
+  - Go SDK
+tags:
+  - Go SDK
+  - Temporal SDKs
+---
+
+## 如何在 Go 中开发活动定义 {#activity-definition}
+
+在 Temporal Go SDK 编程模型中，活动定义是一个可导出的函数或 `struct` 方法。
+以下是基本活动定义和定义为结构方法 的活动的示例。
+一个活动 struct 可以有多个方法，每个方法都充当一个单独的活动类型。
+作为结构方法编写的活动可以使用共享的结构变量，例如：
+
+- 应用程序级别的 DB 连接池
+- 到其他服务的客户端连接
+- 可重用工具
+- 任何其他您只想在每个进程初始化一次的昂贵资源
+
+因为这是一个常见需求，本指南的其余部分将活动展示为 `struct` 方法。
+
+:::note
+
+虽然可以将结构方法注册为工作流，但不建议这样做。
+在某些情况下，将结构方法作为工作流可能会导致非确定性错误。我们建议
+仅将结构方法用于活动。
+
+:::
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/yourapp/your_activity_definition_dacx.go">
+    查看源代码
+  </a>{' '}
+  在其余应用程序代码的上下文中。
+</div>
+
+```go
+package yourapp
+
+import (
+    "context"
+
+    "go.temporal.io/sdk/activity"
+)
+// ...
+
+// YourSimpleActivityDefinition 是一个基本的活动定义。
+func YourSimpleActivityDefinition(ctx context.Context) error {
+    return nil
+}
+
+// YourActivityObject 是维护活动间共享状态的 struct。
+// 如果 Worker 崩溃，此活动对象将丢失其状态。
+type YourActivityObject struct {
+    Message *string
+    Number  *int
+}
+
+// YourActivityDefinition 是您的自定义活动定义。
+// 活动定义是一个可导出的函数。
+func (a *YourActivityObject) YourActivityDefinition(ctx context.Context, param YourActivityParam) (*YourActivityResultObject, error) {
+// ...
+}
+```
+
+### 如何开发活动参数 {#activity-parameters}
+
+活动定义支持的自定义参数总数没有明确限制。
+但是，编码到 gRPC 消息 Payload 中的数据大小有限制。
+
+单个参数的最大大小限制为 2 MB。
+gRPC 消息的总大小（包括所有参数）最大限制为 4 MB。
+
+另外，请记住所有 Payload 数据都记录在 [工作流执行事件历史](/workflow-execution/event#event-history) 中，大的事件历史会影响 Worker 性能。
+这是因为整个事件历史可能随 [工作流任务](/tasks#workflow-task) 一起传输到 Worker 进程。
+
+{/* TODO link to gRPC limit section when available */}
+
+某些 SDK 需要您传递上下文对象，其他则不需要。
+当涉及您的应用程序数据时——即序列化和编码到 Payload 中的数据——我们建议您使用一个对象作为包装应用程序数据的参数传递给活动。
+这样您就可以更改传递给活动的数据，而不会破坏函数或方法签名。
+
+活动定义的第一个参数是 `context.Context`。
+此参数对于活动定义是可选的，但建议使用，特别是当活动预期使用其他 Go SDK API 时。
+
+活动定义可以支持任意数量的自定义参数。
+但是，所有参数必须可序列化（参数不能是通道、函数、可变参数或不安全指针），建议传递一个可以稍后更新的单一结构体。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/yourapp/your_activity_definition_dacx.go">
+    查看源代码
+  </a>{' '}
+  在其余应用程序代码的上下文中。
+</div>
+
+```go
+// YourActivityParam 是传递给您的活动的 struct。
+// 使用 struct 以便您的函数签名在字段更改时保持兼容。
+type YourActivityParam struct {
+    ActivityParamX string
+    ActivityParamY int
+}
+// ...
+func (a *YourActivityObject) YourActivityDefinition(ctx context.Context, param YourActivityParam) (*YourActivityResultObject, error) {
+// ...
+}
+```
+
+### 如何定义活动返回值 {#activity-return-values}
+
+活动返回的所有数据必须可序列化。
+
+活动返回值受 Temporal 中 Payload 大小限制。默认 Payload 大小限制为 2MB，事件历史记录事务中任何 gRPC 消息大小的硬限制为 4MB（有关云限制请参阅[此处](https://docs.temporal.io/cloud/limits#per-message-grpc-limit)）。请记住，所有返回值都记录在 [工作流执行事件历史](/workflow-execution/event#event-history) 中。
+
+基于 Go 的活动定义可以只返回 `error` 或 `customValue, error` 组合（与工作流定义相同）。
+您可能希望使用 `struct` 类型来保存所有自定义值，但请记住它们都必须可序列化。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/yourapp/your_activity_definition_dacx.go">
+    查看源代码
+  </a>{' '}
+  在其余应用程序代码的上下文中。
+</div>
+
+```go
+// YourActivityResultObject 是您的活动返回的 struct。
+// 使用 struct 以便您可以返回多种不同类型的值。
+// 此外，如果字段更改，您的函数签名保持兼容。
+type YourActivityResultObject struct {
+    ResultFieldX string
+    ResultFieldY int
+}
+// ...
+func (a *YourActivityObject) YourActivityDefinition(ctx context.Context, param YourActivityParam) (*YourActivityResultObject, error) {
+// ...
+    result := &YourActivityResultObject{
+        ResultFieldX: "Success",
+        ResultFieldY: 1,
+    }
+    // 将结果返回给工作流执行。
+    // 结果保存在工作流执行的事件历史中。
+    return result, nil
+}
+```
+
+### 如何在 Go 中自定义活动类型 {#customize-activity-type}
+
+要自定义活动类型，请在向 Worker 注册活动时使用 `RegisterOptions` 设置 `Name` 参数。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/yourapp/worker/main_dacx.go">
+    查看源代码
+  </a>{' '}
+  在其余应用程序代码的上下文中。
+</div>
+
+```go
+func main() {
+// ...
+    yourWorker := worker.New(temporalClient, "your-custom-task-queue-name", worker.Options{})
+// ...
+    // 使用 RegisterOptions 更改活动类型的名称。
+    registerAOptions := activity.RegisterOptions{
+        Name: "JustAnotherActivity",
+    }
+    yourWorker.RegisterActivityWithOptions(yourapp.YourSimpleActivityDefinition, registerAOptions)
+    // 运行 Worker
+    err = yourWorker.Run(worker.InterruptCh())
+// ...
+}
+// ...
+```

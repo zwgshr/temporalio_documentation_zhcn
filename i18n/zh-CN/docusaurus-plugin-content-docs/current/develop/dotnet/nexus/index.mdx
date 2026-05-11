@@ -1,0 +1,84 @@
+---
+id: nexus
+title: Nexus
+sidebar_label: Nexus
+description: 使用 Nexus 在 Namespace 之间安全地连接 Workflows。
+tags:
+  - Nexus
+  - .NET
+---
+
+Nexus 是一个协议，支持在不同的 Namespace 之间调用 Workflow。它提供了一种安全且可扩展的方式来连接跨 Namespace 的服务。
+
+## 什么是 Nexus？ {#what-is-nexus}
+
+Nexus 包含三个主要组件：
+
+- **Nexus Endpoint**：一个命名的目标，指向一个 Worker 或外部 HTTP 端点
+- **Nexus Handler**：在 Worker 中实现的业务逻辑
+- **Nexus Operation**：客户端用来调用 Nexus Endpoint 的接口
+
+## Nexus Endpoint {#nexus-endpoint}
+
+Nexus Endpoint 是一个指向目标服务的命名地址。可以配置为指向：
+
+- 同一集群中的另一个 Worker（需要指定 target namespace 和 target task queue）
+- 外部 HTTP 端点（需要指定 target URL）
+
+### 创建 Nexus Endpoint {#creating-a-nexus-endpoint}
+
+使用 Temporal CLI 创建 Nexus Endpoint：
+
+```bash
+temporal operator nexus endpoint create \
+  --name my-endpoint \
+  --target-namespace my-namespace \
+  --target-task-queue my-task-queue
+```
+
+## Nexus Handler {#nexus-handler}
+
+Nexus Handler 是实现业务逻辑的代码，在 Worker 中运行。
+
+### 实现 Nexus Handler {#implementing-a-nexus-handler}
+
+```csharp
+using Temporalio.Worker;
+using Temporalio.Workflows;
+
+public class MyNexusWorkflow
+{
+    [NexusOperation]
+    public async Task<string> HandleOperationAsync(string input)
+    {
+        // 业务逻辑
+        return $"Processed: {input}";
+    }
+}
+```
+
+## Nexus Operation {#nexus-operation}
+
+Nexus Operation 是客户端用来调用 Nexus Endpoint 的接口。
+
+### 调用 Nexus Endpoint {#calling-a-nexus-endpoint}
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Client.nexus;
+
+var client = await TemporalClient.ConnectAsync(/* ... */);
+
+var operation = new NexusOperationHandle(
+    client,
+    "my-endpoint",
+    "operation-name",
+    new Dictionary<string, byte[]>());
+
+var result = await operation.ExecuteAsync<string>("input-data");
+```
+
+## 下一步 {#next-steps}
+
+- 了解更多关于 [Namespace 管理](/best-practices/managing-namespace)
+- 学习如何 [连接跨 Namespace 的 Workflows](/self-hosted-guide/namespaces)

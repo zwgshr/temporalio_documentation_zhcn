@@ -1,0 +1,61 @@
+---
+id: sla
+title: Service Level Agreement (SLA) - Temporal Cloud
+sidebar_label: SLA
+description: Temporal Cloud 提供两个可用性级别；标准和高可用性功能部署均为 99.99% 运行时间，SLA 分别保证 99.9% 和 99.99% 免受服务错误影响。
+slug: /cloud/sla
+toc_max_heading_level: 4
+keywords:
+  - explanation
+  - operations
+  - temporal cloud
+tags:
+  - Temporal Cloud
+  - Support
+---
+
+**Temporal Cloud 的服务级别协议是什么？SLA？**
+
+Temporal Cloud 提供两个可用性级别：[服务可用性](https://en.wikipedia.org/wiki/Reliability,_availability_and_serviceability)和合同[服务级别协议](https://en.wikipedia.org/wiki/Service-level_agreement)（SLA）。
+这些级别由您的部署模式设定：
+
+- **采用标准单区域部署的 Temporal Cloud**：
+  标准 Temporal Cloud 部署提供 99.99% 可用性，合同服务级别协议 (SLA) 保证 99.9% 免受服务错误影响。
+- **采用高可用性功能命名空间部署的 Temporal Cloud**：
+  使用高可用性功能的 Temporal Cloud 命名空间提供 99.99% 可用性，合同服务级别协议 (SLA) 保证 99.99% 免受服务错误影响。
+
+正常 Worker 请求（命令和轮询）的相同 SLA 适用于调用方和处理方命名空间中的 Nexus。
+
+要计算服务错误率，Temporal Cloud 会捕获五分钟间隔内到达命名空间的所有请求。
+我们记录发生的 gRPC 服务错误数量。
+对于每个命名空间，我们将服务错误率计算为 1 -（错误数/请求数）。
+费率按月平均，每季度重置。
+
+根据 SLA 记录的错误是服务错误，例如 `UNAVAILABLE` [gRPC 状态码](https://grpc.github.io/grpc/core/md_doc_statuscodes.html)。
+以下错误_不_计入 SLA：
+
+- `ClientVersionNotSupported`
+- `InvalidArgument`
+- `NamespaceAlreadyExists`
+- `NamespaceInvalidState`
+- `NamespaceNotActive`
+- `NamespaceNotFound`
+- `NotFound`
+- `PermissionDenied`
+- `QueryFailed`
+- `RetryReplication`
+- `StickyWorkerUnavailable`
+- `TaskAlreadyStarted`
+- `Throttling`（资源耗尽；触发重试）
+- `WorkflowExecutionAlreadyStarted`
+- `WorkflowNotReady`
+
+我们的内部警报系统基于所有错误的[服务级别目标](https://en.wikipedia.org/wiki/Service-level_objective)（SLO），而不仅仅是计入 SLA 的错误。
+当我们收到 SLO 未达标的警报时，我们会传呼值班工程师，这通常意味着问题在变得明显之前就已解决。
+
+在我们的组件内部，跨每个区域最少三个可用区分布。
+我们实施单元架构。
+每个单元包含托管命名空间所需的软件和服务。
+在每个单元内，组件跨每个区域最少三个可用区分布。
+
+有关当前系统状态和最近事件的信息，请参阅 [Temporal Status](https://status.temporal.io)。

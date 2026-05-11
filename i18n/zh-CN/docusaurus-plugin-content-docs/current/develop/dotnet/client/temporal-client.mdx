@@ -1,0 +1,454 @@
+---
+id: temporal-client
+title: Temporal 客户端 -.NET SDK
+sidebar_label: Temporal 客户端
+description:
+  使用 Temporal .NET SDK 创建 Temporal 客户端、连接到 Temporal Cloud、启动 Workflow 并获取 Workflow 结果，包含详细步骤和代码示例。
+keywords:
+  - developer guide
+  - sdk
+  - dotnet
+  - temporal client
+tags:
+  - .Net SDK
+  - Temporal SDKs
+  - Temporal Client
+  - Certificates
+---
+
+[Temporal 客户端](/encyclopedia/temporal-sdks#temporal-client) 使您能够与 Temporal 服务通信。
+与 Temporal 服务通信可以让您执行诸如启动 Workflow 执行、向 Workflow 执行发送 Signal 和 Query、获取 Workflow 结果等操作。
+
+本页面向您展示如何使用 .NET SDK 和 Temporal 客户端执行以下操作：
+
+- [连接到本地开发 Temporal 服务](#connect-to-development-service)
+- [连接到 Temporal Cloud](#connect-to-temporal-cloud)
+- [启动 Workflow 执行](#start-workflow)
+- [获取 Workflow 结果](#get-workflow-results)
+
+Temporal 客户端不能在 Workflow 内部初始化和使用。但是，在 Activity 内部使用 Temporal 客户端与 Temporal 服务通信是可以接受的，也是常见的做法。
+
+## 连接到开发 Temporal 服务 {#connect-to-development-service}
+
+使用
+[`TemporalClient.ConnectAsync`](https://dotnet.temporal.io/api/Temporalio.Client.TemporalClient.html#Temporalio_Client_TemporalClient_ConnectAsync_Temporalio_Client_TemporalClientConnectOptions_)
+创建客户端。连接选项包括 Temporal Server 地址、Namespace 和（可选的）TLS 配置。您可以直接在代码中提供这些选项，也可以使用 `Temporalio.Client.EnvConfig` 辅助类从**环境变量**和/或**TOML 配置文件**加载它们。我们推荐使用环境变量或配置文件来实现安全、可重复的配置。
+
+当您在本地运行 Temporal 服务时（例如使用
+[Temporal CLI 开发服务器](https://docs.temporal.io/cli/server#start-dev)），所需的选项最少。如果不指定主机/端口，大多数连接默认为 `127.0.0.1:7233` 和 `default` Namespace。
+
+<Tabs groupId="connect-options-dotnet" defaultValue="config-file" >
+
+<TabItem value="config-file" label="配置文件">
+
+您可以使用 TOML 配置文件为 Temporal 客户端设置连接选项。配置文件允许您配置多个配置文件，每个文件都有自己的连接选项集。然后您可以在创建 Temporal 客户端时指定要使用的配置文件。您可以使用环境变量 `TEMPORAL_CONFIG_FILE` 指定 TOML 文件的位置，或直接在代码中提供文件路径。如果不提供配置文件路径，SDK 会在 `~/.config/temporalio/temporal.toml` 或您操作系统上的等效位置查找它。有关配置文件和配置文件的更多详细信息，请参阅
+[环境配置](/references/client-environment-configuration)。
+
+:::info
+
+配置文件中设置的连接选项的优先级低于环境变量。这意味着如果您在配置文件和环境变量中都设置了同一个选项，则环境变量值
+覆盖配置文件中设置的选项。
+
+:::
+
+例如，以下 TOML 配置文件定义了两个配置文件：`default` 和 `prod`。每个配置文件都有自己的连接选项集。
+
+```toml title="config.toml"
+# Default profile for local development
+[profile.default]
+address = "localhost:7233"
+namespace = "default"
+
+# Optional: Add custom gRPC headers
+[profile.default.grpc_meta]
+my-custom-header = "development-value"
+trace-id = "dev-trace-123"
+
+# Production profile for Temporal Cloud
+[profile.prod]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+api_key = "your-api-key-here"
+
+# TLS configuration for production
+[profile.prod.tls]
+# TLS auto-enables when TLS config or an API key is present
+# disabled = false
+client_cert_path = "/etc/temporal/certs/client.pem"
+client_key_path  = "/etc/temporal/certs/client.key"
+
+# Custom headers for production
+[profile.prod.grpc_meta]
+environment     = "production"
+service-version = "v1.2.3"
+```
+
+您可以按如下方式使用配置文件中的配置文件创建 Temporal 客户端。在此示例中，您加载 `default` 配置文件以进行本地开发：
+
+```csharp title="LoadFromFile.cs" {27-30}
+using Temporalio.Client;
+using Temporalio.Client.EnvConfig;
+
+namespace TemporalioSamples.EnvConfig;
+
+/// <summary>
+/// Sample demonstrating loading the default environment configuration profile
+/// from a TOML file.
+/// </summary>
+public static class LoadFromFile
+{
+    public static async Task RunAsync()
+    {
+        Console.WriteLine("--- Loading default profile from config.toml ---");
+
+        try
+        {
+            // For this sample to be self-contained, we explicitly provide the path to
+            // the config.toml file included in this directory.
+            // By default though, the config.toml file will be loaded from
+            // ~/.config/temporalio/temporal.toml (or the equivalent standard config directory on your OS).
+            var configFile = Path.Combine(Directory.GetCurrentDirectory(), "config.toml");
+
+            // LoadClientConnectOptions is a helper that loads a profile and prepares
+            // the config for TemporalClient.ConnectAsync. By default, it loads the
+            // "default" profile.
+            var connectOptions = ClientEnvConfig.LoadClientConnectOptions(new ClientEnvConfig.ProfileLoadOptions
+            {
+                ConfigSource = DataSource.FromPath(configFile),
+            });
+
+            Console.WriteLine($"Loaded 'default' profile from {configFile}.");
+            Console.WriteLine($"  Address: {connectOptions.TargetHost}");
+            Console.WriteLine($"  Namespace: {connectOptions.Namespace}");
+            if (connectOptions.RpcMetadata?.Count > 0)
+            {
+                Console.WriteLine($"  gRPC Metadata: {string.Join(", ", connectOptions.RpcMetadata.Select(kv => $"{kv.Key}={kv.Value}"))}");
+            }
+
+            Console.WriteLine("\nAttempting to connect to client...");
+
+            var client = await TemporalClient.ConnectAsync(connectOptions);
+            Console.WriteLine("✅ Client connected successfully!");
+
+            // Test the connection by checking the service
+            var sysInfo = await client.Connection.WorkflowService.GetSystemInfoAsync(new());
+            Console.WriteLine("✅ Successfully verified connection to Temporal server!\n{0}", sysInfo);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"❌ Failed to connect: {ex.Message}");
+        }
+    }
+}
+```
+
+</TabItem>
+
+<TabItem value="env-vars" label="环境变量">
+
+使用 `EnvConfig` 包通过环境变量为 Temporal 客户端设置连接选项。有关所有可用环境变量及其默认值的列表，请参阅
+[环境配置](/references/client-environment-configuration)。
+
+例如，以下代码片段加载所有环境变量并使用这些变量中指定的选项创建 Temporal Client。如果您已在默认位置
+(`~/.config/temporalio/temporal.toml`) 或 `TEMPORAL_CONFIG_FILE` 环境变量指定的自定义位置定义了配置文件，这也将加载配置文件中的默认配置文件。但是，通过环境变量设置的任何选项都将优先。
+
+在运行 .NET 应用程序之前设置以下环境变量。用您的实际配置替换占位符值。由于这是用于本地开发 Temporal 服务，因此值连接到 `localhost:7233` 和 `default` Namespace。您可能完全省略这些变量，因为它们是默认值。
+
+```bash
+export TEMPORAL_NAMESPACE="default"
+export TEMPORAL_ADDRESS="localhost:7233"
+```
+
+设置环境变量后，使用以下代码创建 Temporal Client：
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Client.EnvConfig;
+
+namespace TemporalioSamples.EnvConfig;
+
+/// <summary>
+/// Sample demonstrating loading the default environment configuration profile
+/// from a TOML file.
+/// </summary>
+public static class LoadFromFile
+{
+    public static async Task RunAsync()
+    {
+        try
+        {
+            var connectOptions = ClientEnvConfig.LoadClientConnectOptions();
+
+            Console.WriteLine("\nAttempting to connect to client...");
+
+            var client = await TemporalClient.ConnectAsync(connectOptions);
+            Console.WriteLine("✅ Client connected successfully!");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"❌ Failed to connect: {ex.Message}");
+        }
+    }
+}
+```
+
+</TabItem>
+
+<TabItem value="code" label="代码">
+
+如果您不想使用环境变量或配置文件，可以直接在代码中指定连接选项。这对于本地开发和测试很方便。您也可以从环境变量或配置文件加载基本配置，然后在代码中覆盖特定选项。
+
+```csharp
+using System;
+using System.Threading.Tasks;
+using Temporalio.Client;
+
+namespace TemporalioSamples.Manual
+{
+    public static class ManualConnect
+    {
+        public static async Task RunAsync()
+        {
+            Console.WriteLine("--- Connecting manually to Temporal ---");
+
+            var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions
+            {
+                TargetHost = "localhost:7233",
+                Namespace  = "default",
+            });
+
+            Console.WriteLine("✅ Connected to local Temporal service!");
+        }
+    }
+}
+```
+
+</TabItem>
+
+</Tabs>
+
+## 连接到 Temporal Cloud {#connect-to-temporal-cloud}
+
+您可以使用 [API 密钥](/cloud/api-keys) 或通过 mTLS 连接到 Temporal Cloud。与连接本地开发实例相比，连接到 Temporal Cloud 或任何安全 Temporal 服务需要额外的连接选项：
+
+- 您的身份验证凭据。
+  - 如果您使用 API 密钥，请提供 API 密钥值。
+  - 如果您使用 mTLS，请提供 mTLS CA 证书和 mTLS 私钥。
+- 您的 _Namespace 和 Account ID_ 组合，格式为 `<namespace_id>.<account_id>`。
+- 推荐的 _端点_ 是 gRPC Namespace 端点：`<namespace>.<account>.tmprl.cloud:7233`。
+  此端点适用于所有 Namespace，并自动将流量定向到具有[高可用性](/cloud/high-availability)的 Namespace 的活跃区域。
+  有关端点选项的更多信息，请参阅[访问 Namespace](/cloud/namespaces#access-namespaces)。
+
+您可以在 Namespaces 选项卡上找到 Namespace 和 Account ID 以及端点：
+
+![The Namespace and Account ID combination on the left, and the regional endpoint on the right](/img/cloud/apikeys/namespaces-and-regional-endpoints.png)
+
+有关为 Temporal Cloud 管理和生成客户端证书的更多信息，请参阅
+[如何在 Temporal Cloud 中管理证书](/cloud/certificates)。
+
+您可以使用环境变量、配置文件或直接在代码中提供这些连接选项。
+
+<Tabs groupId="connect-api-key-options-dotnet" defaultValue="config-file" >
+
+<TabItem value="config-file" label="配置文件">
+
+您可以使用 TOML 配置文件为 Temporal 客户端设置连接选项。配置文件允许您配置多个配置文件，每个文件都有自己的连接选项集。然后您可以在创建 Temporal 客户端时指定要使用的配置文件。有关您可以在 TOML 文件中设置的所有可用配置选项的列表，请参阅
+[环境配置](/references/client-environment-configuration)。
+
+您可以使用环境变量 `TEMPORAL_CONFIG_FILE` 指定 TOML 文件的位置，或直接在代码中提供文件路径。如果不提供配置文件路径，SDK 会在默认路径 `~/.config/temporalio/temporal.toml` 中查找。
+
+:::info
+
+配置文件中设置的连接选项的优先级低于环境变量。这意味着如果您在配置文件和环境变量中都设置了同一个选项，则环境变量值
+覆盖配置文件中设置的选项。
+
+:::
+
+例如，以下 TOML 配置文件定义了一个 `cloud` 配置文件，其中包含通过 API 密钥连接到 Temporal Cloud 所需的连接选项：
+
+```toml
+# Cloud profile for Temporal Cloud
+[profile.cloud]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+api_key = "your-api-key-here"
+```
+
+如果您想使用 mTLS 身份验证而不是 API 密钥，请将 `api_key` 字段替换为您的 mTLS 证书和私钥：
+
+```toml
+# Cloud profile for Temporal Cloud
+[profile.cloud]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+tls_client_cert_data = "your-tls-client-cert-data"
+tls_client_key_path = "your-tls-client-key-path"
+```
+
+使用配置文件中定义的连接选项，按如下方式使用 `ClientEnvConfig.LoadClientConnectOptions`
+方法创建使用 `staging` 配置文件的 Temporal Client。加载配置文件后，您还可以在创建客户端之前以编程方式覆盖特定连接选项。
+
+```csharp title="LoadProfile.cs" {25. 41}
+using Temporalio.Client;
+using Temporalio.Client.EnvConfig;
+
+namespace TemporalioSamples.EnvConfig;
+
+/// <summary>
+/// Sample demonstrating loading a named environment configuration profile and
+/// programmatically overriding its values.
+/// </summary>
+public static class LoadProfile
+{
+    public static async Task RunAsync()
+    {
+        Console.WriteLine("--- Loading 'staging' profile with programmatic overrides ---");
+
+        try
+        {
+            var configFile = Path.Combine(Directory.GetCurrentDirectory(), "config.toml");
+            var profileName = "staging";
+
+            Console.WriteLine("The 'staging' profile in config.toml has an incorrect address (localhost:9999).");
+            Console.WriteLine("We'll programmatically override it to the correct address.");
+
+            // Load the 'staging' profile
+            var connectOptions = ClientEnvConfig.LoadClientConnectOptions(new ClientEnvConfig.ProfileLoadOptions
+            {
+                Profile = profileName,
+                ConfigSource = DataSource.FromPath(configFile),
+            });
+
+            // Override the target host to the correct address.
+            // This is the recommended way to override configuration values.
+            connectOptions.TargetHost = "localhost:7233";
+
+            Console.WriteLine($"\nLoaded '{profileName}' profile from {configFile} with overrides.");
+            Console.WriteLine($"  Address: {connectOptions.TargetHost} (overridden from localhost:9999)");
+            Console.WriteLine($"  Namespace: {connectOptions.Namespace}");
+
+            Console.WriteLine("\nAttempting to connect to client...");
+
+            var client = await TemporalClient.ConnectAsync(connectOptions);
+            Console.WriteLine("✅ Client connected successfully!");
+
+            // Test the connection by checking the service
+            var sysInfo = await client.Connection.WorkflowService.GetSystemInfoAsync(new());
+            Console.WriteLine("✅ Successfully verified connection to Temporal server!\n{0}", sysInfo);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"❌ Failed to connect: {ex.Message}");
+        }
+    }
+}
+```
+
+</TabItem>
+
+<TabItem value="env-vars" label="环境变量">
+
+连接到 Temporal Cloud 需要以下环境变量：
+
+- `TEMPORAL_NAMESPACE`：您的 Namespace 和 Account ID 组合，格式为 `<namespace_id>.<account_id>`。
+- `TEMPORAL_ADDRESS`：您的 Temporal Cloud Namespace 的 gRPC 端点。
+- `TEMPORAL_API_KEY`：您的 API 密钥值。如果您使用 API 密钥身份验证，则为必填。
+- `TEMPORAL_TLS_CLIENT_CERT_DATA` 或 `TEMPORAL_TLS_CLIENT_CERT_PATH`：您的 mTLS 客户端证书数据或文件路径。
+  如果您使用 mTLS 身份验证，则为必填。
+- `TEMPORAL_TLS_CLIENT_KEY_DATA` 或 `TEMPORAL_TLS_CLIENT_KEY_PATH`：您的 mTLS 客户端私钥数据或文件路径。
+  如果您使用 mTLS 身份验证，则为必填。
+
+在运行 .NET 应用程序之前，请确保这些环境变量存在于您的环境中。
+
+导入 `Temporalio.Client.EnvConfig` 命名空间以使用环境变量为 Temporal 客户端设置连接选项。
+`ClientEnvConfig.LoadClientConnectOptions` 方法会自动加载所有环境变量。有关所有可用环境变量及其默认值的列表，请参阅
+[环境配置](/references/client-environment-configuration)。
+
+例如，以下代码片段加载所有环境变量并使用这些变量中指定的选项创建 Temporal Client。如果您已在默认位置
+(`~/.config/temporalio/temporal.toml`) 或 `TEMPORAL_CONFIG_FILE` 环境变量指定的自定义位置定义了配置文件，这也将加载配置文件中的默认配置文件。但是，通过环境变量设置的任何选项都将优先。
+
+```csharp {16,20}
+using Temporalio.Client;
+using Temporalio.Client.EnvConfig;
+
+namespace TemporalioSamples.EnvConfig;
+
+/// <summary>
+/// Sample demonstrating loading the default environment configuration profile
+/// from a TOML file.
+/// </summary>
+public static class LoadFromFile
+{
+    public static async Task RunAsync()
+    {
+        try
+        {
+            var connectOptions = ClientEnvConfig.LoadClientConnectOptions();
+
+            Console.WriteLine("\nAttempting to connect to client...");
+
+            var client = await TemporalClient.ConnectAsync(connectOptions);
+            Console.WriteLine("✅ Client connected successfully!");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"❌ Failed to connect: {ex.Message}");
+        }
+    }
+}
+```
+
+</TabItem>
+
+<TabItem value="code" label="代码">
+
+您也可以直接在 .NET 代码中提供连接选项。要创建初始连接，请将 Namespace 和 API 密钥值提供给 ` TemporalClient.ConnectAsync` 方法。
+
+```csharp
+var myClient = TemporalClient.ConnectAsync(new(<endpoint>)
+{
+    Namespace = "<namespace_id>.<account_id>",
+    ApiKey = "<APIKey>",
+    Tls = new(),
+});
+```
+
+要更新 API 密钥，请更新现有客户端连接上 `ApiKey` 的值：
+
+```csharp
+myClient.Connection.ApiKey = myKeyUpdated;
+```
+
+</TabItem>
+
+</Tabs>
+
+## 启动 Workflow {#start-workflow}
+
+**如何使用 Temporal .NET SDK 启动 Workflow**
+
+[Workflow 执行](/workflow-execution) 语义依赖于几个参数——即，要启动 Workflow 执行，您必须提供将用于 Tasks（Worker 正在轮询的）的 Task Queue、Workflow 类型、特定语言的上下文数据和 Workflow 函数参数。
+
+生成 Workflow 执行的请求会导致 Temporal 服务在 Workflow 执行事件历史中创建第一个事件
+（[WorkflowExecutionStarted](/references/events#workflowexecutionstarted)）。然后
+Temporal 服务创建第一个 Workflow Task，导致第一个
+[WorkflowTaskScheduled](/references/events#workflowtaskscheduled) 事件。
+
+要在 .NET 中启动 Workflow 执行，请使用 Client 中的 `StartWorkflowAsync()` 或 `ExecuteWorkflowAsync()` 方法。您必须在提供给该方法的 `WorkflowOptions` 中设置 [Workflow Id](/workflow-execution/workflowid-runid#workflow-id) 和 [Task Queue](/task-queue)。
+
+```csharp
+var result = await client.ExecuteWorkflowAsync(
+    (MyWorkflow wf) => wf.RunAsync(),
+    new(id: "my-workflow-id", taskQueue: "my-task-queue");
+Console.WriteLine("Result: {0}", result);
+```
+
+## 获取 Workflow 结果 {#get-workflow-results}
+
+**如何使用 Temporal .NET SDK 获取 Workflow 执行的结果**
+
+如果启动 Workflow 执行的调用成功，您将可以访问 Workflow 执行的 Run Id。
+
+Workflow Id、Run Id 和 Namespace 可用于在系统中唯一标识 Workflow 执行并获取其结果。
+
+可以阻塞结果获取（同步执行）或在其他时间点获取结果（异步执行）。

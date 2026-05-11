@@ -1,0 +1,251 @@
+---
+id: dynamic-configuration
+title: Temporal Cluster 动态配置参考
+sidebar_label: 动态配置
+description: Temporal Cluster 提供动态配置键，您可以即时更新这些键以优化性能而无需中断服务。自定义这些设置以满足特定的工作流、活动、命名空间或任务队列要求，并在部署到生产环境之前进行充分测试。有关更多详细信息，请访问 Temporal GitHub 仓库。
+toc_max_heading_level: 4
+keywords:
+  - reference
+tags:
+  - Reference
+---
+
+Temporal Cluster 提供[动态配置](/temporal-service/configuration#dynamic-configuration) 键，您可以更新这些键并将其应用到正在运行的 Cluster 而无需重启服务。
+
+动态配置键在创建 Cluster 配置时使用默认值设置。
+您可以覆盖这些值，以便根据工作负载要求测试 Cluster 设置以获得最佳性能。
+
+有关动态配置键的完整列表，请参见 [https://github.com/temporalio/temporal/blob/main/common/dynamicconfig/constants.go](https://github.com/temporalio/temporal/blob/main/common/dynamicconfig/constants.go)。
+确保检查服务器发行说明以了解这些键和值的任何更改。
+
+有关动态配置键的默认值，请检查以下链接：
+
+- [Frontend Service](https://github.com/temporalio/temporal/blob/5783e781504d8ffac59f9848b830868f3139b980/service/frontend/service.go#L176)
+- [History Service](https://github.com/temporalio/temporal/blob/5783e781504d8ffac59f9848b830868f3139b980/service/history/configs/config.go#L309)
+- [Matching Service](https://github.com/temporalio/temporal/blob/5783e781504d8ffac59f9848b830868f3139b980/service/matching/config.go#L125)
+- [Worker Service](https://github.com/temporalio/temporal/blob/5783e781504d8ffac59f9848b830868f3139b980/service/worker/service.go#L193)
+
+设置动态配置是可选的。
+仅在需要覆盖默认值以在 Temporal Cluster 上实现更好性能时才更改这些值。
+此外，确保在生产环境中设置这些值之前测试您的更改。
+
+## 格式
+
+要覆盖默认动态配置值，请在 YAML 配置文件中指定要更改的动态配置键的自定义值和约束。
+创建动态配置文件时使用以下格式。
+
+```yaml
+testGetBoolPropertyKey:
+  - value: false
+  - value: true
+    constraints:
+      namespace: 'your-namespace'
+  - value: false
+    constraints:
+      namespace: 'your-other-namespace'
+testGetDurationPropertyKey:
+  - value: '1m'
+    constraints:
+      namespace: 'your-namespace'
+      taskQueueName: 'longIdleTimeTaskqueue'
+testGetFloat64PropertyKey:
+  - value: 12.0
+    constraints:
+      namespace: 'your-namespace'
+testGetMapPropertyKey:
+  - value:
+      key1: 1
+      key2: 'value 2'
+      key3:
+        - false
+        - key4: true
+          key5: 2.0
+```
+
+### 约束
+
+您可以定义某些动态配置键的约束，以设置在命名空间或任务队列级别应用的特定值。
+不对动态配置键定义约束会在整个 Cluster 中设置值。
+
+- 要为配置键设置全局值而不使用约束，请使用以下命令：
+
+  ```yaml
+  frontend.globalNamespaceRPS: # 跨 Cluster 应用的每个命名空间 RPC 速率限制总数。
+    - value: 5000
+  ```
+
+- 对于可以在命名空间级别自定义的键，您可以为不同的命名空间指定多个值，除此之外还有一个适用于所有命名空间的默认值。
+  要在命名空间级别设置值，请使用 `namespace`（字符串），如以下示例所示。
+
+  ```yaml
+  frontend.persistenceNamespaceMaxQPS: # Frontend 向持久化存储发送的查询数量速率限制。
+    - constraints: {} # 设置适用于所有命名空间的默认值
+      value: 2000 # 此键的默认值为 0。
+    - constraints: { namespace: 'namespace1' } # 设置"namespace1"命名空间可以发送到持久化存储的查询数量限制。
+      value: 4000
+    - constraints: { namespace: 'namespace2' }
+      value: 1000
+  ```
+
+- 对于可以在任务队列级别自定义的键，您可以指定除命名空间外的任务队列名称和任务类型。
+  要在任务队列级别设置值，请将 `taskQueueName`（字符串）与 `taskType`（可选；支持的值：`Workflow` 和 `Activity`）结合使用。
+
+  例如，如果您的工作流执行每秒创建大量工作流和活动任务，您可以向任务队列添加更多分区（默认为 4）以处理高吞吐量任务。
+  为此，请将以下内容添加到动态配置文件中。
+  请注意，如果更改分区数，则必须为任务队列的读取和写入操作设置相同的计数。
+
+  ```yaml
+  matching.numTaskqueueReadPartitions: # 任务队列读取操作的分区数。
+    - constraints: { namespace: 'namespace1', taskQueueName: 'tq' } # 适用于"tq"任务队列，用于工作流和活动。
+      value: 8 # 此键的默认值为 4。需要支持高流量的任务队列需要更高的分区数。根据您的轮询器计数设置这些值。
+    - constraints: {
+          namespace: 'namespace1',
+          taskQueueName: 'other-tq',
+          taskType: 'Activity',
+        } # 仅适用于"other_tq"任务队列的活动。
+      value: 20
+    - constraints: { namespace: 'namespace2' } # 适用于"namespace2"中的所有任务队列。
+      value: 10
+    - constraints: {} # 适用于"namespace1"中的所有其他任务队列和所有其他命名空间。
+      value: 16
+  matching.numTaskqueueWritePartitions: # 任务队列写入操作的分区数。
+    - constraints: { namespace: 'namespace1', taskQueueName: 'tq' } # 适用于"tq"任务队列，用于工作流和活动。
+      value: 8 # 此键的默认值为 4。需要支持高流量的任务队列需要更高的分区数。根据您的轮询器计数设置这些值。
+    - constraints: {
+          namespace: 'namespace1',
+          taskQueueName: 'other-tq',
+          taskType: 'Activity',
+        } # 仅适用于"other_tq"任务队列的活动。
+      value: 20
+    - constraints: { namespace: 'namespace2' } # 适用于"namespace2"中的所有任务队列。
+      value: 10
+    - constraints: {} # 适用于"namespace1"中的所有其他任务队列和所有其他命名空间。
+      value: 16
+  ```
+
+{/* 请注意，使用最多约束设置的值优先于使用较少约束设置的值，无论它们在动态配置键中的设置顺序如何。 */}
+
+有关如何设置动态配置的更多示例，请参见 [samples-server](https://github.com/temporalio/samples-server/blob/main/tls/config/dynamicconfig/development.yaml)。
+
+## 常用动态配置键
+
+下表列出了可用于对 Temporal Cluster 的请求进行速率限制的常用动态配置键。
+
+设置动态配置键是可选的。
+如果您选择为 Temporal Cluster 更新这些值，请确保配置足够的资源来处理负载。
+
+此处列出的所有值适用于 Temporal 服务器 v1.21。
+升级版本时，请检查[服务器发行说明](https://github.com/temporalio/temporal/releases)以验证任何潜在的破坏性更改。
+
+### 服务级 RPS 限制
+
+每秒请求数 (RPS) 动态配置键设置可以向 Cluster 中每个服务发出请求的速率。
+
+扩展服务时，调优 RPS 以测试您的工作负载并设置可接受的配置基准。
+超过这些限制会导致 `ResourceExhaustedError`。
+
+| 动态配置键 | 类型 | 描述 | 默认值 |
+| | ---- | --- | --- |
+| Frontend | | | |
+| `frontend.rps` | Int | 每个 Frontend Service 主机接受的请求速率限制（请求/秒）。 | 2400 |
+| `frontend.namespaceRPS` | Int | 每个命名空间在 Frontend Service 上接受的请求速率限制（请求/秒）。 | 2400 |
+| `frontend.namespaceCount` | Int | 每个 Frontend Service 主机每个命名空间的并发任务队列轮询数限制。 | 1200 |
+| `frontend.globalNamespaceRPS` | Int | 每个命名空间接受的请求速率限制，跨 Cluster 应用。限制均匀分布在可用的 Frontend Service 实例之间。如果设置了此值，它将覆盖每个实例的限制（`frontend.namespaceRPS`）。 | 0 |
+| `internal-frontend.globalNamespaceRPS` | Int | 在每个 Internal-Frontend Service 主机上接受的请求速率限制，跨 Cluster 应用。 | 0 |
+| History | | | |
+| `history.rps` | Int | 每个 History Service 主机接受的请求速率限制（请求/秒）。 | 3000 |
+| Matching | | | |
+| `matching.rps` | Int | 每个 Matching Service 主机接受的请求速率限制（请求/秒）。 | 1200 |
+| `matching.numTaskqueueReadPartitions` | Int | 任务队列的读取分区数。必须与 `matching.numTaskqueueWritePartitions` 一起设置。 | 4 |
+| `matching.numTaskqueueWritePartitions` | Int | 任务队列的写入分区数。 | 4 |
+
+### 持久化存储的 QPS 限制
+
+每秒查询数 (QPS) 动态配置键设置服务每秒可以向持久化存储发出的最大查询数。
+
+持久化存储速率限制是同步评估的。
+根据数据库容量和工作负载调整这些键。
+如果向持久化存储发出的查询数超过动态配置值，您将看到任务上的延迟和超时。
+
+| 动态配置键 | 类型 | 描述 | 默认值 |
+| | ---- | --- | --- |
+| Frontend | | | |
+| `frontend.persistenceMaxQPS` | Int | Frontend Service 主机可以发送到持久化存储的每秒最大查询数。 | 2000 |
+| `frontend.persistenceNamespaceMaxQPS` | Int | Frontend Service 主机上每个命名空间可以发送到持久化存储的每秒最大查询数。 <br /> 如果此配置的设置值小于或等于 0，则应用为 `frontend.persistenceMaxQPS` 设置的值。 | 0 |
+| History | | | |
+| `history.persistenceMaxQPS` | Int | History 主机可以发送到持久化存储的每秒最大查询数。 | 9000 |
+| `history.persistenceNamespaceMaxQPS` | Int | History 主机可以发送到持久化存储的每个命名空间的每秒最大查询数。 <br /> 如果此配置的设置值小于或等于 0，则应用为 `history.persistenceMaxQPS` 设置的值。 | 0 |
+| Matching | | | |
+| `matching.persistenceMaxQPS` | Int | Matching Service 主机可以发送到持久化存储的每秒最大查询数。 | 9000 |
+| `matching.persistenceNamespaceMaxQPS` | Int | Matching 主机可以为每个命名空间发送到持久化存储的每秒最大查询数。<br /> 如果此配置的设置值小于或等于 0，则应用为 `matching.persistenceMaxQPS` 设置的值。 | 0 |
+| Worker | | | |
+| `worker.persistenceMaxQPS` | Int | Worker Service 主机可以发送到持久化存储的每秒最大查询数。 | 100 |
+| `worker.persistenceNamespaceMaxQPS` | Int | Worker 主机可以为每个命名空间发送到持久化存储的每秒最大查询数。 <br /> 如果此配置的设置值小于或等于 0，则应用为 `worker.persistenceMaxQPS` 设置的值。 | 0 |
+| Visibility | | | |
+| `system.visibilityPersistenceMaxReadQPS` | Int | Visibility 数据库可以接收用于读取操作的每秒最大查询数。 | 9000 |
+| `system.visibilityPersistenceMaxWriteQPS` | Int | Visibility 数据库可以接收用于写入操作的每秒最大查询数。 | 9000 |
+
+### 活动和 Workflow 默认策略设置
+
+您可以使用以下动态配置键在 Cluster 级别为活动和 Workflow [重试策略](/encyclopedia/retry-policies)定义默认值。
+
+| 动态配置键 | 类型 | 描述 | 默认值 |
+| | ---- | --- | --- |
+| `history.defaultActivityRetryPolicy` | Map（键值对元素） | 当未在代码中为活动明确设置活动重试策略时的服务器配置。 | [重试策略的默认值](/encyclopedia/retry-policies#default-values-for-retry-policy) |
+| `history.defaultWorkflowRetryPolicy` | Map（键值对元素） | 用户设置了显式 `RetryPolicy` 但未指定所有字段的重试策略未设置字段的值。 | [重试策略的默认值](/encyclopedia/retry-policies#default-values-for-retry-policy) |
+
+### 大小限制设置
+
+Cluster 中的持久化存储为最佳性能设置了默认大小限制。一些相关的动态配置键如下所列。
+
+这些键的默认值基于大量测试。
+您可以更改这些值，但请确保配置足够的数据库资源来处理更改后的值。
+
+有关平台限制的详细信息，请参阅 [Temporal 平台限制表](/self-hosted-guide/defaults)。
+
+| 动态配置键 | 类型 | 描述 | 默认值 |
+| | ---- | --- | --- |
+| `limit.maxIDLength` | Int | 各种 ID 的长度限制，包括：`Namespace`、`TaskQueue`、`WorkflowID`、`ActivityID`、`TimerID`、`WorkflowType`、`ActivityType`、`SignalName`、`MarkerName`、`ErrorReason`/`FailureReason`/`CancelCause`、`Identity` 和 `RequestID`。 | 1000 |
+| `limit.blobSize.warn` | Int | Event 中 BLOB 大小的限制（字节），当服务器日志中抛出警告时。 | 512 KB (512 × 1024) |
+| `limit.blobSize.error` | Int | Event 中 BLOB 大小的限制（字节），当事务中发生错误时。 | 2 MB (2 × 1024 × 1024) |
+| `limit.historySize.warn` | Int | Workflow 执行 Event History 大小警告的字节限制。 | 10 MB (10 × 1024 × 1024) |
+| `limit.historySize.error` | Int | Workflow 执行超过允许大小而发生错误的字节限制。 | 50 MB (50 × 1024 × 1024) |
+| `limit.historyCount.warn` | Int | Workflow 执行 Event History 大小警告的事件数限制。 | 10,240 个 Events |
+| `limit.historyCount.error` | Int | Workflow 执行超过允许事件数而发生错误的事件数限制。 | 51,200 个事件 |
+| `limit.numPendingActivities.error` | Int | Workflow 执行在 `ScheduleActivityTask` 失败并报错之前可以拥有的最大挂起活动数。 | 2000 |
+| `limit.numPendingSignals.error` | Int | Workflow 执行在来自此 Workflow 的 `SignalExternalWorkflowExecution` 命令失败并报错之前可以拥有的最大挂起信号数。 | 2000 |
+| `history.maximumSignalsPerExecution` | Int | Workflow 接收信号的最大数量，超出此限制将抛出"无效参数"错误。 | 10000 |
+| `limit.numPendingCancelRequests.error` | Int | Workflow 执行在 `RequestCancelExternalWorkflowExecution` 命令失败并报错之前可以拥有的取消其他 Workflow 的最大挂起请求数。 | 2000 |
+| `limit.numPendingChildExecutions.error` | Int | Workflow 执行在 `StartChildWorkflowExecution` 命令失败并报错之前可以拥有的最大挂起子 Workflow 数。 | 2000 |
+| `frontend.visibilityMaxPageSize` | Int | ListWorkflowExecutions API 中一页显示的 Workflow 执行的最大数量。 | 1000 |
+
+### 辅助可见性设置
+
+辅助可见性配置键在您的 Temporal Cluster 上启用双可见性。
+这在迁移可见性数据库或创建备份可见性存储时很有用。
+
+| 动态配置键 | 类型 | 描述 | 默认值 |
+| | ---- | --- | --- |
+| `system.enableReadFromSecondaryVisibility` | Boolean | 启用从[辅助可见性存储](/dual-visibility)读取，可以按命名空间设置。允许值为 `true` 或 `false`。 | `false` |
+| `system.secondaryVisibilityWritingMode` | | 启用向辅助可见性存储写入可见性数据，可以按命名空间设置。将此值设置为 `on` 会禁用对主可见性存储的写入操作。允许值：<br /> `off`：仅启用向主可见性存储的写入。 <br /> `on`：仅启用向辅助可见性存储的写入。<br /> `dual`：启用同时向主和辅助可见性存储的写入。 | `off` |
+
+### 服务器版本检查设置
+
+Temporal 服务器报告服务器版本及其连接到的 SDK 版本，以确定 Web UI 是否应显示关于有新版本可安装的横幅。这可以通过定义以下值或将 `TEMPORAL_VERSION_CHECK_DISABLED` 环境变量设置为 `1` 来禁用。
+
+| 动态配置键 | 类型 | 描述 | 默认值 |
+| | ---- | --- | --- |
+| `frontend.enableServerVersionCheck` | Boolean | 启用 Temporal 服务器报告有关当前服务器和 SDK 的版本信息。允许值为 `true` 或 `false`。 | `true` |
+
+### Nexus 设置
+
+与 Nexus 管理相关的设置。
+
+有关这些配置的更详细说明，请参阅[仓库内 Nexus 架构文档](https://github.com/temporalio/temporal/blob/6cb70c0785fd7ba4574ed91d772fe17dff4981b4/docs/architecture/nexus.md)。
+
+| 动态配置键 | 类型 | 描述 | 默认值 |
+| | ---- | --- | --- |
+| `system.enableNexus` | Boolean | 启用 Nexus 功能。在 1.31.0 中移除（Nexus 始终启用）。 | `true`（自 1.27 起） |
+| `component.nexusoperations.useSystemCallbackURL` | String | 控制是否使用 temporal://system 作为服务器生成的回调 URL。（服务器 1.30 或更高版本） | `false` |
+| `component.nexusoperations.callback.endpoint.template` | String | 定义用于构建 Nexus 回调 URL 的 URL 模板。（仅适用于实验性外部端点目标功能或服务器早于 1.30。） | 未设置 |
+| `component.callbacks.allowedAddresses` | Object | 定义服务器将接受的回调 URL 模式的安全允许列表；用于限制可以调用哪些回调端点。（仅适用于实验性外部端点目标功能或服务器早于 1.30。） | 未设置 |

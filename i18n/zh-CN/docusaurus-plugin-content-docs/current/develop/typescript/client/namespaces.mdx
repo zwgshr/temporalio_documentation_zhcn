@@ -1,0 +1,50 @@
+---
+id: namespaces
+title: 管理命名空间 - TypeScript SDK
+sidebar_label: 命名空间
+slug: /develop/typescript/client/namespaces
+toc_max_heading_level: 2
+keywords:
+  - namespaces
+tags:
+  - Namespaces
+  - TypeScript SDK
+  - Temporal SDKs
+description: 使用 CLI 或 SDK API 高效创建和管理 Temporal 上的命名空间。使用自定义授权器隔离 Workflow 执行、控制访问，并通过 Temporal Cloud UI 或 CLI 进行管理。
+---
+
+## 如何创建和管理命名空间 {#namespaces}
+
+您可以使用 Temporal CLI 或 SDK API 创建、更新、弃用或删除您的[命名空间](/namespaces)。
+
+使用命名空间根据您的需求隔离 Workflow 执行。例如，您可以使用命名空间匹配开发生命周期，方法是使用单独的 `dev` 和 `prod` 命名空间。您也可以使用它们来确保不同团队之间的 Workflow 执行永远不会通信——例如，确保 `teamA` 命名空间永远不会影响 `teamB` 命名空间。
+
+在 Temporal Cloud 上，使用 [Temporal Cloud UI](/cloud/namespaces#create-a-namespace) 从 UI 创建和管理命名空间，或使用 [tcld 命令](https://docs.temporal.io/cloud/tcld/namespace/) 从命令行界面管理命名空间。
+
+在自托管 Temporal Service 上，您可以使用 Temporal CLI（推荐）或以编程方式使用 API 注册和管理您的命名空间。请注意，这些 API 和 Temporal CLI 命令不适用于 Temporal Cloud。
+
+在 Temporal Service 的 Frontend Service 上使用自定义[授权器](/self-hosted-guide/security#authorizer-plugin)来设置谁能创建、更新或弃用命名空间的限制。
+
+在将命名空间设置到 Temporal Client 之前，必须先向 Temporal Service 注册命名空间。
+
+### 如何注册命名空间 {#register-namespace}
+
+注册命名空间会在 Temporal Service 或 Temporal Cloud 上创建一个命名空间。
+
+在 Temporal Cloud 上，使用 [Temporal Cloud UI](/cloud/namespaces#create-a-namespace) 或 [tcld 命令](https://docs.temporal.io/cloud/tcld/namespace/) 创建命名空间。
+
+在自托管 Temporal Service 上，您可以使用 Temporal CLI（推荐）或以编程方式使用 API 注册您的命名空间。请注意，这些 API 和 Temporal CLI 命令不适用于 Temporal Cloud。
+
+在 Temporal Service 的 Frontend Service 上使用自定义[授权器](/self-hosted-guide/security#authorizer-plugin)来设置谁能创建、更新或弃用命名空间的限制。
+
+### 如何管理命名空间 {#manage-namespaces}
+
+您可以获取命名空间的详细信息、更新命名空间配置，以及弃用或删除您的命名空间。
+
+在 Temporal Cloud 上，使用 [Temporal Cloud UI](/cloud/namespaces#create-a-namespace) 或 [tcld 命令](https://docs.temporal.io/cloud/tcld/namespace/) 管理命名空间。
+
+在自托管 Temporal Service 上，您可以使用 Temporal CLI（推荐）或以编程方式使用 API 管理已注册的命名空间。请注意，这些 API 和 Temporal CLI 命令不适用于 Temporal Cloud。
+
+在 Temporal Service 的 Frontend Service 上使用自定义[授权器](/self-hosted-guide/security#authorizer-plugin)来设置谁能创建、更新或弃用命名空间的限制。
+
+在将命名空间设置到 Temporal Client 之前，必须先向 Temporal Service 注册命名空间。

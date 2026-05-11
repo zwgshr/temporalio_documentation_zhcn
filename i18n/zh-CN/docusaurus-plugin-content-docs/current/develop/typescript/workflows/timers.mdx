@@ -1,0 +1,168 @@
+---
+id: timers
+title: 计时器 - TypeScript SDK
+sidebar_label: 计时器
+description: 了解如何使用 Temporal 的 Timer 功能来延迟工作流执行。
+toc_max_heading_level: 2
+keywords:
+  - timers
+  - sleep
+  - delays
+  - workflow
+  - temporal sdk
+tags:
+  - Workflows
+  - Timers
+  - TypeScript SDK
+---
+
+## 计时器
+
+计时器允许工作流暂停执行指定的时间。
+Temporal SDK 提供两种计时器实现：一种使用 [`Date`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Date/Date) 对象或时间戳，另一种使用毫秒数的持续时间。
+
+## sleep
+
+`sleep` 函数暂停工作流执行，直到指定的时间过去：
+
+```typescript
+import { sleep } from '@temporalio/workflow';
+
+export async function delayedGreeting(name: string): Promise<string> {
+  // 等待 5 秒
+  await sleep('5 seconds');
+  return `Hello, ${name}!`;
+}
+
+export async function longRunningWorkflow(): Promise<void> {
+  // 等待直到未来的特定时间
+  const futureDate = new Date(Date.now() + 60000); // 1 分钟
+  await sleep(futureDate);
+}
+```
+
+## 使用计时器
+
+### 基本延迟
+
+```typescript
+import { sleep } from '@temporalio/workflow';
+
+export async function myWorkflow(): Promise<void> {
+  // 延迟 30 秒
+  await sleep('30 seconds');
+  // 继续工作流
+}
+```
+
+### 持续时间延迟
+
+```typescript
+import { sleep } from '@temporalio/workflow';
+
+export async function myWorkflow(): Promise<void> {
+  // 延迟 5 分钟
+  await sleep({ seconds: 300 });
+  // 继续工作流
+}
+```
+
+### 重复计时器
+
+```typescript
+import { sleep } from '@temporalio/workflow';
+
+export async function repeatEvery(fn: () => Promise<void>, intervalMs: number): Promise<void> {
+  while (true) {
+    await fn();
+    await sleep(intervalMs);
+  }
+}
+```
+
+### 带超时的活动
+
+在启动活动时使用计时器来实现超时：
+
+```typescript
+import { proxyActivities } from '@temporalio/workflow';
+
+const { myActivity } = proxyActivities<typeof myActivity>({
+  startToCloseTimeout: '1 minute',
+});
+
+export async function myWorkflow(): Promise<void> {
+  const timeoutMs = 30 * 1000; // 30 秒
+
+  await Promise.race([
+    myActivity('some input'),
+    sleep(timeoutMs).then(() => {
+      throw new Error('Activity timed out');
+    }),
+  ]);
+}
+```
+
+## 计时器和取消
+
+计时器在取消时抛出 `CancelledFailure`：
+
+```typescript
+import { sleep, isCancellation, CancellationScope } from '@temporalio/workflow';
+
+export async function myWorkflow(): Promise<void> {
+  try {
+    await CancellationScope.cancellable(async () => {
+      const promise = sleep(60 * 1000); // 1 分钟
+      CancellationScope.current().cancel();
+      await promise;
+    });
+  } catch (e) {
+    if (isCancellation(e)) {
+      console.log('Timer was cancelled');
+    } else {
+      throw e;
+    }
+  }
+}
+```
+
+## 计时器解析
+
+计时器支持多种格式的时间解析：
+
+| 格式 | 示例 |
+|---|---|
+| 数字（毫秒） | `5000` |
+| 字符串持续时间 | `'5 seconds'`, `'1 minute'`, `'2 hours'` |
+| 对象 | `{ seconds: 5 }`, `{ minutes: 1, hours: 2 }` |
+
+```typescript
+// 所有这些都表示 5 秒
+await sleep(5000);
+await sleep('5 seconds');
+await sleep('5s');
+await sleep({ seconds: 5 });
+```
+
+## 计时器分辨率
+
+Temporal 计时器具有秒级分辨率。
+不到一秒的持续时间会向上取整到最近的整秒。
+
+```typescript
+// 实际等待 1 秒
+await sleep('500 milliseconds');
+
+// 实际等待 2 秒
+await sleep('1500 milliseconds');
+```
+
+## 与 Node.js setTimeout 的区别
+
+| 特性 | Temporal 计时器 | Node.js setTimeout |
+|---|---|---|
+| 工作流可靠性 | ✓ 保证执行 | ✗ 可能丢失 |
+| 取消传播 | ✓ 自动传播到子项 | 需要手动处理 |
+| 持久化 | ✓ 跨 Worker 重启 | ✗ 仅内存中 |
+| 分辨率 | 秒级 | 毫秒级 |

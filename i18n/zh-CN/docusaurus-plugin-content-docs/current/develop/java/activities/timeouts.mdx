@@ -1,0 +1,211 @@
+---
+id: timeouts
+title: Activity 超时 - Java SDK
+sidebar_label: 超时
+description:
+  本节介绍如何使用 Java SDK 实现 Worker
+toc_max_heading_level: 4
+keywords:
+  - java
+tags:
+  - Java SDK
+  - Temporal SDKs
+---
+
+## Activity 超时
+
+每个 Activity 超时控制 Activity 执行不同方面的最大持续时间。
+
+Activity Options 中提供以下超时：
+
+- **[计划到关闭超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout)：** 是允许整个 [Activity 执行](/activity-execution) 的最大时间。
+- **[开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)：** 是允许单个 [Activity Task 执行](/tasks#activity-task-execution) 的最大时间。
+- **[计划到开始超时](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout)：** 是允许从 [Activity Task](/tasks#activity-task) 被调度到 [Worker](/workers#worker) 开始该 Activity Task 的最大时间。
+
+Activity 执行必须设置开始到关闭超时或计划到关闭超时。
+
+从 [`ActivityOptions.Builder`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/activity/ActivityOptions.Builder.html) 类设置您的 Activity 超时。
+
+可用的超时：
+
+- ScheduleToCloseTimeout()
+- ScheduleToStartTimeout()
+- StartToCloseTimeout()
+
+您可以在 Workflow 实现中使用 `ActivityStub` 设置 Activity Options，或在 Worker 中使用 `WorkflowImplementationOptions` 为每个 Activity 设置。
+
+以下使用 `ActivityStub`。
+
+```java
+GreetingActivities activities = Workflow.newActivityStub(GreetingActivities.class,
+    ActivityOptions.newBuilder()
+        .setScheduleToCloseTimeout(Duration.ofSeconds(5))
+        // .setStartToCloseTimeout(Duration.ofSeconds(2)
+        // .setScheduletoCloseTimeout(Duration.ofSeconds(20))
+        .build());
+```
+
+以下使用 `WorkflowImplementationOptions`。
+
+```java
+WorkflowImplementationOptions options =
+    WorkflowImplementationOptions.newBuilder()
+        .setActivityOptions(
+            ImmutableMap.of(
+                "GetCustomerGreeting",
+                // Set Activity Execution timeout
+                ActivityOptions.newBuilder()
+                    .setScheduleToCloseTimeout(Duration.ofSeconds(5))
+                    // .setStartToCloseTimeout(Duration.ofSeconds(2))
+                    // .setScheduleToStartTimeout(Duration.ofSeconds(5))
+                    .build()))
+        .build();
+```
+
+:::note
+
+如果您使用 `WorkflowImplementationOptions.setActivityOptions()` 为每个 Activity 类型定义选项，然后在 Workflow 中使用 `ActivityStub` 再次专门设置它们会覆盖此设置。
+
+:::
+
+### 自定义 Activity 重试策略 {#activity-retries}
+
+重试策略与超时协同工作，提供精细控制以优化执行体验。
+
+如果未提供自定义策略，Activity 执行会自动关联默认的 [重试策略](/encyclopedia/retry-policies)。
+
+要设置重试策略（在 Java 中称为 [重试选项](/encyclopedia/retry-policies)），请使用 [`ActivityOptions.newBuilder.setRetryOptions()`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/activity/ActivityOptions.Builder.html)。
+
+- 类型：`RetryOptions`
+- 默认值：服务器定义的 Activity 重试策略。
+
+- 使用 `ActivityStub`
+
+  ```java
+  private final ActivityOptions options =
+      ActivityOptions.newBuilder()
+          // note that either StartToCloseTimeout or ScheduleToCloseTimeout are
+          // required when setting Activity options.
+          .setStartToCloseTimeout(Duration.ofSeconds(5))
+          .setRetryOptions(
+              RetryOptions.newBuilder()
+                  .setInitialInterval(Duration.ofSeconds(1))
+                  .setMaximumInterval(Duration.ofSeconds(10))
+                  .build())
+          .build();
+  ```
+
+- 使用 `WorkflowImplementationOptions`
+
+  ```java
+  WorkflowImplementationOptions options =
+        WorkflowImplementationOptions.newBuilder()
+            .setActivityOptions(
+                ImmutableMap.of(
+                    "EmailCustomerGreeting",
+                    ActivityOptions.newBuilder()
+                        // note that either StartToCloseTimeout or ScheduleToCloseTimeout are
+                        // required when setting Activity options.
+                        .setStartToCloseTimeout(Duration.ofSeconds(5))
+                        .setRetryOptions(
+                            RetryOptions.newBuilder()
+                                .setDoNotRetry(NullPointerException.class.getName())
+                                .build())
+                        .build()))
+            .build();
+  ```
+
+## Activity 下次重试延迟 {#activity-next-retry-delay}
+
+您可以抛出带有 `NextRetryDelay` 字段设置的 [`ApplicationFailure`](/references/failures#application-failure)。此值将替换并覆盖重试策略上的重试间隔。
+
+例如，如果在一个 Activity 中，您想基于尝试次数来设置间隔，可以这样做：
+
+```java
+int attempt = Activity.getExecutionContext().getInfo().getAttempt();
+
+throw ApplicationFailure.newFailureWithCauseAndDelay(
+    "Something bad happened on attempt " + attempt,
+    "my_failure_type",
+    null,
+    3 * Duration.ofSeconds(attempt));
+```
+
+## Activity 心跳 {#activity-heartbeats}
+
+[Activity 心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat) 是正在执行 Activity 的 [Worker 进程](/workers#worker-process) 向 [Temporal Service](/temporal-service) 发送的一个 ping。
+每次心跳都会通知 Temporal Service [Activity 执行](/activity-execution) 正在取得进展，并且 Worker 没有崩溃。
+如果 Temporal Service 在 [心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout) 时间段内没有收到心跳，Activity 将被视为失败，并且可以根据重试策略调度另一个 [Activity Task 执行](/tasks#activity-task-execution)。
+
+心跳不一定总是发送到 Temporal Service——它们可能会被 Worker [节流](/encyclopedia/detecting-activity-failures#throttling)。
+
+当 Activity 心跳时，Activity 取消会从 Temporal Service 传递到 Activity。不发送心跳的 Activity 无法接收取消。心跳节流可能导致取消比预期更晚传递。
+
+心跳可以包含一个描述 Activity 当前进度的 `details` 字段。
+如果 Activity 被重试，Activity 可以从最后发送的心跳中访问 `details`。
+
+要在 Java 中为 Activity 执行发送心跳，请使用 `Activity.getExecutionContext().heartbeat()` 类方法。
+
+```java
+public class YourActivityDefinitionImpl implements YourActivityDefinition {
+
+  @Override
+  public String yourActivityMethod(YourActivityMethodParam param) {
+    // ...
+    Activity.getExecutionContext().heartbeat(details);
+    // ...
+  }
+  // ...
+}
+```
+
+该方法接受一个可选参数，即上面的 `details` 变量，它代表 Activity 执行的最新进度。
+此方法可以接受多种类型，如异常对象、自定义对象或字符串。
+
+如果 Activity 执行超时，最后一次心跳的 `details` 会包含在抛出的 `ActivityTimeoutException` 中，调用 Workflow 可以捕获该异常。
+然后 Workflow 可以使用 `details` 信息将传递给下一个 Activity 调用（如果需要）。
+
+在 Activity 重试的情况下，可以使用 `Activity.getExecutionContext().getHeartbeatDetails(Class<V> detailsClass)` 从上一次失败的尝试中获取并提取最后一次心跳的 `details`。
+
+### 心跳超时 {#heartbeat-timeout}
+
+[心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout) 与 [Activity 心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat) 结合使用。
+
+要设置 [心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout)，请使用 [`ActivityOptions.newBuilder.setHeartbeatTimeout`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/activity/ActivityOptions.Builder.html)。
+
+- 类型：`Duration`
+- 默认值：无
+
+您可以在 Workflow 实现中使用 `ActivityStub` 设置 Activity Options，或在 Worker 中使用 `WorkflowImplementationOptions` 为每个 Activity 设置。
+请注意，如果您使用 `WorkflowImplementationOptions.setActivityOptions()` 为每个 Activity 类型定义选项，然后在 Workflow 中使用 `ActivityStub` 再次专门设置它们会覆盖此设置。
+
+- 使用 `ActivityStub`
+
+  ```java
+  private final GreetingActivities activities =
+      Workflow.newActivityStub(
+          GreetingActivities.class,
+          ActivityOptions.newBuilder()
+              // note that either StartToCloseTimeout or ScheduleToCloseTimeout are
+              // required when setting Activity options.
+              .setStartToCloseTimeout(Duration.ofSeconds(5))
+              .setHeartbeatTimeout(Duration.ofSeconds(2))
+              .build());
+  ```
+
+- 使用 `WorkflowImplementationOptions`
+
+  ```java
+  WorkflowImplementationOptions options =
+        WorkflowImplementationOptions.newBuilder()
+            .setActivityOptions(
+                ImmutableMap.of(
+                "EmailCustomerGreeting",
+                    ActivityOptions.newBuilder()
+                        // note that either StartToCloseTimeout or ScheduleToCloseTimeout are
+                        // required when setting Activity options.
+                        .setStartToCloseTimeout(Duration.ofSeconds(5))
+                        .setHeartbeatTimeout(Duration.ofSeconds(2))
+                        .build()))
+            .build();
+  ```

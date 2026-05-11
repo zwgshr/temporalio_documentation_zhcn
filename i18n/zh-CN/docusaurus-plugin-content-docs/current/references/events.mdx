@@ -1,0 +1,660 @@
+---
+id: events
+title: Temporal Events 参考
+sidebar_label: 事件
+description: Temporal Service 中的 Events 响应外部事件和 Workflow Commands。Workflow Execution Event History 包括 WorkflowExecutionStarted、WorkflowExecutionCompleted、WorkflowExecutionFailed 等。
+toc_max_heading_level: 4
+keywords:
+  - reference
+tags:
+  - Reference
+---
+
+[Events](/workflow-execution/event#event) 由 [Temporal Service](/temporal-service) 创建，以响应外部事件和 [Workflow Execution](/workflow-execution) 生成的 [Commands](/workflow-execution#command)。
+下面列出了可能出现在 Workflow Execution [Event History](/workflow-execution/event#event-history) 中的所有 Events。
+
+### WorkflowExecutionStarted
+
+这始终是 Workflow Execution Event History 中的第一个 [Event](/workflow-execution/event#event)。
+它表示 Temporal Service 收到了生成 Workflow Execution 的请求。
+
+| 字段                              | 描述                                                                                                                                                    |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| workflow_type                      | 启动的 [Workflow](/workflows) 的 [名称](/workflow-definition#workflow-type)。                                                                   |
+| parent_workflow_namespace          | 父 [Workflow Execution](/workflow-execution) 的 [命名空间](/namespaces)（如果适用）。                                                           |
+| parent_workflow_execution          | 标识父 Workflow 及其执行运行。                                                                                                          |
+| parent_initiated_event_id          | 此 Event 对应的 [StartWorkflowExecutionInitiated](#startchildworkflowexecutioninitiated) Event 的 Id。                                            |
+| task_queue                         | 此 [Workflow Task](/tasks#workflow-task) 被加入的 [任务队列](/task-queue)。                                                                 |
+| input                              | SDK 反序列化以为 Workflow 提供参数的信息。                                                                              |
+| workflow_execution_timeout         | [Workflow Execution](/workflow-execution) 的总超时时间，包括重试和 continue-as-new。                                               |
+| workflow_run_timeout               | 单个 Workflow 运行的超时。                                                                                                                              |
+| workflow_task_timeout              | 单个 Workflow Task 的超时。                                                                                                                             |
+| continued_execution_run_id         | 之前的 Workflow 继续为新、重新尝试或由 Cron 执行到此 Workflow 的 [Run Id](/workflow-execution/workflowid-runid#run-id)。     |
+| initiator                          | 允许 Workflow 作为新的 Workflow Execution 继续。                                                                                                   |
+| continued_failure                  | 序列化的失败结果。                                                                                                                                |
+| last_completion_result             | 之前完成的 [Task](/tasks#task) 的信息（如果适用）。                                                                                  |
+| original_execution_run_id          | 启动的原始 Workflow 的 [Run Id](/workflow-execution/workflowid-runid#run-id)。                                                                    |
+| identity                           | 请求启动此 Workflow 的 [客户端](/self-hosted-guide/security#client-connections) 或父 Workflow [Worker](/workers#worker) 的 Id。 |
+| first_execution_run_id             | 沿 [Continue-As-New](/workflow-execution/continue-as-new) 运行和重置链的第一个 [Run Id](/workflow-execution/workflowid-runid#run-id)。     |
+| retry_policy                       | 由服务动态配置决定的 重试次数。重试将一直进行，直到达到 'schedule_to_close_timeout'。                  |
+| attempt                            | 完成此 Task 的尝试次数。                                                                                              |
+| workflow_execution_expiration_time | Workflow Execution 将 [超时](/encyclopedia/detecting-workflow-failures#workflow-execution-timeout) 的绝对时间。                       |
+| cron_schedule                      | Workflow 的 [Cron Schedule](/cron-job)（如果适用）。                                                                                             |
+| first_workflow_task_backoff        | 包含此次 Workflow 调度与下次运行之间的时间。适用于 Cron 调度。                |
+| memo                               | 要在 Workflow 中显示的非索引信息。                                                                                                               |
+| search_attributes                  | 为设置 Workflow 的 [搜索属性](/search-attribute) 提供数据。                                                                              |
+| prev_auto_reset_points             |                                                                                                                                                                |
+| header                             | Signal 发送者传递的信息，复制到 [Workflow Task](/tasks#workflow-task)。             |
+| completion_callbacks               | 启动此 workflow 时附加的完成回调。                                                                                                  |
+
+### WorkflowExecutionCompleted
+
+这表示 [Workflow Execution](/workflow-execution) 已成功完成。 [Event](/workflow-execution/event#event) 包含 Workflow Execution 结果。
+
+| 字段                            | 描述                                                                                                                                  |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| result                           | 完成的 [Workflow](/workflows) 的序列化结果。                                                                                       |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。                                              |
+| new_execution_run_id             | 由 [Cron Schedule](/cron-job) 启动的新 Workflow Execution 的 [Run Id](/workflow-execution/workflowid-runid#run-id)。 |
+
+### WorkflowExecutionFailed
+
+此 [Event](/workflow-execution/event#event) 表示 [Workflow Execution](/workflow-execution) 未成功完成，并包含 Workflow Execution 错误。
+
+| 字段                            | 描述                                                                                                                                        |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| failure                          | [Workflow](/workflows) 失败的序列化结果。                                                                                             |
+| retry_state                      | 关于 [Task](/tasks#task) 是否应该或不应该重试的原因。                                                            |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 [Run Id](/workflow-execution/workflowid-runid#run-id)。 |
+| new_execution_run_id             | 由 Cron 或 [Retry](/encyclopedia/retry-policies) 启动的新 Workflow 的 [Run Id](/workflow-execution/workflowid-runid#run-id)。 |
+
+### WorkflowExecutionTimedOut
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Workflow Execution](/workflow-execution) 因 [Workflow](/workflows) 未在 [超时](/encyclopedia/detecting-workflow-failures#workflow-execution-timeout) 设置内完成而由 [Temporal Server](/temporal-service/temporal-server) 超时。
+
+| 字段                | 描述                                                                                                                             |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| retry_state          | 关于 [Task](/tasks#task) 是否应该或不应该重试的原因。                                                 |
+| new_execution_run_id | 由 Cron 或 [Retry](/encyclopedia/retry-policies) 启动的新 Workflow 的 [Run Id](/workflow-execution/workflowid-runid#run-id)。 |
+
+### WorkflowExecutionCancelRequested
+
+此 [Event](/workflow-execution/event#event) 类型表示已提出取消 [Workflow Execution](/workflow-execution) 的请求。
+
+| 字段                       | 描述                                                                                                                                     |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| cause                       | 用户提供的取消请求原因。                                                                                           |
+| external_initiated_event_id | 请求取消的 [Workflow](/workflows) 中 Event 的 [Run Id](/workflow-execution/workflowid-runid#run-id)（如果适用）。 |
+| external_workflow_execution | 标识外部 Workflow 及其执行运行。                                                                              |
+| identity                    | 请求取消的 [Worker](/workers#worker) 的 Id。                                                                                 |
+
+### WorkflowExecutionCanceled
+
+此 [Event](/workflow-execution/event#event) 类型表示客户端已确认取消请求且 [Workflow Execution](/workflow-execution) 已被取消。
+
+| 字段                            | 描述                                                                                     |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。 |
+| details                          | Workflow 取消时报告的附加信息。                 |
+
+### WorkflowExecutionSignaled
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Workflow](/workflows) 已收到 [Signal](/sending-messages#sending-signals) Event。
+Event 类型包含 Signal 名称和 Signal payload。
+
+| 字段       | 描述                                                                                                   |
+| ----------- | ------------------------------------------------------------------------------------------------------------- |
+| signal_name | 要触发的 Signal 名称/类型。                                                                          |
+| input       | SDK 反序列化以为 Workflow 函数提供参数的信息。                    |
+| identity    | 向 Workflow 发送信号的 [Worker](/workers#worker) 的 Id。                                       |
+| header      | Signal 发送者传递的信息，复制到 [Workflow Task](/tasks#workflow-task)。 |
+
+### WorkflowExecutionTerminated
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Workflow Execution](/workflow-execution) 已被强制终止，可能调用了 terminate Workflow API。
+
+| 字段    | 描述                                                          |
+| -------- | -------------------------------------------------------------------- |
+| reason   | 用户或客户端提供的 Workflow 终止信息。 |
+| details  | Workflow 终止时报告的附加信息。    |
+| identity | 请求终止的 Worker 的 Id。                    |
+
+### WorkflowExecutionContinuedAsNew
+
+此 [Event](/workflow-execution/event#event) 类型表示 Workflow 已成功完成，并且新的 Workflow 已在同一事务中启动。
+此 Event 类型包含上一个 [Workflow Execution](/workflow-execution) 结果以及新 Workflow Execution 输入。
+
+| 字段                            | 描述                                                                                                          |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| new_execution_run_id             | 此 Continue-As-New Event 启动的新 Workflow 的 [Run Id](/workflow-execution/workflowid-runid#run-id)。 |
+| workflow_type                    | 此 Event 启动的 Workflow 名称/类型。                                                            |
+| task_queue                       | 此 [Workflow Task](/tasks#workflow-task) 被加入的 [任务队列](/task-queue)。                       |
+| input                            | SDK 反序列化以为 Workflow 提供参数的信息。                                    |
+| workflow_run_timeout             | 单个 Workflow 运行的超时。                                                                                    |
+| workflow_task_timeout            | 单个 Workflow Task 的超时。                                                                                   |
+| workflow_task_completed_event_id | 报告 Event 命令的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。              |
+| backoff_start_interval           | 延迟 [ContinuedAsNew](#workflowexecutioncontinuedasnew) Workflow 开始的时间。        |
+| initiator                        | 允许 Workflow 作为新执行继续。                                                                  |
+| last_completion_result           | 之前完成的 Task 传递给正在进行的执行的信息。                                        |
+| header                           | Signal 发送者传递的信息，复制到 Workflow Task。                                |
+| memo                             | 要在 Workflow 中显示的非索引信息。                                                                     |
+| search_attributes                | 为设置 Workflow 的 [搜索属性](/search-attribute) 提供数据。                                    |
+
+### WorkflowExecutionOptionsUpdated
+
+此 [Event](/workflow-execution/event#event) 类型表示 Workflow 选项已更新。
+Event 类型包含更新的选项，例如版本覆盖或附加的完成回调。
+
+| 字段                         | 描述                                                                                                            |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| versioning_override           | 此事件中 upsert 的版本覆盖。如果为 nil 或 unset_versioning_override 为 true，则被忽略。                    |
+| unset_versioning_override     | 此事件中移除的版本覆盖。                                                                             |
+| attached_request_id           | 附加到运行中的 workflow execution 的请求 ID，以便具有相同请求 ID 的后续请求将被去重。 |
+| attached_completion_callbacks | 附加到运行中的 workflow execution 的完成回调。                                                       |
+
+### WorkflowTaskScheduled
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Workflow Task](/tasks#workflow-task) 已被调度。
+SDK 客户端现在应该能够处理任何新的历史事件。
+
+| 字段                  | 描述                                                                                |
+| ---------------------- | ------------------------------------------------------------------------------------------ |
+| task_queue             | 此 Workflow Task 被加入的 [任务队列](/task-queue)。                     |
+| start_to_close_timeout | Worker 收到此 Task 后处理所需的时间。 |
+| attempt                | 完成此 Task 的尝试次数。                          |
+
+### WorkflowTaskStarted
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Workflow Task](/tasks#workflow-task) 已启动。
+SDK 客户端已拾取 Workflow Task 并正在处理新的历史事件。
+
+| 字段              | 描述                                                                                                 |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- |
+| scheduled_event_id | 此 Workflow Task 对应的 [WorkflowTaskScheduled](#workflowtaskscheduled) Event 的 Id。 |
+| identity           | 启动此 Task 的 [Worker](/workers#worker) 的 Id。                                            |
+| request_id         | 标识 Workflow Task 请求。                                                                       |
+
+### WorkflowTaskCompleted
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Workflow Task](/tasks#workflow-task) 已完成。
+
+| 字段              | 描述                                                                                                 |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- |
+| scheduled_event_id | 此 Workflow Task 对应的 [WorkflowTaskScheduled](#workflowtaskscheduled) Event 的 Id。 |
+| started_event_id   | 此 Task 对应的 [WorkflowTaskStarted](#workflowtaskstarted) Event 的 Id。              |
+| identity           | 完成此 Task 的 [Worker](/workers#worker) 的 Id。                                         |
+| binary_checksum    | 完成此 Task 的 Worker 的二进制 Id。                                                           |
+
+SDK 客户端拾取了 Workflow Task，处理了新的历史事件，可能或可能不要求 [Temporal Server](/temporal-service/temporal-server) 做额外的工作。
+以下事件仍可能发生：
+
+- [ActivityTaskScheduled](#activitytaskscheduled)
+- [TimerStarted](#timerstarted)
+- [UpsertWorkflowSearchAttributes](#upsertworkflowsearchattributes)
+- [MarkerRecorded](#markerrecorded)
+- [StartChildWorkflowExecutionInitiated](#startchildworkflowexecutioninitiated)
+- [RequestCancelExternalWorkflowExecutionInitiated](#requestcancelexternalworkflowexecutioninitiated)
+- [SignalExternalWorkflowExecutionInitiated](#signalexternalworkflowexecutioninitiated)
+- [WorkflowExecutionCompleted](#workflowexecutioncompleted)
+- [WorkflowExecutionFailed](#workflowexecutionfailed)
+- [WorkflowExecutionCanceled](#workflowexecutioncanceled)
+- [WorkflowExecutionContinuedAsNew](#workflowexecutioncontinuedasnew)
+
+### WorkflowTaskTimedOut
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Workflow Task](/tasks#workflow-task) 遇到了 [超时](/encyclopedia/detecting-workflow-failures#workflow-task-timeout)。
+要么当时没有具有本地缓存的 SDK 客户端可用，要么 SDK 客户端处理 Task 时间过长。
+
+| 字段              | 描述                                                                                                 |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- |
+| scheduled_event_id | 此 Workflow Task 对应的 [WorkflowTaskScheduled](#workflowtaskscheduled) Event 的 Id。 |
+| started_event_id   | 此 Task 对应的 [WorkflowTaskStarted](#workflowtaskstarted) Event 的 Id。              |
+| timeout_type       | 发生的超时类型。                                                                      |
+
+### WorkflowTaskFailed
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Workflow Task](/tasks#workflow-task) 遇到失败。
+通常这意味着 Workflow 是非确定性的。
+但是，Workflow 重置功能也使用此 Event。
+
+| 字段              | 描述                                                                                                                                  |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| scheduled_event_id | 此 Workflow Task 对应的 [WorkflowTaskScheduled](#workflowtaskscheduled) Event 的 Id。                                  |
+| started_event_id   | 此 Workflow Task 对应的 [WorkflowTaskStarted](#workflowtaskstarted) Event 的 Id。                                      |
+| failure            | Workflow Task 失败的详细信息。                                                                                                     |
+| identity           | 失败此 Task 的 [Worker](/workers#worker) 的 Id。Worker 必须明确定义才能返回此字段的值。 |
+| base_run_id        | Workflow 的原始 [Run Id](/workflow-execution/workflowid-runid#run-id)。                                                          |
+| new_run_id         | 重置 Workflow 的 Run Id。                                                                                                            |
+| fork_event_version | 标识被分叉到重置 Workflow 的 Event 版本。                                                                      |
+| binary_checksum    | 失败此 Task 的 Worker 的二进制 Id。Worker 必须明确定义才能返回此字段的值。                   |
+
+### ActivityTaskScheduled
+
+此 [Event](/workflow-execution/event#event) 类型表示已调度了 [Activity Task](/tasks#activity-task)。
+SDK 客户端应拾取此 Activity Task 并执行。
+此 Event 类型包含 Activity 输入以及 Activity 超时配置。
+
+| 字段                            | 描述                                                                                                                                        |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| activity_id                      | [Worker](/workers#worker) 或用户分配给此 Activity 的标识符。                                                                   |
+| activity_type                    | 调度的 [Activity 类型](/activity-definition#activity-type)。                                                                     |
+| namespace                        | [Activity](/activities) 所在 Workflow 的命名空间。                                                                             |
+| task_queue                       | 此 Activity Task 被加入的 [任务队列](/task-queue)。                                                                             |
+| header                           | Signal 发送者传递的信息，复制到 [Workflow Task](/tasks#workflow-task)。 |
+| input                            | SDK 反序列化以为 [Workflow](/workflows) 函数提供参数的信息。                                           |
+| schedule_to_close_timeout        | 调用者等待 Activity 完成的超时时间。限制此 Activity 的重试次数。    |
+| schedule_to_start_timeout        | Activity Task 可以保留在任务队列中的时间限制。此超时不能重试。                                                    |
+| start_to_close_timeout           | Activity 被 Worker 拾取后允许的最大执行时间。此超时是可重试的。                         |
+| heartbeat_timeout                | 允许成功 Worker 心跳之间的最大时间。                                                                               |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。                                                    |
+| retry_policy                     | 由服务动态配置决定的 重试次数。重试将一直进行，直到 `schedule_to_close_timeout` 达到。      |
+
+### ActivityTaskStarted
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Activity Task 执行](/tasks#activity-task-execution) 已启动。 SDK Worker 拾取了 Activity Task 并开始处理 [Activity](/activities) 调用。
+当 Task 被分派给 Worker 时，服务器会生成 `ActivityTaskStarted`，而不是当 Worker 开始执行 Task 时。
+
+但是请注意，此 Event 要等到最终 Event（如 [ActivityTaskCompleted](#activitytaskcompleted) 或 [ActivityTaskFailed](#activitytaskfailed)）发生后才写入 History。
+
+| 字段              | 描述                                                                                                          |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| scheduled_event_id | 此 Task 对应的 [ActivityTaskScheduled](#activitytaskscheduled) Event 的 Id。                   |
+| identity           | 启动此 Task 的 [Worker](/workers#worker) 的 Id。                                                      |
+| request_id         | 标识 Activity Task 请求。                                                                                |
+| attempt            | 完成此 Task 的尝试次数。                                                    |
+| last_failure       | 最近失败 Event 的详细信息。仅在 Task 之前失败并被重试时才分配值。 |
+
+### ActivityTaskCompleted
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Activity Task](/tasks#activity-task) 已完成。
+SDK 客户端已拾取并成功完成了 Activity Task。
+此 Event 类型包含 [Activity 执行](/activity-execution) 结果。
+
+| 字段              | 描述                                                                                                    |
+| ------------------ | -------------------------------------------------------------------------------------------------------------- |
+| result             | 完成的 [Activity](/activities) 的序列化结果。                                                      |
+| scheduled_event_id | 此完成 Event 对应的 [ActivityTaskScheduled](#activitytaskscheduled) Event 的 Id。 |
+| started_event_id   | 此 Task 对应的 [ActivityTaskStarted](#activitytaskstarted) Event 的 Id。                 |
+| identity           | 完成此 Task 的 [Worker](/workers#worker) 的 Id。                                            |
+
+### ActivityTaskFailed
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Activity Task](/tasks#activity-task) 失败。
+SDK 客户端拾取了 Activity Task 但未成功完成。
+此 Event 类型包含 [Activity 执行](/activity-execution) 错误。
+
+| 字段              | 描述                                                                                                 |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- |
+| failure            | [Workflow](/workflows) 失败的序列化结果。                                                      |
+| scheduled_event_id | 此失败 Event 对应的 [ActivityTaskScheduled](#activitytaskscheduled) Event 的 Id。 |
+| started_event_id   | 此失败对应的 [ActivityTaskStarted](#activitytaskstarted) Event 的 Id。           |
+| retry_state        | 关于 Task 是否应该或不应该重试的原因。                                    |
+
+### ActivityTaskTimedOut
+
+此 [Event](/workflow-execution/event#event) 类型表示 Activity 根据 [Temporal Server](/temporal-service/temporal-server) 已超时，原因是以下 [Activity](/activities) 超时之一：[Schedule-to-Close 超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout) 和 [Schedule-to-Start 超时](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout)。
+
+| 字段              | 描述                                                                                                 |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- |
+| failure            | [Workflow](/workflows) 失败的序列化结果。                                                      |
+| scheduled_event_id | 此超时 Event 对应的 [ActivityTaskScheduled](#activitytaskscheduled) Event 的 Id。 |
+| started_event_id   | 此超时对应的 [ActivityTaskStarted](#activitytaskstarted) Event 的 Id。           |
+| retry_state        | 关于 Task 是否应该或不应该重试的原因。                                    |
+| timeout_type       | 导致此 Event 的超时类型，例如 Start-to-Close、Schedule-to-Close、Schedule-to-Start。     |
+
+你可以运行包含执行时间超过你设置的 Start-to-Close 超时的 Activity Execution 的 Workflow，并使用将 MaxAttempts 设置为 1 的 RetryPolicy，这样它就不会无限重试。
+当 Activity 超时时，你会观察到 `ActivityTaskTimedOut` Event 包含文档中未提及的其他属性，包括导致此 Event 的超时类型。
+
+### ActivityTaskCancelRequested
+
+此 [Event](/workflow-execution/event#event) 类型表示已发生取消 [Activity](/activities) 的 [请求](/activity-execution#cancellation)。
+
+| 字段                            | 描述                                                                                                |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| scheduled_event_id               | 此取消 Event 对应的 [ActivityTaskScheduled](#activitytaskscheduled) Event 的 Id。 |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。            |
+
+### ActivityTaskCanceled
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Activity](/activities) 已被 [取消](/activity-execution#cancellation)。
+
+| 字段                            | 描述                                                                                                                |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| details                          | Activity 确认取消时报告的附加信息。                                               |
+| latest_cancel_requested_event_id | 引用同一 Activity 的最近 [ActivityTaskCancelRequested](#activitytaskcancelrequested) Event 的 Id。 |
+| scheduled_event_id               | 此取消对应的 [ActivityTaskScheduled](#activitytaskscheduled) Event 的 Id。                  |
+| started_event_id                 | 此取消对应的 [ActivityTaskStarted](#activitytaskstarted) Event 的 Id。                      |
+| identity                         | 请求取消的 [Worker](/workers#worker) 的 Id。                                                       |
+
+### TimerStarted
+
+此 [Event](/workflow-execution/event#event) 类型表示计时器已启动。
+
+| 字段                            | 描述                                                                                     |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| timer_id                         | [Worker](/workers#worker) 或用户为计时器分配的 Id。                           |
+| start_to_fire_timeout            | 计时器触发前经过的时间。                                                |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。 |
+
+### TimerFired
+
+此 [Event](/workflow-execution/event#event) 类型表示计时器已触发。
+
+| 字段            | 描述                                                           |
+| ---------------- | --------------------------------------------------------------------- |
+| timer_id         | [Worker](/workers#worker) 或用户为计时器分配的 Id。 |
+| started_event_id | [TimerStarted](#timerstarted) Event 本身的 Id。             |
+
+### TimerCanceled
+
+此 [Event](/workflow-execution/event#event) 类型表示计时器已被取消。
+
+| 字段                            | 描述                                                                                     |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| timer_id                         | [Worker](/workers#worker) 或用户为计时器分配的 Id。                           |
+| started_event_id                 | [TimerStarted](#timerstarted) Event 本身的 Id。                                       |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。 |
+
+### RequestCancelExternalWorkflowExecutionInitiated
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Workflow](/workflows) 已请求 [Temporal Server](/temporal-service/temporal-server) 尝试取消另一个 Workflow。
+
+| 字段                            | 描述                                                                                     |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。 |
+| namespace                        | 将被执行 signal 的 Workflow 的 [命名空间](/namespaces)。             |
+| workflow_execution               | 标识 Workflow 及其 [Workflow Execution](/workflow-execution) 的运行。           |
+| child_workflow_only              | 如果此 Workflow 是发出取消请求的 Workflow 的子级，则设置为 true。   |
+| reason                           | 用户或客户端提供的 Workflow 取消信息。                            |
+
+### RequestCancelExternalWorkflowExecutionFailed
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Temporal Server](/temporal-service/temporal-server) 无法取消目标 [Workflow](/workflows)。
+这通常是因为找不到目标 Workflow。
+
+| 字段                            | 描述                                                                                     |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。 |
+| namespace                        | 取消失败的 Workflow 的 [命名空间](/namespaces)。                                 |
+| workflow_execution               | 标识 Workflow 及其 [Workflow Execution](/workflow-execution) 的运行。           |
+| initiated_event_id               | 此失败对应的 [RequestCancelExternalWorkflowExecutionInitiated] Event 的 Id。  |
+
+### ExternalWorkflowExecutionCancelRequested
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Temporal Server](/temporal-service/temporal-server) 已成功请求取消目标 [Workflow](/workflows)。
+
+| 字段              | 描述                                                                                                                                                       |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| initiated_event_id | 此取消请求对应的 [RequestCancelExternalWorkflowExecutionInitiated](#requestcancelexternalworkflowexecutioninitiated) Event 的 Id。 |
+| namespace          | 被请求取消的 Workflow 的 [命名空间](/namespaces)。                                                                                            |
+| workflow_execution | 标识 Workflow 及其 [Workflow Execution](/workflow-execution) 的运行。                                                                             |
+
+### ExternalWorkflowExecutionSignaled
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Temporal Server](/temporal-service/temporal-server) 已成功向目标 [Workflow](/workflows) 发送 [Signal](/sending-messages#sending-signals)。
+
+| 字段              | 描述                                                                                                                      |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| initiated_event_id | 此 Event 对应的 [SignalExternalWorkflowExecutionInitiated](#signalexternalworkflowexecutioninitiated) Event 的 Id。 |
+| namespace          | 被 signal 的 Workflow 的 [命名空间](/namespaces)。                                                                   |
+| workflow_execution | 标识 Workflow 及其 [Workflow Execution](/workflow-execution) 的运行。                                            |
+
+### MarkerRecorded
+
+此 [Event](/workflow-execution/event#event) 类型对 [Temporal Server](/temporal-service/temporal-server) 是透明的。
+服务器只存储它，不会尝试理解它。
+SDK 客户端可以将其用于本地活动或副作用。
+
+| 字段                            | 描述                                                                                                         |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| marker_name                      | 标识各种标记。                                                                                         |
+| details                          | 记录在标记中的序列化信息。                                                                      |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。                     |
+| header                           | Signal 发送者传递的信息，复制到标记中。 |
+| failure                          | [Workflow](/workflows) 失败的序列化结果。                                                              |
+
+### StartChildWorkflowExecutionInitiated
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Temporal Server](/temporal-service/temporal-server) 将尝试启动 Child Workflow。
+
+| 字段         | 描述                                     |
+| ------------- | ----------------------------------------------- |
+| namespace     | Child Workflow 的 [命名空间](/namespaces)。 |
+| workflow_id   | 标识 Child Workflow。                  |
+| workflow_type | 启动的 Workflow 名称/类型。   |
+
+### StartChildWorkflowExecutionFailed
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Child Workflow 执行](/child-workflows) 无法启动/触发。
+这通常是由于 Child Workflow Id 冲突。
+
+| 字段                            | 描述                                                                                                              |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| namespace                        | Child Workflow 的 [命名空间](/namespaces)。                                                                          |
+| workflow_id                      | 标识 Child Workflow。                                                                                           |
+| workflow_type                    | 失败的 Workflow 名称/类型。                                                                               |
+| initiated_event_id               | 此 Event 对应的 [StartChildWorkflowExecutionInitiated](#startchildworkflowexecutioninitiated) Event 的 Id。 |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。                          |
+
+### ChildWorkflowExecutionStarted
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Child Workflow 执行](/child-workflows) 已成功启动/触发。
+这也将为已启动的 Workflow 记录 [WorkflowExecutionStarted](#workflowexecutionstarted)。
+
+| 字段              | 描述                                                                                                                      |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| namespace          | Child Workflow 的 [命名空间](/namespaces)。                                                                                  |
+| initiated_event_id | 此 Event 对应的 [StartChildWorkflowExecutionInitiated](#startchildworkflowexecutioninitiated) Event 的 Id。         |
+| workflow_execution | 标识 Workflow 及其执行运行。                                                                   |
+| workflow_type      | 开始执行的 Workflow 名称/类型。                                                                            |
+| header             | Signal 发送者传递的信息，复制到 Child Workflow Task 中。 |
+
+### ChildWorkflowExecutionCompleted
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Child Workflow 执行](/child-workflows) 已成功完成。
+这也将为已完成的 [Workflow](/workflows) 记录 [WorkflowExecutionCompleted](#workflowexecutioncompleted)。
+
+| 字段              | 描述                                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| result             | 完成的 Child Workflow 的序列化结果。                                                                       |
+| namespace          | 完成的 Child Workflow 的 [命名空间](/namespaces)。                                                                |
+| workflow_execution | 标识 Workflow 及其 [Workflow Execution](/workflow-execution) 的运行。                                    |
+| workflow_type      | 完成的 Workflow 名称/类型。                                                                            |
+| initiated_event_id | 此 Event 对应的 [StartChildWorkflowExecutionInitiated](#startchildworkflowexecutioninitiated) Event 的 Id。 |
+| started_event_id   | 此 Event 对应的 [ChildWorkflowExecutionStarted](#childworkflowexecutionstarted) Event 的 Id。               |
+
+### ChildWorkflowExecutionFailed
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Child Workflow 执行](/child-workflows) 未成功完成。
+这也将为失败的 Workflow 记录 [WorkflowExecutionFailed](#workflowexecutionfailed)。
+
+| 字段              | 描述                                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| failure            | [Workflow](/workflows) 失败的序列化结果。                                                                   |
+| namespace          | 失败的 Child Workflow 的 [命名空间](/namespaces)。                                                              |
+| workflow_execution | 标识 Workflow 及其 [Workflow Execution](/workflow-execution) 的运行。                                    |
+| workflow_type      | 失败的 Workflow 名称/类型。                                                                               |
+| initiated_event_id | 此 Event 对应的 [StartChildWorkflowExecutionInitiated](#startchildworkflowexecutioninitiated) Event 的 Id。 |
+| started_event_id   | 此失败对应的 [ChildWorkflowExecutionStarted](#childworkflowexecutionstarted) Event 的 Id。             |
+| retry_state        | 关于 Task 是否应该或不应该重试的原因。                                                 |
+
+### ChildWorkflowExecutionCanceled
+
+此 [Event](/workflow-execution/event#event) 类型表示 Child Workflow Execution 已被取消。
+这也将为被取消的 Workflow 记录 [WorkflowExecutionCanceled](#workflowexecutioncanceled)。
+
+| 字段              | 描述                                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| details            | Child Workflow 确认取消时报告的附加信息。                                                  |
+| namespace          | 被取消的 Child Workflow 的 [命名空间](/namespaces)。                                                        |
+| workflow_execution | 标识 Workflow 及其 [Workflow Execution](/workflow-execution) 的运行。                                    |
+| workflow_type      | 被取消的 Workflow 名称/类型。                                                                             |
+| initiated_event_id | 此 Event 对应的 [StartChildWorkflowExecutionInitiated](#startchildworkflowexecutioninitiated) Event 的 Id。 |
+| started_event_id   | 此取消对应的 [ChildWorkflowExecutionStarted](#childworkflowexecutionstarted) Event 的 Id。         |
+
+### ChildWorkflowExecutionTimedOut
+
+此 Event 类型表示 [Child Workflow 执行](/child-workflows) 已由 [Temporal Server](/temporal-service/temporal-server) 超时。
+这也将为超时的 Workflow 记录 [WorkflowExecutionTimeOut](#workflowexecutiontimedout)。
+
+| 字段              | 描述                                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| namespace          | Child Workflow 的 [命名空间](/namespaces)。                                                                          |
+| workflow_execution | 标识 Workflow 及其执行运行。                                                           |
+| workflow_type      | 超时的 Workflow 名称/类型。                                                                            |
+| initiated_event_id | 此 Event 对应的 [StartChildWorkflowExecutionInitiated](#startchildworkflowexecutioninitiated) Event 的 Id。 |
+| started_event_id   | 此超时对应的 [ChildWorkflowExecutionStarted](#childworkflowexecutionstarted) Event 的 Id。        |
+| retry_state        | 关于 Task 是否应该或不应该重试的原因。                                                 |
+
+### ChildWorkflowExecutionTerminated
+
+此 [Event](/workflow-execution/event#event) 类型表示 Child Workflow Execution 已被终止。
+这也将为被终止的 Workflow 记录 [WorkflowExecutionTerminated](#workflowexecutionterminated)。
+
+| 字段              | 描述                                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| namespace          | Child Workflow 的 [命名空间](/namespaces)。                                                                          |
+| workflow_execution | 标识 Workflow 及其执行运行。                                                           |
+| workflow_type      | 被终止的 Workflow 名称/类型。                                                                           |
+| initiated_event_id | 此 Event 对应的 [StartChildWorkflowExecutionInitiated](#startchildworkflowexecutioninitiated) Event 的 Id。 |
+| started_event_id   | 此终止对应的 [ChildWorkflowExecutionStarted](#childworkflowexecutionstarted) Event 的 Id。    |
+| retry_state        | 关于 Task 是否应该或不应该重试的原因。                                                 |
+
+### SignalExternalWorkflowExecutionInitiated
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Temporal Server](/temporal-service/temporal-server) 将尝试向目标 [Workflow](/workflows) 发送 [Signal](/sending-messages#sending-signals)。
+此 Event 类型包含 Signal 名称以及 Signal payload。
+
+| 字段                            | 描述                                                                                     |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。 |
+| namespace                        | 将被 signal 的 Workflow 的 [命名空间](/namespaces)。                                 |
+| workflow_execution               | 标识 Workflow 及其 [Workflow Execution](/workflow-execution) 的运行。           |
+| signal_name                      | 要触发的 Signal 名称/类型。                                                            |
+| input                            | SDK 反序列化以为 Workflow 函数提供参数的信息。      |
+| child_workflow_only              | 如果此 Workflow 是发出取消请求的 Workflow 的子级，则设置为 true。   |
+| header                           | 要从 Signal 传递到目标 Workflow 的信息。                              |
+
+### SignalExternalWorkflowExecutionFailed
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Temporal Server](/temporal-service/temporal-server) 无法向目标 [Workflow](/workflows) 发送 Signal，通常是因为找不到 Workflow。
+
+| 字段                            | 描述                                                                                                                                                                                  |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| workflow_task_completed_event_id | 报告此 Event 的 [WorkflowTaskCompleted](#workflowtaskcompleted) 的 Id。                                                                                              |
+| namespace                        | 执行失败的 Workflow 的 [命名空间](/namespaces)。                                                                                                                             |
+| workflow_execution               | 标识 Workflow 及其 [Workflow Execution](/workflow-execution) 的运行。                                                                                                        |
+| initiated_event_id               | 此失败 [signal](/sending-messages#sending-signals) 对应的 [RequestCancelExternalWorkflowExecutionInitiated](#requestcancelexternalworkflowexecutioninitiated) Event 的 Id。 |
+
+### UpsertWorkflowSearchAttributes
+
+此 [Event](/workflow-execution/event#event) 类型表示应更新 Workflow [搜索属性](/search-attribute) 并与可见性存储同步。
+
+| 字段                            | 描述                                                                                |
+| -------------------------------- | ------------------------------------------------------------------------------------------ |
+| workflow_task_completed_event_id | 具有此 Id 的 [WorkflowTaskCompleted](#workflowtaskcompleted) Event 报告了此 Event。 |
+| search_attributes                | 为设置 Workflow 的 [搜索属性](/search-attribute) 提供数据。          |
+
+### WorkflowExecutionUpdateAcceptedEvent
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Workflow Execution](/workflow-execution) 已接受 [Update](/sending-messages#sending-updates) 以执行。
+原始请求输入 payload 在此 Event 中被指示和存储，因为它在最初请求 Update 时不会生成 Event。
+
+| 字段                                | 描述                                                                                                                                                            |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| protocol_instance_id                 | 具有此 Id 的 Update 协议实例正在执行此 Update。                                                                                             |
+| accepted_request_message_id          | [Temporal Server](/temporal-service/temporal-server) 发送给 [Worker](/workers#worker) 的请求消息的 Id。                                           |
+| accepted_request_sequencing_event_id | 在具有此 Id 的 Event 之后执行此 Update。                                                                                                                      |
+| accepted_request                     | 调用者最初提供并随后由 Temporal Server 中继给 Worker 以接受和执行的请求输入和元数据。 |
+
+### WorkflowExecutionUpdateCompletedEvent
+
+此 [Event](/workflow-execution/event#event) 类型表示 [Workflow Execution](/workflow-execution) 已执行 [Update](/sending-messages#sending-updates) 到完成。
+
+| 字段             | 描述                                                                                                                                  |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| meta              | 与此 Update 关联的元数据，源自初始请求。                                                                  |
+| accepted_event_id | [WorkflowExecutionUpdateAcceptedEvent](#workflowexecutionupdateacceptedevent) 的 Id，Platform 接受此 Update 以执行。 |
+| outcome           | 此 Update 执行的结果，无论执行是成功还是失败。                                            |
+
+### NexusOperationScheduled
+
+此 Event 类型表示调用者 Workflow 调度的 Nexus Operation。
+调用者的 [Nexus Machinery](/glossary#nexus-machinery) 将尝试启动 Nexus Operation。
+此 Event 类型包含 Nexus Operation 输入和 Operation 请求 ID。
+
+| 字段                            | 描述                                                                                                                                                                                                                                                                                               |
+| :------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| endpoint                         | Endpoint 名称，必须存在于 endpoint 注册表中。                                                                                                                                                                                                                                                       |
+| service                          | Service 名称。                                                                                                                                                                                                                                                                                             |
+| operation                        | Operation 名称。                                                                                                                                                                                                                                                                                           |
+| input                            | Operation 的输入。服务器在内部发送 StartOperation 请求时将其转换为 Nexus 请求内容和适当的 content headers。在 handler 端，如果也由 Temporal 支持，内容会转换回存储在此事件中的原始 Payload。 |
+| schedule_to_close_timeout        | 此 operation 的 schedule-to-close 超时。表示调用者愿意等待 operation 完成的时间。服务器会在内部重试调用。                                                                                                                                      |
+| nexus_header                     | 要附加到 Nexus 请求的 header。请注意，这些 header 与内部 activities 和 child Workflows 上的 Temporal headers 不同，这些 headers 被传输到可能是外部的 Nexus operations，不是传统的 payloads。                                                               |
+| workflow_task_completed_event_id | 相应的 ScheduleNexusOperation 命令被报告的 [WorkflowTaskCompleted](#workflowtaskcompleted) 事件的 ID。                                                                                                                                                              |
+| request_id                       | 历史服务在创建此事件时生成唯一 ID。此 ID 将与所有 Nexus StartOperation 请求一起传输，用作幂等键。                                                                                                                                                                                            |
+| endpoint_id                      | 生成此事件时在 endpoint 注册表中解析的 endpoint ID。这存储在事件上，供服务器在 endpoint 从事件最初调度时重命名的情况下在内部使用。                                                                    |
+
+### NexusOperationStarted
+
+此 Event 类型表示 Nexus Operation 执行已启动。
+对于异步 Nexus Operations（例如由 Workflow 支持的 operations），此 Event 会添加到调用者的 Workflow History 中。
+对于同步 Nexus Operations，由于 Nexus handler 同步提供响应，operations 会直接转换到 [NexusOperationCompleted](#nexusoperationcompleted) 或其他最终状态，因此此 Event 不会添加到调用者的 Workflow History 中。
+
+| 字段              | 描述                                                                                                                                       |
+| :----------------- | :------------------------------------------------------------------------------------------------------------------------------------------------ |
+| scheduled_event_id | 此 task 对应的 [NexusOperationScheduled](#nexusoperationscheduled) 事件的 ID。                                                 |
+| operation_token    | Nexus handler 在对 StartOperation 请求的响应中返回的 operation token。此 token 在取消 operation 时使用。 |
+| request_id         | 在调度时分配请求 ID。                                                                                                        |
+
+### NexusOperationCompleted
+
+此 Event 类型表示 Nexus Operation 已成功完成。
+对于同步和异步 Nexus Operations，调用者的 Workflow History 都会使用此事件记录成功的 Nexus Operation 结果。
+此 Event 类型包含 Nexus Operation 结果。
+
+| 字段              | 描述                                                                                                                                                          |
+| :----------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| scheduled_event_id | [NexusOperationScheduled](#nexusoperationscheduled) 事件的 ID。唯一标识此 operation。                                                         |
+| result             | Nexus operation 的序列化结果。Nexus handler 的响应。通过完成回调或作为对同步 operation 的响应传递。 |
+| request_id         | 在调度时分配请求 ID。                                                                                                                           |
+
+### NexusOperationFailed
+
+此 Event 类型表示 Nexus Operation 失败。
+对于同步和异步 Nexus Operations，调用者的 Workflow History 都会使用此事件记录失败的 Nexus Operation。
+例如，当 Nexus Handler 以不可重试错误同步响应时，或者当支持 Operation 的 Workflow 失败时，导致 [WorkflowExecutionFailed](#workflowexecutionfailed) Event。
+当 SDK 客户端拾取 Nexus Operation 时，Nexus handler 异步启动底层 Workflow，随后导致 [WorkflowExecutionFailed](#workflowexecutionfailed)。
+此 Event 类型包含 Nexus Operation 失败。
+
+| 字段              | 描述                                                                                                   |
+| :----------------- | :------------------------------------------------------------------------------------------------------------ |
+| scheduled_event_id | [NexusOperationScheduled](#nexusoperationscheduled)` 事件的 ID。唯一标识此 operation。 |
+| failure            | 失败详细信息。包装了 ApplicationFailureInfo 的 NexusOperationFailureInfo。                              |
+| request_id         | 在调度时分配请求 ID。                                                                    |
+
+### NexusOperationTimedOut
+
+此 Event 类型表示 Nexus Operation 根据 Temporal Server 已超时，原因是以下 Nexus Operation 超时之一：Schedule-to-Close 超时。
+| 字段 | 描述 |
+| :---- | :---- |
+| scheduled_event_id | [NexusOperationScheduled](#nexusoperationscheduled)` 事件的 ID。唯一标识此 operation。 |
+| failure | 失败详细信息。包装了 CanceledFailureInfo 的 NexusOperationFailureInfo。 |
+| request_id | 在调度时分配请求 ID。 |
+
+### NexusOperationCancelRequested
+
+此 Event 类型表示调度 Nexus Operation 的 Workflow 请求取消它。
+| 字段 | 描述 |
+| :---- | :---- |
+| scheduled_event_id | [NexusOperationScheduled](#nexusoperationscheduled)` 事件此取消请求对应的 ID。 |
+| workflow_task_completed_event_id | 相应的 RequestCancelNexusOperation 命令被报告的 [WorkflowTaskCompleted](#workflowtaskcompleted) 事件的 ID。 |
+
+### NexusOperationCanceled
+
+此 Event 类型表示 Nexus Operation 已解析为取消。
+| 字段 | 描述 |
+| :---- | :---- |
+| scheduled_event_id | [NexusOperationScheduled](#nexusoperationscheduled)` 事件的 ID。唯一标识此 operation。 |
+| failure | 取消详细信息。 |
+| request_id | 在调度时分配请求 ID。 |

@@ -1,0 +1,159 @@
+---
+id: serverless-workers
+title: 排查无服务器 Worker
+sidebar_label: 无服务器 Worker
+description:
+  通过追踪从任务队列到 Worker 执行的调用流程，诊断和修复 AWS Lambda 上 Temporal 无服务器 Worker 的问题。
+toc_max_heading_level: 4
+keywords:
+  - serverless
+  - lambda
+  - troubleshooting
+  - worker
+  - invocation
+tags:
+  - Workers
+  - Serverless
+  - Troubleshooting
+  - AWS Lambda
+---
+
+:::tip 支持、稳定性及依赖信息
+
+无服务器 Worker 处于[预发布](/evaluate/development-production-features/release-stages#pre-release)阶段。
+
+API 是实验性的，可能会有向后不兼容的更改。
+
+:::
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+本页逐步介绍无服务器 Worker 调用流程，帮助您识别故障发生的位置。
+
+当无服务器 Worker 调用正常工作时，会发生以下顺序：
+
+1. 您在 Lambda 上部署 Worker 函数。
+2. 您使用计算提供者配置[Worker 部署版本](/worker-versioning#deployment-versions)。这会启动一个 [Worker Controller Instance (WCI)](/serverless-workers#how-invocation-works) 工作流，并对 Lambda 函数进行验证调用。
+3. Lambda 成功轮询 Temporal 服务，将 Worker 上配置的任务队列绑定到 Worker 部署版本。
+4. WCI 按计划持续监控相关任务队列。[Matching Service](/temporal-service/temporal-server#matching-service) 也会在同步匹配失败时立即通知 WCI 工作流。
+5. 任务到达任务队列，WCI 检测到积压。
+6. WCI 调用 Lambda 函数。
+7. Lambda 函数启动，Worker 连接到 Temporal 并轮询任务队列。
+8. Worker 处理任务并正常关闭。
+
+首先确定 Lambda 函数是否被调用，然后从那里缩小范围。
+
+## Lambda 函数是否被调用？ {#is-lambda-invoked}
+
+检查 Lambda 函数的 CloudWatch 指标或调用日志。
+
+在 AWS Console 中，转到 **Lambda > Functions > 您的函数 > Monitor**。在
+**Invocations** 图中查找最近的调用。您还可以检查 **CloudWatch > Log groups > /aws/lambda/您的函数名** 以获取执行
+日志。
+
+如果没有调用，请继续[Lambda 未被调用](#lambda-not-invoked)。
+
+如果 Lambda 被调用但工作流未进展，请跳至
+[Lambda 被调用但任务未完成](#lambda-invoked-not-completing)。
+
+## Lambda 未被调用 {#lambda-not-invoked}
+
+按顺序完成以下检查。
+
+### 验证与 Lambda 的连接 {#validate-connection}
+
+首先验证 Temporal 可以访问 Lambda 函数。转到 **Workers > Deployments > 选择您的
+部署**，在版本上打开 **Actions** 菜单，然后点击 **Validate Connection**。成功的验证
+确认 Worker 部署版本配置了计算提供者，Temporal 可以承担调用
+角色，并且 Lambda 函数可以被调用。
+
+如果验证失败，请验证 Worker 部署版本配置中的 Lambda 函数 ARN 和调用角色 ARN 是否正确。验证调用角色是否使用
+[CloudFormation 模板](/production-deployment/worker-deployments/serverless-workers/aws-lambda#configure-iam)
+创建，以及外部 ID 是否与 Worker 部署版本配置中的值匹配。
+
+如果 Worker 部署版本未配置计算提供者，则不存在
+[Worker Controller Instance (WCI)](/serverless-workers#how-invocation-works) 工作流，Lambda 永远不会
+被自动调用。一个常见原因是在 UI 或 CLI 中创建 Worker 部署版本之前手动调用 Lambda 函数。当 Lambda 运行时，Worker 连接到 Temporal 并轮询任务队列。该轮询
+会注册 Worker 部署版本并在服务器上绑定任务队列，但版本没有计算提供者。
+要修复此问题，请使用计算提供者标志创建或更新 Worker 部署版本，如
+[部署指南](/production-deployment/worker-deployments/serverless-workers/aws-lambda#create-worker-deployment-version)中所述。
+
+### 检查版本是否设置为当前版本 {#check-version-current}
+
+Worker 部署版本必须设置为当前版本，新任务才能路由到该版本。如果您通过 CLI 创建了
+版本，您需要
+[将其设置为当前](/production-deployment/worker-deployments/serverless-workers/aws-lambda#set-current-version)。
+
+您可以使用 `temporal worker deployment describe` 验证当前版本。
+
+### 检查 WCI 是否检测到任务 {#check-wci-detecting-tasks}
+
+如果连接验证成功但 Lambda 仍未被调用，
+[Worker Controller Instance (WCI)](/serverless-workers#worker-controller-instance) 可能没有检测到任务队列上的
+任务。
+
+检查绑定到 Worker 部署版本的任务队列以及是否有积压：
+
+```bash
+temporal worker deployment describe-version \
+  --namespace <NAMESPACE> \
+  --deployment-name <DEPLOYMENT_NAME> \
+  --build-id <BUILD_ID> \
+  --report-task-queue-stats
+```
+
+如果没有列出任务队列，则绑定尚未建立。当具有该部署版本的 Worker 成功连接并轮询任务队列时，服务器会将任务队列绑定到 Worker 部署版本。
+
+一个常见原因是首次调用失败。当您创建 Worker 部署版本时，WCI 会调用 Lambda 以
+验证配置。如果第一次调用失败（例如，由于缺少环境变量、错误的
+TLS 配置或缺少依赖项），Worker 永远不会连接到 Temporal，也不会轮询。没有成功的
+轮询，任务队列绑定永远不会创建。
+
+要诊断首次调用失败，请从 AWS Console 手动调用 Lambda 函数。控制台直接显示
+执行结果和任何错误，比搜索 CloudWatch 日志更容易识别配置问题。一旦 Lambda 成功运行且 Worker 连接到 Temporal，任务队列绑定就会
+建立。
+
+## Lambda 被调用但任务未完成 {#lambda-invoked-not-completing}
+
+如果 CloudWatch 显示 Lambda 有调用但工作流未进展，则问题在 Lambda 函数内 Worker's 执行中。
+
+### 检查 Lambda 执行日志 {#check-execution-logs}
+
+检查 Worker 启动期间的 CloudWatch 错误日志。在 AWS Console 中，转到 **CloudWatch > Log groups >
+/aws/lambda/您的函数名** 并查找最近的错误消息。
+
+常见错误包括：
+
+- **连接失败**：Worker 无法访问 Temporal 服务。检查 Lambda 函数上是否正确设置了 `TEMPORAL_ADDRESS` 和
+  `TEMPORAL_API_KEY` 环境变量（或 `temporal.toml` 配置文件）。
+  对于自托管部署，请验证
+  [网络可达性](/production-deployment/worker-deployments/serverless-workers/self-hosted-setup#ensure-network-reachability)。
+- **TLS 错误**：TLS 证书或密钥缺失、过期或与命名空间不匹配。
+- **认证错误**：API 密钥无效或无权访问命名空间。
+
+### 检查 Lambda 超时 {#check-lambda-timeout}
+
+如果 Lambda 函数在其配置的超时之前完成，而 Worker 尚未完成处理，AWS 会终止
+调用。
+
+Worker 会在 Lambda 截止日期之前开始正常关闭。如果活动比可用执行
+窗口花费更长时间，活动会在执行中途被放弃，并在下次调用时重试。
+
+对于长时间运行的活动，请一起增加 Lambda 超时和 Worker 的关闭缓冲区。请参阅
+[为长时间运行的活动调优](/serverless-workers#tuning-for-long-running-activities) 以获取这些
+值如何关联的指导。
+
+### 检查部署名称和构建 ID 是否匹配 {#check-deployment-match}
+
+如果 CloudWatch 显示快速、重复调用但没有工作流进展，则 Worker 代码中的部署名称或构建 ID 可能与 Worker 部署版本配置不匹配。
+
+Lambda 函数代码中的部署名称和构建 ID 必须与创建 Worker 部署版本时使用的值完全匹配。将代码中的值与 WCI 工作流 ID
+(`temporal-sys-worker-controller-instance:<deployment-name>:<build-id>`) 和
+`temporal worker deployment describe` 的输出进行比较。
+
+不匹配会导致调用循环：WCI 调用 Lambda，Worker 启动并使用与 WCI 期望不同的
+部署版本轮询，任务未被处理，WCI 再次调用 Lambda。
+
+要修复循环，请在 Worker 代码中更新部署名称和构建 ID 以匹配 Worker 部署版本，然后
+重新部署 Lambda 函数。

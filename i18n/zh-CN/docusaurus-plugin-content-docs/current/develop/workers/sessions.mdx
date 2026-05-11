@@ -1,0 +1,210 @@
+---
+id: sessions
+title: Worker 会话 - Go SDK
+sidebar_label: 会话
+toc_max_heading_level: 4
+keywords:
+  - sessions
+tags:
+  - Workers
+  - Go SDK
+  - Temporal SDKs
+description: 使用 Go SDK 启用 Worker 会话、更改并发会话数以及创建会话 Worker，以实现精确的任务路由并确保高效的活动任务执行。
+---
+
+本页面展示如何执行以下操作：
+
+- 启用 Worker 会话
+- 更改 Worker 的最大并发会话数
+- 创建 Worker 会话
+
+:::tip 支持、稳定性和依赖信息
+
+- 此功能目前仅在 Go SDK 中可用。
+
+:::
+
+Worker 会话是一项功能，提供了一个简单的 API 用于任务路由，以确保活动任务使用相同的 Worker 执行，而无需您手动指定任务队列名称。
+
+## 启用 Worker 会话 {#enable-sessions}
+
+在 Worker 选项中将 `EnableSessionWorker` 设置为 `true`。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/sessions/worker/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+// ...
+func main() {
+// ...
+	// 为此 Worker 启用会话。
+	workerOptions := worker.Options{
+		EnableSessionWorker: true,
+// ...
+	}
+	w := worker.New(temporalClient, "fileprocessing", workerOptions)
+	w.RegisterWorkflow(sessions.SomeFileProcessingWorkflow)
+	w.RegisterActivity(&sessions.FileActivities{})
+	err = w.Run(worker.InterruptCh())
+// ...
+}
+```
+
+### 更改 Worker 的最大并发会话数 {#max-concurrent-sessions}
+
+您可以调整 Worker 的最大并发会话数。
+
+要限制 Worker 上运行的并发会话数，请将 `worker.Options` 的 `MaxConcurrentSessionExecutionSize` 字段设置为所需值。
+默认情况下，此字段设置为非常大的值，因此如果不需要限制，则无需手动设置。
+
+如果 Worker 达到此限制，它将不接受任何新的 `CreateSession()` 请求，直到现有会话之一完成。
+如果会话无法在 `CreationTimeout` 内创建，`CreateSession()` 会返回错误。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/sessions/worker/main.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+func main() {
+// ...
+	workerOptions := worker.Options{
+// ...
+		// 这配置了最大允许的并发会话数。
+		// 仅在需要时自定义此值。
+		MaxConcurrentSessionExecutionSize: 1000,
+// ...
+	}
+// ...
+```
+
+## 创建 Worker 会话 {#create-a-session}
+
+在工作流代码中，使用工作流 API 创建与获取第一个活动任务的 Worker 的会话。
+
+使用 `CreateSession` API 创建一个上下文对象，该对象可以传递给生成活动执行的调用。
+
+将 `workflow.Context` 和 `SessionOptions` 的实例传递给 `CreateSession` API 调用，并获取包含会话元数据的会话上下文。
+
+使用会话上下文生成应属于该会话的所有活动执行。
+所有相关的活动任务随后由同一个 Worker 实体处理。
+当调用 `CreateSession` API 时，使用 `ActivityOptions` 中指定的任务队列名称（如果在 `ActivityOptions` 中未指定任务队列名称，则使用 `StartWorkflowOptions` 中的名称），并在使用该任务队列轮询的 Worker 中创建一个会话。
+
+如果执行此会话的 Worker 死亡或调用了 `CompleteSession()`，则会话上下文会被取消。
+当使用返回的会话上下文生成活动执行时，如果会话框架检测到执行此会话的 Worker 已死亡，则返回 `workflow.ErrSessionFailed` 错误。
+活动执行的失败不会影响会话的状态，因此您仍然需要处理活动返回的错误，并在必要时调用 `CompleteSession()`。
+
+如果传入的上下文已经包含一个打开的会话，`CreateSession()` 会返回错误。
+如果所有 Worker 当前都繁忙且无法处理新会话，框架会持续重试，直到您 `SessionOptions` 中指定的 `CreationTimeout` 期结束，然后才返回错误。
+（有关更多详细信息，请查看“并发会话限制”部分。）
+
+`CompleteSession()` 释放在 Worker 上保留的资源，因此尽快在不再需要会话时调用它很重要。
+它会取消会话上下文，从而取消使用该会话上下文的所有活动执行。
+在失败的会话上调用 `CompleteSession()` 是安全的，这意味着您可以在会话成功创建后从 `defer` 函数中调用它。
+
+如果 Worker 在活动之间关闭，则为会话 Worker 安排的所有活动都会被取消。
+如果没有，则当从该工作流调用 `workflow.ExecuteActivity()` 时，您会收到 `workflow.ErrSessionFailed` 错误。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/go/features/sessions/workflow.go">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```go
+package sessions
+
+import (
+	"time"
+
+	"go.temporal.io/sdk/workflow"
+)
+
+// ...
+// SomeFileProcessingWorkflow 是一个工作流定义。
+func SomeFileProcessingWorkflow(ctx workflow.Context, param FileProcessingWFParam) error {
+	activityOptions := workflow.ActivityOptions{
+		StartToCloseTimeout: time.Minute,
+	}
+	ctx = workflow.WithActivityOptions(ctx, activityOptions)
+// ...
+	sessionOptions := &workflow.SessionOptions{
+		CreationTimeout:  time.Minute,
+		ExecutionTimeout: time.Minute,
+	}
+	// 创建一个与 Worker 的会话，以便所有活动使用相同的 Worker 执行。
+	sessionCtx, err := workflow.CreateSession(ctx, sessionOptions)
+	if err != nil {
+		return err
+	}
+	defer workflow.CompleteSession(sessionCtx)
+// ...
+	err = workflow.ExecuteActivity(sessionCtx, a.DownloadFile, param).Get(sessionCtx, &downloadResult)
+// ...
+	err = workflow.ExecuteActivity(sessionCtx, a.ProcessFile, processParam).Get(sessionCtx, &processResult)
+// ...
+	err = workflow.ExecuteActivity(sessionCtx, a.UploadFile, uploadParam).Get(sessionCtx, nil)
+// ...
+}
+```
+
+## 其他会话使用信息 {#session-metadata}
+
+```go
+type SessionInfo struct {
+ // 会话的唯一 Id
+ SessionID         string
+ // 执行会话的 Worker 的主机名
+ HostName          string
+ // ... 其他未导出字段
+}
+
+func GetSessionInfo(ctx Context) *SessionInfo
+```
+
+会话上下文还存储一些会话元数据，可以通过 `GetSessionInfo()` API 检索。
+如果传入的上下文不包含任何会话元数据，此 API 将返回 `nil` 指针。
+
+### 重新创建会话
+
+对于长时间运行的会话，当所有活动需要由同一个 Worker 执行时，您可能希望使用 `ContinueAsNew` 功能将工作流拆分为多个运行。
+`RecreateSession()` API 就是为这种用例设计的。
+
+```go
+func RecreateSession(ctx Context, recreateToken []byte, sessionOptions *SessionOptions) (Context, error)
+```
+
+它的使用方式与 `CreateSession()` 相同，只是它还接受 `recreateToken`，这是与上一个 Worker 创建新会话所需的。
+您可以通过调用 `SessionInfo` 对象的 `GetRecreateToken()` 方法来获取令牌。
+
+```go
+token := workflow.GetSessionInfo(sessionCtx).GetRecreateToken()
+```
+
+**有完整的示例吗？**
+
+是的，temporalio/samples-go 仓库中的文件处理示例已更新为使用会话框架。
+
+**如果 Worker 死亡，我的活动会发生什么？**
+
+如果您的活动已被安排，它将被取消。
+如果没有，当您调用 `workflow.ExecuteActivity()` 时，您会收到 `workflow.ErrSessionFailed` 错误。
+
+**并发会话限制是按进程还是按主机？**
+
+它是按 Worker 进程计算的，因此如果您计划使用此功能，请确保只有一个大 Worker 进程在主机上运行。
+
+**未来工作**
+
+- 目前，如果 Worker 进程死亡，会话被视为失败。
+  但是，对于某些用例，您可能只关心 Worker 主机是否存活。
+  对于这些用例，应该在 Worker 进程重新启动时自动重新建立会话。
+- 当前实现假设所有会话消耗相同类型的资源，并且只有一个全局限制。
+  我们计划允许您指定会话将消耗什么类型的资源，并对不同类型的资源实施不同的限制。

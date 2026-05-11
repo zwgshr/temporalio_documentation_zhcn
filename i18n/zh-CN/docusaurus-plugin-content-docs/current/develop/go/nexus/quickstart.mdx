@@ -1,0 +1,374 @@
+---
+id: quickstart
+title: Nexus Go 快速入门
+sidebar_label: 快速入门
+description: 使用 Go SDK 构建包装现有 Temporal Workflow 的 Nexus 服务
+keywords:
+  - nexus
+  - go
+  - quickstart
+  - getting started
+tags:
+  - Nexus
+  - Go SDK
+  - setup
+  - getting started
+hide_table_of_contents: true
+---
+
+import { SetupSteps, SetupStep, CodeSnippet } from '@site/src/components/elements/SetupSteps';
+
+# Nexus Go 快速入门
+
+:::tip 支持、稳定性和依赖信息
+
+Temporal Go SDK 对 Nexus 的支持处于[正式发布阶段](/evaluate/development-production-features/release-stages#general-availability)。
+
+:::
+
+[Temporal Nexus](/evaluate/nexus) 使用 Nexus 端点、Nexus 服务契约和 Nexus 操作连接跨命名空间和命名空间内的 Temporal 应用程序。构建包装现有 Temporal Workflow 的 Nexus 服务，然后从调用者 Workflow 调用它。
+
+:::info 刚开始接触 Nexus？
+
+本页面将帮助您启动一个可用的 Go 示例运行。
+要评估 Nexus 是否适合您的用例，请参阅[评估指南](/evaluate/nexus)，要了解有关 Nexus 功能的更多信息，请点击[此处](/nexus)。
+
+:::
+
+**前置条件：** 首先完成 [Go SDK 快速入门](/develop/go/set-up-your-local-go)。
+您应该从该指南中获得 `activity.go`、`workflow.go`、`worker/main.go` 和 `start/main.go`。
+
+## 您将构建的内容
+
+您在 `default` 命名空间中运行 `SayHelloWorkflow`。
+在本指南结束时：
+
+1. Nexus 服务将把 `SayHelloWorkflow` 公开为一个操作。
+2. 第二个命名空间将包含一个调用该操作的 Workflow。
+3. 调用者 Workflow 将返回 `"Hello Temporal"`——相同的结果，但跨命名空间。
+
+<SetupSteps>
+
+<SetupStep code={
+<>
+
+<CodeSnippet language="go" title="service.go">
+{`package greeting
+
+const (
+    HelloServiceName   = "my-hello-service"
+    HelloOperationName = "say-hello"
+)
+
+type HelloInput struct {
+    Name string
+}`}
+</CodeSnippet>
+
+</>
+}>
+## 1. 定义 Nexus 服务
+
+创建一个名为 `service.go` 的文件来定义 Nexus 服务契约。
+
+创建 Nexus 服务会在您的实现和任何调用者之间建立契约。
+它在调用 Nexus 操作时提供类型安全，并确保操作处理程序履行契约。
+
+`HelloServiceName` 和 `HelloOperationName` 是唯一标识服务 和操作的字符串常量。
+`HelloInput` 定义操作的输入类型。
+`SayHelloWorkflow` 返回 `string`，因此操作输出类型也是 `string`。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<CodeSnippet language="go" title="nexus_handler.go">
+{`package greeting
+
+import (
+    "context"
+
+    "github.com/nexus-rpc/sdk-go/nexus"
+    "go.temporal.io/sdk/client"
+    "go.temporal.io/sdk/temporalnexus"
+    "go.temporal.io/sdk/workflow"
+)
+
+// HelloNexusWorkflow 是 Nexus SayHello 操作的处理程序 Workflow。
+// 它将 Nexus HelloInput 桥接到 SayHelloWorkflow 的字符串参数。
+func HelloNexusWorkflow(ctx workflow.Context, input HelloInput) (string, error) {
+    return SayHelloWorkflow(ctx, input.Name)
+}
+
+var HelloOperation = temporalnexus.NewWorkflowRunOperation(
+    HelloOperationName,
+    HelloNexusWorkflow,
+    func(ctx context.Context, input HelloInput, options nexus.StartOperationOptions) (client.StartWorkflowOptions, error) {
+        return client.StartWorkflowOptions{
+            // RequestID 在重试中保持稳定，可安全用作 Workflow ID。
+            ID: options.RequestID,
+        }, nil
+    },
+)`}
+</CodeSnippet>
+
+</>
+}>
+## 2. 定义 Nexus 操作处理程序
+
+创建一个名为 `nexus_handler.go` 的文件来实现 Nexus 操作处理程序。
+
+操作处理程序包含当调用者调用 Nexus 操作时运行的逻辑。
+
+`HelloNexusWorkflow` 充当处理程序 Workflow。
+它通过提取 `input.Name` 将 Nexus `HelloInput` 桥接到 `SayHelloWorkflow` 的 `string` 参数。
+
+`temporalnexus.NewWorkflowRunOperation` 创建一个异步 Nexus 操作，在调用时启动 `HelloNexusWorkflow`。
+选项函数返回 `client.StartWorkflowOptions`，包括从 `options.RequestID` 派生的稳定 Workflow ID。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<CodeSnippet language="go" title="worker/main.go">
+{`package main
+
+import (
+    "log"
+
+    "my-org/greeting"
+
+    "github.com/nexus-rpc/sdk-go/nexus"
+    "go.temporal.io/sdk/client"
+    "go.temporal.io/sdk/worker"
+)
+
+func main() {
+    // 空选项默认为 "default" 命名空间。
+    c, err := client.Dial(client.Options{})
+    if err != nil {
+        log.Fatalln("Unable to create client", err)
+    }
+    defer c.Close()
+
+    w := worker.New(c, "my-task-queue", worker.Options{})
+    w.RegisterWorkflow(greeting.SayHelloWorkflow)
+    w.RegisterWorkflow(greeting.HelloNexusWorkflow)
+    w.RegisterActivity(greeting.Greet)
+
+    service := nexus.NewService(greeting.HelloServiceName)
+    err = service.Register(greeting.HelloOperation)
+    if err != nil {
+        log.Fatalln("Unable to register operations", err)
+    }
+    w.RegisterNexusService(service)
+
+    err = w.Run(worker.InterruptCh())
+    if err != nil {
+        log.Fatalln("Unable to start worker", err)
+    }
+}`}
+</CodeSnippet>
+
+</>
+}>
+## 3. 在 Worker 中注册 Nexus 服务处理程序
+
+更新您现有的 `worker/main.go` 以注册 Nexus 服务处理程序。
+
+此 Worker 在 `default` 命名空间运行——与 `SayHelloWorkflow` 已注册的命名空间相同。
+
+只有当 Nexus 服务处理程序已注册时，Worker 才会轮询和处理传入的 Nexus 请求。
+这与用于 Workflow 和 Activity 的 Worker 概念相同。
+
+`nexus.NewService` 创建一个命名的 Nexus 服务。
+`service.Register` 将 `HelloOperation` 添加到服务。
+`w.RegisterNexusService` 向 Worker 注册服务，以便它可以接收 Nexus 操作请求。
+还必须注册 `HelloNexusWorkflow` 以便 Worker 可以将其作为处理程序 Workflow 执行。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<CodeSnippet language="go" title="caller_workflow.go">
+{`package greeting
+
+import (
+    "time"
+
+    "go.temporal.io/sdk/workflow"
+)
+
+const (
+    CallerTaskQueue = "my-caller-task-queue"
+    NexusEndpoint   = "my-nexus-endpoint-name"
+)
+
+func CallerWorkflow(ctx workflow.Context, name string) (string, error) {
+    c := workflow.NewNexusClient(NexusEndpoint, HelloServiceName)
+
+    fut := c.ExecuteOperation(ctx, HelloOperationName, HelloInput{Name: name}, workflow.NexusOperationOptions{
+        ScheduleToCloseTimeout: 10 * time.Second,
+    })
+
+    var result string
+    if err := fut.Get(ctx, &result); err != nil {
+        return "", err
+    }
+    return result, nil
+}`}
+</CodeSnippet>
+
+</>
+}>
+## 4. 开发调用者 Workflow
+
+创建一个名为 `caller_workflow.go` 的文件，定义调用 Nexus 操作的 Workflow。
+
+调用者 Workflow 展示了 Nexus 的消费方。
+调用者不直接导入处理程序代码，而只依赖服务契约。
+这使调用者和处理程序保持解耦，因此它们可以存在于不同的命名空间、不同的代码仓库，甚至不同的团队中。
+
+`workflow.NewNexusClient` 创建一个绑定到您的 Nexus 服务和端点的客户端。
+`ExecuteOperation` 启动操作并返回一个 future。
+`fut.Get` 阻塞直到操作完成并将结果写入 `result`。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<CodeSnippet language="bash">
+temporal operator namespace create --namespace my-caller-namespace
+</CodeSnippet>
+
+<CodeSnippet language="bash">
+{`temporal operator nexus endpoint create \\
+  --name my-nexus-endpoint-name \\
+  --target-namespace default \\
+  --target-task-queue my-task-queue`}
+</CodeSnippet>
+
+</>
+}>
+## 5. 创建调用者命名空间和 Nexus 端点
+
+在运行应用程序之前，创建一个调用者命名空间和一个 Nexus 端点来路由从调用者到处理程序的请求。
+处理程序使用您在启动开发服务器时创建的 `default` 命名空间。
+
+命名空间在调用者和处理程序之间提供隔离。
+Nexus 端点充当路由层，将调用者命名空间连接到处理程序的目标命名空间和 Task Queue。
+端点名称必须与步骤 4 中 `caller_workflow.go` 中定义的 `NexusEndpoint` 常量匹配。
+
+确保您的本地 Temporal 开发服务器正在运行（`temporal server start-dev`）。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<CodeSnippet language="go" title="caller/main.go">
+{`package main
+
+import (
+    "context"
+    "log"
+
+    "my-org/greeting"
+
+    "go.temporal.io/sdk/client"
+    "go.temporal.io/sdk/worker"
+)
+
+func main() {
+    c, err := client.Dial(client.Options{
+        Namespace: "my-caller-namespace",
+    })
+    if err != nil {
+        log.Fatalln("Unable to create client", err)
+    }
+    defer c.Close()
+
+    w := worker.New(c, greeting.CallerTaskQueue, worker.Options{})
+    w.RegisterWorkflow(greeting.CallerWorkflow)
+
+    if err := w.Start(); err != nil {
+        log.Fatalln("Unable to start worker", err)
+    }
+    defer w.Stop()
+
+    wr, err := c.ExecuteWorkflow(context.Background(), client.StartWorkflowOptions{
+        ID:        "nexus-caller-workflow",
+        TaskQueue: greeting.CallerTaskQueue,
+    }, greeting.CallerWorkflow, "Temporal")
+    if err != nil {
+        log.Fatalln("Unable to execute workflow", err)
+    }
+
+    var result string
+    if err := wr.Get(context.Background(), &result); err != nil {
+        log.Fatalln("Unable to get workflow result", err)
+    }
+    log.Println("Workflow result:", result)
+}`}
+</CodeSnippet>
+
+</>
+}>
+## 6. 运行和验证
+
+创建 `caller/main.go` 来启动调用者 Worker 并执行 Workflow。
+
+这将把所有内容整合在一起：调用者 Worker 托管 `CallerWorkflow`，它使用 Nexus 客户端调用处理程序端的 `say-hello`。
+完整请求从调用者 Workflow 流经 Nexus 端点，到处理程序 Worker 运行 `HelloNexusWorkflow`（调用 `SayHelloWorkflow`），再返回调用者。
+
+**确保 `nexus-rpc` 依赖已同步：**
+
+在终端中，从项目内运行：
+
+```bash
+go mod tidy
+```
+
+**运行应用程序：**
+
+1. 在一个终端中启动处理程序 Worker：
+
+```bash
+go run worker/main.go
+```
+
+2. 在另一个终端中运行调用者：
+
+```bash
+go run caller/main.go
+```
+
+您应该看到：
+
+```
+Workflow result: Hello Temporal
+```
+
+打开 [Temporal Web UI](http://localhost:8233) 并在命名空间之间切换以查看两个 Workflow 执行。
+在 `my-caller-namespace` 中，找到 `CallerWorkflow` 执行——您应该在其历史记录中看到 `NexusOperationScheduled`、`NexusOperationStarted` 和 `NexusOperationCompleted` 事件。
+在 `default` 中，找到由 Nexus 操作启动的 `HelloNexusWorkflow` 执行。
+
+</SetupStep>
+</SetupSteps>
+
+## 下一步
+
+现在您有了一个可用的 Nexus 服务，这里有一些资源可以加深您的理解：
+
+- **[Go Nexus 功能指南](/develop/go/nexus/feature-guide)**：涵盖同步和异步操作、错误处理、取消和跨命名空间调用。
+- **[Nexus 操作](/nexus/operations)**：完整的操作生命周期，包括重试、超时和执行语义。
+- **[Nexus 服务](/nexus/services)**：设计服务契约和在每个 Worker 上注册多个服务。
+- **[Nexus 模式](/nexus/patterns)**：比较并置和路由器队列部署模式。
+- **[Nexus 中的错误处理](/nexus/error-handling)**：在调用者和处理程序边界处理可重试和不可重试的错误。
+- **[执行调试](/nexus/execution-debugging)**：用于调试 Nexus 调用的双向链接和 OpenTelemetry 跟踪。
+- **[Nexus 端点](/nexus/endpoints)**：管理端点以及它们如何路由请求。
+- **[Temporal Cloud 上的 Temporal Nexus](/cloud/nexus)**：在具有内置访问控制和多区域连接的生产 Temporal Cloud 环境中部署 Nexus。

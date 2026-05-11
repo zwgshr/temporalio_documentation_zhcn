@@ -1,0 +1,962 @@
+---
+id: visibility
+title: 自托管可见性功能设置
+sidebar_label: 可见性
+description:
+  可见性存储对于您的 Temporal Service 至关重要，支持批量操作和基于搜索属性的 Workflow 执行过滤等功能。对于当前的自托管部署，请在 PostgreSQL 12+、MySQL 8.0.17+、SQLite 3.31.0+、Elasticsearch 或 OpenSearch 上使用高级可见性。
+slug: /self-hosted-guide/visibility
+toc_max_heading_level: 4
+keywords:
+  - filtered-lists
+  - guide-context
+  - operation-guide
+  - visibility
+tags:
+  - Temporal Service
+  - Self-hosting
+  - Visibility
+---
+
+[可见性](/temporal-service/visibility) 存储作为
+[持久化存储](/temporal-service/persistence) 的一部分进行设置，以启用列出和过滤存在于您的 Temporal Service 上的 Workflow 执行的详细信息。
+
+Temporal Service 设置中需要可见性存储，因为 [Temporal Web UI](/web-ui) 和
+[Temporal CLI](/cli) 使用它来拉取 [Workflow 执行](/workflow-execution) 数据，并支持对一组 Workflow 执行进行批量操作等功能。
+
+使用可见性存储，您可以将 [List Filters](/list-filter) 与 [搜索属性](/search-attribute) 结合使用来列出
+和过滤您想要查看或操作的 Workflow 执行。
+
+支持的可见性存储包括：
+
+- Elasticsearch v7（Temporal Server v1.7 及更高版本）
+- Elasticsearch v8（Temporal Server v1.18 及更高版本）
+- OpenSearch 2+（Temporal Server v1.30.1 及更高版本）
+- MySQL v8.0.17 及更高版本（Temporal Server v1.20 及更高版本）
+- PostgreSQL v12 及更高版本（Temporal Server v1.20 及更高版本）
+- SQLite v3.31.0 及更高版本（Temporal Server v1.20 及更高版本）
+
+## 当前和旧版可见性支持 {#supported-databases}
+
+[高级可见性](/visibility#advanced-visibility) 是当前一代的 Temporal 可见性。它支持
+现代查询模型，包括 [自定义搜索属性](/search-attribute#custom-search-attribute)。
+
+本页还包括旧版（已在 Temporal Server v1.21 中弃用并在 v1.24 中移除）
+[标准可见性](#legacy-standard-visibility) 模型的指导，适用于较旧的部署和迁移工作。在本文中，
+"高级"和"标准（旧版）"分别指 Temporal 可见性的当前和旧代。
+
+以下兼容性矩阵总结了每种存储支持哪一代可见性以及所需的 Temporal Server 版本：
+
+| 存储                                                                                                               | 高级可见性（当前）                                                                                                                                     | 标准可见性（旧版）                                       |
+| :------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------- |
+| [Elasticsearch](#elasticsearch) <br/><br/>建议用于生成多个 Workflow 执行的任何设置 | v7 on Temporal Server v1.7+, v8 on Temporal Server v1.18+                                                                                                        | 不支持                                                         |
+| [OpenSearch](#elasticsearch)                                                                                        | 2+ on Temporal Server v1.30.1+                                                                                                                               | 不支持                                                         |
+| [MySQL](#mysql)                                                                                                     | v8.0.17+ on Temporal Server v1.20+                                                                                                                           | v5.7+ on older deployments before Temporal Server v1.24               |
+| [PostgreSQL](#postgresql)                                                                                           | v12+ on Temporal Server v1.20+                                                                                                                                | v9.6+ on older deployments before Temporal Server v1.24               |
+| [SQLite](#sqlite)                                                                                                   | v3.31.0+ on Temporal Server v1.20+                                                                                                                           | 不支持                                                         |
+| [Cassandra](#cassandra)                                                                                             | 不支持。<br/><br/>要从 Cassandra 迁移到支持的高级可见性存储，请参阅 [迁移可见性数据库](#migrating-visibility-database)。 | Temporal Server v1.21 中弃用，v1.24 中移除 |
+
+您可以将支持的数据库任意组合用于持久化和可见性存储。有关更新，请查看
+[Server 发布说明](https://github.com/temporalio/temporal/releases)。
+
+Temporal Server v1.21 引入了对 Temporal Service 中辅助可见性存储的支持，以启用
+[双可见性](/dual-visibility)。这对于迁移可见性存储数据库很有用。
+
+## 如何设置 MySQL 可见性存储 {#mysql}
+
+:::tip 支持、稳定性和依赖信息
+
+- MySQL v5.7 及更高版本。
+- 高级可见性在 MySQL v8.0.17 及更高版本以及 Temporal Server v1.20 及更高版本中可用。
+- MySQL v5.7 支持应用于 Temporal Server v1.24 之前的旧版标准可见性部署。
+
+:::
+
+您可以将 MySQL 设置为您的 [可见性存储](/temporal-service/visibility)。在继续之前验证
+[支持的版本](/self-hosted-guide/visibility)。
+
+如果使用 MySQL v8.0.17 或更高版本作为可见性存储以及 Temporal Server v1.20 及更高版本，任何
+[自定义搜索属性](/search-attribute#custom-search-attribute) 必须与该 Temporal Service 中的一个 Namespace 关联。
+
+### 持久化配置
+
+在持久化配置的 `visibilityStore` 参数中设置您的 MySQL 可见性存储名称，然后
+在 `datastores` 下定义可见性存储配置。
+
+以下示例显示如何设置可见性存储 `mysql-visibility` 并在您的 Temporal Service 配置 YAML 中定义数据存储配置。
+
+```yaml
+#...
+persistence:
+  #...
+  visibilityStore: mysql-visibility
+  #...
+  datastores:
+    default:
+      #...
+    mysql-visibility:
+      sql:
+        pluginName: 'mysql8' # 对于 MySQL v8.0.17 及更高版本。对于更早版本，使用 "mysql" 插件。
+        databaseName: 'temporal_visibility'
+        connectAddr: ' ' # 此数据库的远程地址；例如 127.0.0.0:3306
+        connectProtocol: ' ' # 协议示例：tcp
+        user: 'username_for_auth'
+        password: 'password_for_auth'
+        maxConns: 2
+        maxIdleConns: 2
+        maxConnLifetime: '1h'
+#...
+```
+
+有关配置参数和值的详细信息，请参阅
+[Temporal Service 配置](/references/configuration#sql)。
+
+要在 MySQL 可见性存储上启用高级可见性功能，请使用 Temporal
+Server v1.20 或更高版本升级到 MySQL v8.0.17 或更高版本。请参阅 [升级 Server](/self-hosted-guide/upgrade-server#upgrade-server) 了解如何升级您的
+Temporal Server 和数据库模式。
+
+有关配置模板示例，请参阅
+[MySQL 可见性存储配置](https://github.com/temporalio/temporal/blob/main/config/development-mysql8.yaml)。
+
+### 数据库模式和设置
+
+可见性数据存储在一个名为 `executions_visibility` 的数据库表中，必须使用
+[MySQL v8.0.17 及更高版本](https://github.com/temporalio/temporal/tree/main/schema/mysql/v8/visibility) 的模式创建。
+
+以下示例显示如何使用 `temporal-sql-tool` 将 MySQL 设置为持久化和可见性存储。请参阅
+[samples-server 仓库](https://github.com/temporalio/samples-server/tree/main/compose/scripts) 获取更多使用不同数据库的示例。
+
+{/* SNIPSTART compose-mysql-setup */}
+[compose/scripts/setup-mysql.sh](https://github.com/temporalio/samples-server/blob/main/compose/scripts/setup-mysql.sh)
+```sh
+set -eu
+
+# 验证所需的环境变量
+: "${MYSQL_SEEDS:?ERROR: MYSQL_SEEDS environment variable is required}"
+: "${MYSQL_USER:?ERROR: MYSQL_USER environment variable is required}"
+
+echo 'Starting MySQL schema setup...'
+echo 'Waiting for MySQL port to be available...'
+nc -z -w 10 ${MYSQL_SEEDS} ${DB_PORT:-3306}
+echo 'MySQL port is available'
+
+# 创建并设置 temporal 数据库
+temporal-sql-tool --plugin mysql8 --ep ${MYSQL_SEEDS} -u ${MYSQL_USER} -p ${DB_PORT:-3306} --db temporal create
+temporal-sql-tool --plugin mysql8 --ep ${MYSQL_SEEDS} -u ${MYSQL_USER} -p ${DB_PORT:-3306} --db temporal setup-schema -v 0.0
+temporal-sql-tool --plugin mysql8 --ep ${MYSQL_SEEDS} -u ${MYSQL_USER} -p ${DB_PORT:-3306} --db temporal update-schema -d /etc/temporal/schema/mysql/v8/temporal/versioned
+
+# 创建并设置可见性数据库
+temporal-sql-tool --plugin mysql8 --ep ${MYSQL_SEEDS} -u ${MYSQL_USER} -p ${DB_PORT:-3306} --db temporal_visibility create
+temporal-sql-tool --plugin mysql8 --ep ${MYSQL_SEEDS} -u ${MYSQL_USER} -p ${DB_PORT:-3306} --db temporal_visibility setup-schema -v 0.0
+temporal-sql-tool --plugin mysql8 --ep ${MYSQL_SEEDS} -u ${MYSQL_USER} -p ${DB_PORT:-3306} --db temporal_visibility update-schema -d /etc/temporal/schema/mysql/v8/visibility/versioned
+
+echo 'MySQL schema setup complete'
+```
+{/* SNIPEND */}
+
+请注意，该脚本使用
+[temporal-sql-tool](https://github.com/temporalio/temporal/blob/3b982585bf0124839e697952df4bba01fe4d9543/tools/sql/main.go)
+来运行设置。
+
+## 如何设置 PostgreSQL 可见性存储 {#postgresql}
+
+:::tip 支持、稳定性和依赖信息
+
+- PostgreSQL v9.6 及更高版本。
+- 高级可见性在 PostgreSQL v12 及更高版本以及 Temporal Server v1.20 及更高版本中可用。
+- PostgreSQL v9.6 至 v11 支持应用于 Temporal Server v1.24 之前的旧版标准可见性部署。我们
+  建议升级到 PostgreSQL 12 或更高版本。
+
+:::
+
+您可以将 PostgreSQL 设置为您的 [可见性存储](/temporal-service/visibility)。在继续之前验证
+[支持的版本](/self-hosted-guide/visibility)。
+
+如果使用 PostgreSQL v12 或更高版本作为可见性存储以及 Temporal Server v1.20 及更高版本，任何
+[自定义搜索属性](/search-attribute#custom-search-attribute) 必须与该 Temporal Service 中的一个 Namespace 关联。
+
+### 持久化配置
+
+在持久化配置的 `visibilityStore` 参数中设置您的 PostgreSQL 可见性存储名称，然后
+在 `datastores` 下定义可见性存储配置。
+
+以下示例显示如何设置可见性存储 `postgres-visibility` 并在您的 Temporal Service 配置 YAML 中定义数据存储配置。
+
+```yaml
+#...
+persistence:
+  #...
+  visibilityStore: postgres-visibility
+  #...
+  datastores:
+    default:
+    #...
+    postgres-visibility:
+      sql:
+        pluginName: 'postgres12' # 对于 PostgreSQL v12 及更高版本。对于更早版本，使用 "postgres" 插件。
+        databaseName: 'temporal_visibility'
+        connectAddr: ' ' # 此数据库的远程地址；例如 127.0.0.0:5432
+        connectProtocol: ' ' # 协议示例：tcp
+        user: 'username_for_auth'
+        password: 'password_for_auth'
+        maxConns: 2
+        maxIdleConns: 2
+        maxConnLifetime: '1h'
+#...
+```
+
+要在 PostgreSQL 可见性存储上启用高级可见性功能，请使用 Temporal Server v1.20 或更高版本升级到 PostgreSQL v12 或更高版本。
+请参阅 [升级 Server](/self-hosted-guide/upgrade-server#upgrade-server) 了解如何升级您的 Temporal Server 和数据库模式。
+
+### 数据库模式和设置
+
+可见性数据存储在一个名为 `executions_visibility` 的数据库表中，必须使用
+[PostgreSQL v12 及更高版本](https://github.com/temporalio/temporal/tree/main/schema/postgresql/v12/visibility) 的模式创建。
+
+以下示例显示如何使用 `temporal-sql-tool` 将 PostgreSQL 设置为持久化和可见性存储。请参阅
+[samples-server 仓库](https://github.com/temporalio/samples-server/tree/main/compose/scripts) 获取更多使用不同数据库的示例。
+
+{/* SNIPSTART compose-postgres-setup */}
+[compose/scripts/setup-postgres.sh](https://github.com/temporalio/samples-server/blob/main/compose/scripts/setup-postgres.sh)
+```sh
+set -eu
+
+# 验证所需的环境变量
+: "${POSTGRES_SEEDS:?ERROR: POSTGRES_SEEDS environment variable is required}"
+: "${POSTGRES_USER:?ERROR: POSTGRES_USER environment variable is required}"
+
+echo 'Starting PostgreSQL schema setup...'
+echo 'Waiting for PostgreSQL port to be available...'
+nc -z -w 10 ${POSTGRES_SEEDS} ${DB_PORT:-5432}
+echo 'PostgreSQL port is available'
+
+# 创建并设置 temporal 数据库
+temporal-sql-tool --plugin postgres12 --ep ${POSTGRES_SEEDS} -u ${POSTGRES_USER} -p ${DB_PORT:-5432} --db temporal create
+temporal-sql-tool --plugin postgres12 --ep ${POSTGRES_SEEDS} -u ${POSTGRES_USER} -p ${DB_PORT:-5432} --db temporal setup-schema -v 0.0
+temporal-sql-tool --plugin postgres12 --ep ${POSTGRES_SEEDS} -u ${POSTGRES_USER} -p ${DB_PORT:-5432} --db temporal update-schema -d /etc/temporal/schema/postgresql/v12/temporal/versioned
+
+# 创建并设置可见性数据库
+temporal-sql-tool --plugin postgres12 --ep ${POSTGRES_SEEDS} -u ${POSTGRES_USER} -p ${DB_PORT:-5432} --db temporal_visibility create
+temporal-sql-tool --plugin postgres12 --ep ${POSTGRES_SEEDS} -u ${POSTGRES_USER} -p ${DB_PORT:-5432} --db temporal_visibility setup-schema -v 0.0
+temporal-sql-tool --plugin postgres12 --ep ${POSTGRES_SEEDS} -u ${POSTGRES_USER} -p ${DB_PORT:-5432} --db temporal_visibility update-schema -d /etc/temporal/schema/postgresql/v12/visibility/versioned
+
+echo 'PostgreSQL schema setup complete'
+```
+{/* SNIPEND */}
+
+请注意，该脚本使用
+[temporal-sql-tool](https://github.com/temporalio/temporal/blob/3b982585bf0124839e697952df4bba01fe4d9543/tools/sql/main.go)
+来运行设置。
+
+## 如何设置 SQLite 可见性存储 {#sqlite}
+
+:::tip 支持、稳定性和依赖信息
+
+- SQLite v3.31.0 及更高版本。
+
+:::
+
+您可以将 SQLite 设置为您的 [可见性存储](/temporal-service/visibility)。在继续之前验证
+[支持的版本](/self-hosted-guide/visibility)。
+
+Temporal 仅支持带 SQLite 的内存数据库；这意味着数据库在 Temporal Server 启动时自动创建，
+在 Temporal Server 停止时销毁。
+
+您可以更改配置以使用基于文件的数据库，以便在 Temporal Server 停止时保留它。
+但是，如果您使用基于文件的 SQLite 数据库，则不支持升级数据库模式以启用高级可见性功能；
+在这种情况下，您必须删除数据库并重新创建才能升级。
+
+如果使用 SQLite v3.31.0 及更高版本作为可见性存储以及 Temporal Server v1.20 及更高版本，任何
+[自定义搜索属性](/search-attribute#custom-search-attribute) 必须与该 Temporal Service 中的一个 Namespace 关联。
+
+### 持久化配置
+
+在持久化配置的 `visibilityStore` 参数中设置您的 SQLite 可见性存储名称，然后
+在 `datastores` 下定义可见性存储配置。
+
+以下示例显示如何设置可见性存储 `sqlite-visibility` 并在您的 Temporal Service 配置 YAML 中定义数据存储配置。
+
+```yaml
+persistence:
+  # ...
+  visibilityStore: sqlite-visibility
+  # ...
+  datastores:
+    # ...
+    sqlite-visibility:
+      sql:
+        user: 'username_for_auth'
+        password: 'password_for_auth'
+        pluginName: 'sqlite'
+        databaseName: 'default'
+        connectAddr: 'localhost'
+        connectProtocol: 'tcp'
+        connectAttributes:
+          mode: 'memory'
+          cache: 'private'
+        maxConns: 1
+        maxIdleConns: 1
+        maxConnLifetime: '1h'
+        tls:
+          enabled: false
+          caFile: ''
+          certFile: ''
+          keyFile: ''
+          enableHostVerification: false
+          serverName: ''
+```
+
+SQLite（v3.31.0 及更高版本）默认启用高级可见性。
+
+### 数据库模式和设置
+
+可见性数据存储在一个名为 `executions_visibility` 的数据库表中，必须根据支持的版本在
+https://github.com/temporalio/temporal/blob/main/schema/sqlite/v3/visibility/schema.sql 中定义的模式进行设置。
+
+有关设置 SQLite 模式的示例，请参阅
+[Temporalite](https://github.com/temporalio/temporalite/blob/main/server.go) 设置。
+
+## 旧版标准可见性配置 {#legacy-standard-visibility}
+
+以下部分适用于仍使用标准可见性的旧版自托管部署。对于新部署，
+请使用前面描述的高级可见性后端之一。
+
+### 如何设置 Cassandra 可见性存储 {#cassandra}
+
+:::tip 支持、稳定性和依赖信息
+
+- Cassandra 仅支持标准可见性。标准可见性在 Temporal Server v1.21 中已弃用，
+  在 v1.24 中移除。有关更新，请查看 [Temporal Server 发布说明](https://github.com/temporalio/temporal/releases)。
+- 我们建议从 Cassandra 迁移到任何其他支持的数据库作为可见性。
+
+:::
+
+Cassandra 不支持高级可见性。
+
+要启用当前可见性功能，请使用 MySQL、PostgreSQL、SQLite、Elasticsearch 或 OpenSearch 作为您的可见性
+存储。对于处理多个 Workflow 执行的 Temporal Service 设置，我们建议使用 Elasticsearch 或 OpenSearch，
+因为这些后端支持可见性请求负载并帮助优化性能。
+
+要从 Cassandra 迁移到支持的 SQL 数据库，请参阅
+[迁移可见性数据库](#migrating-visibility-database)。
+
+### 持久化配置
+
+在持久化配置的 `visibilityStore` 参数中设置您的 Cassandra 可见性存储名称，然后
+在 `datastores` 下定义可见性存储配置。
+
+以下示例显示如何设置可见性存储 `cass-visibility` 并在您的 Temporal Service 配置 YAML 中定义数据存储配置。
+
+```yaml
+#...
+persistence:
+  #...
+  visibilityStore: cass-visibility
+  #...
+  datastores:
+    default:
+    #...
+    cass-visibility:
+      cassandra:
+        hosts: '127.0.0.1'
+        keyspace: 'temporal_visibility'
+#...
+```
+
+### 数据库模式和设置
+
+可见性数据存储在一个名为 `executions_visibility` 的数据库表中，必须根据支持的版本在 https://github.com/temporalio/temporal/tree/main/schema/cassandra/visibility 中定义的模式进行设置。
+
+以下示例显示如何使用 `temporal-cassandra-tool` 设置您的 Cassandra 可见性存储。有关使用不同数据库的更多示例，
+请参阅 [samples-server 仓库](https://github.com/temporalio/samples-server/tree/main/compose/scripts)。
+
+```bash
+#...
+# 设置您的 Cassandra 环境变量
+: "${KEYSPACE:=temporal}"
+: "${VISIBILITY_KEYSPACE:=temporal_visibility}"
+
+: "${CASSANDRA_SEEDS:=}"
+: "${CASSANDRA_PORT:=9042}"
+: "${CASSANDRA_USER:=}"
+: "${CASSANDRA_PASSWORD:=}"
+: "${CASSANDRA_TLS_ENABLED:=}"
+: "${CASSANDRA_CERT:=}"
+: "${CASSANDRA_CERT_KEY:=}"
+: "${CASSANDRA_CA:=}"
+: "${CASSANDRA_REPLICATION_FACTOR:=1}"
+#...
+# 设置连接详情
+#...
+# 设置 Cassandra 模式
+setup_cassandra_schema() {
+  #...
+  # 使用对您要设置用于可见性的数据库版本有效的模式
+    VISIBILITY_SCHEMA_DIR=${TEMPORAL_HOME}/schema/cassandra/visibility/versioned
+    if [[ ${SKIP_DB_CREATE} != true ]]; then
+        temporal-cassandra-tool --ep "${CASSANDRA_SEEDS}" create -k "${VISIBILITY_KEYSPACE}" --rf "${CASSANDRA_REPLICATION_FACTOR}"
+    fi
+    temporal-cassandra-tool --ep "${CASSANDRA_SEEDS}" -k "${VISIBILITY_KEYSPACE}" setup-schema -v 0.0
+    temporal-cassandra-tool --ep "${CASSANDRA_SEEDS}" -k "${VISIBILITY_KEYSPACE}" update-schema -d "${VISIBILITY_SCHEMA_DIR}"
+  #...
+}
+```
+
+## 如何将 Elasticsearch 或 OpenSearch 集成到 Temporal Service {#elasticsearch}
+
+您可以将 Elasticsearch 或 OpenSearch 与您的 Temporal Service 集成作为可见性存储。我们建议将这些后端之一用于
+大规模 Temporal Service 操作。
+
+要将 Elasticsearch 或 OpenSearch 与您的 Temporal Service 集成，请编辑您的
+`development.yaml` 配置文件的 `persistence` 部分，将搜索后端添加为 `visibilityStore`，并运行索引模式设置
+命令。
+
+使用以下版本指导：
+
+- Elasticsearch v7 在 Temporal Server v1.7 及更高版本中支持。
+- Elasticsearch v8 在 Temporal Server v1.18 及更高版本中支持。
+- OpenSearch 2+ 在 Temporal Server v1.30.1 及更高版本中支持。
+
+本节中的示例使用 Elasticsearch。对于 OpenSearch，使用相同的数据存储配置形状和操作流程，
+除非目标 Temporal Server 版本的发布说明另有说明。
+
+### 持久化配置
+
+在持久化配置的 `visibilityStore` 参数中设置您的可见性存储名称，然后定义
+搜索后端配置在 `datastores` 下。
+
+以下示例显示如何设置名为 `es-visibility` 的可见性存储并在您的 Temporal Service 配置 YAML 中定义 Elasticsearch 数据存储配置。
+
+```yaml
+persistence:
+  ...
+  visibilityStore: es-visibility
+  datastores:
+    ...
+    es-visibility: # 在 `es-visibility` 键下定义 Elasticsearch 数据存储连接信息
+      elasticsearch:
+        version: "v7"
+        url:
+          scheme: "http"
+          host: "127.0.0.1:9200"
+        indices:
+          visibility: temporal_visibility_v1_dev
+```
+
+### 索引模式和索引
+
+要将 Elasticsearch 设置为可见性存储，请使用 `temporalio/admin-tools` 镜像中提供的 `temporal-elasticsearch-tool`。
+
+以下示例显示如何使用 `temporal-elasticsearch-tool` 设置带有 MySQL 持久化存储的 Elasticsearch 可见性存储。
+有关使用不同数据库的更多示例，请参阅 [samples-server 仓库](https://github.com/temporalio/samples-server/tree/main/compose/scripts)。
+
+{/* SNIPSTART compose-mysql-es-setup */}
+[compose/scripts/setup-mysql-es.sh](https://github.com/temporalio/samples-server/blob/main/compose/scripts/setup-mysql-es.sh)
+```sh
+set -eu
+
+# 验证所需的环境变量
+: "${ES_SCHEME:?ERROR: ES_SCHEME environment variable is required}"
+: "${ES_HOST:?ERROR: ES_HOST environment variable is required}"
+: "${ES_PORT:?ERROR: ES_PORT environment variable is required}"
+: "${ES_VISIBILITY_INDEX:?ERROR: ES_VISIBILITY_INDEX environment variable is required}"
+: "${ES_VERSION:?ERROR: ES_VERSION environment variable is required}"
+
+: "${MYSQL_SEEDS:?ERROR: MYSQL_SEEDS environment variable is required}"
+: "${MYSQL_USER:?ERROR: MYSQL_USER environment variable is required}"
+
+echo 'Starting MySQL and Elasticsearch schema setup...'
+echo 'Waiting for MySQL port to be available...'
+nc -z -w 10 ${MYSQL_SEEDS} ${DB_PORT:-3306}
+echo 'MySQL port is available'
+
+# 创建并设置 temporal 数据库
+temporal-sql-tool --plugin mysql8 --ep ${MYSQL_SEEDS} -u ${MYSQL_USER} -p ${DB_PORT:-3306} --db temporal create
+temporal-sql-tool --plugin mysql8 --ep ${MYSQL_SEEDS} -u ${MYSQL_USER} -p ${DB_PORT:-3306} --db temporal setup-schema -v 0.0
+temporal-sql-tool --plugin mysql8 --ep ${MYSQL_SEEDS} -u ${MYSQL_USER} -p ${DB_PORT:-3306} --db temporal update-schema -d /etc/temporal/schema/mysql/v8/temporal/versioned
+
+# 设置 Elasticsearch 索引
+# temporal-elasticsearch-tool 在 v1.30+ 服务器版本中可用
+if [ -x /usr/local/bin/temporal-elasticsearch-tool ]; then
+  echo 'Using temporal-elasticsearch-tool for Elasticsearch setup'
+  temporal-elasticsearch-tool --ep "$ES_SCHEME://$ES_HOST:$ES_PORT" setup-schema
+  temporal-elasticsearch-tool --ep "$ES_SCHEME://$ES_HOST:$ES_PORT" create-index --index $ES_VISIBILITY_INDEX
+else
+  echo 'Using curl for Elasticsearch setup'
+  echo 'WARNING: curl will be removed from admin-tools in v1.30.'
+  echo 'Waiting for Elasticsearch to be ready...'
+  max_attempts=30
+  attempt=0
+  until curl -s -f "$ES_SCHEME://$ES_HOST:$ES_PORT/_cluster/health?wait_for_status=yellow&timeout=1s"; do
+    attempt=$((attempt + 1))
+    if [ $attempt -ge $max_attempts ]; then
+      echo "ERROR: Elasticsearch did not become ready after $max_attempts attempts"
+      echo "Last error from curl:"
+      curl "$ES_SCHEME://$ES_HOST:$ES_PORT/_cluster/health?wait_for_status=yellow&timeout=1s" 2>&1 || true
+      exit 1
+    fi
+    echo "Elasticsearch not ready yet, waiting... (attempt $attempt/$max_attempts)"
+    sleep 2
+  done
+  echo ''
+  echo 'Elasticsearch is ready'
+  echo 'Creating index template...'
+  curl -X PUT --fail "$ES_SCHEME://$ES_HOST:$ES_PORT/_template/temporal_visibility_v1_template" -H 'Content-Type: application/json' --data-binary "@/etc/temporal/schema/elasticsearch/visibility/index_template_$ES_VERSION.json"
+  echo ''
+  echo 'Creating index...'
+  curl --head --fail "$ES_SCHEME://$ES_HOST:$ES_PORT/$ES_VISIBILITY_INDEX" 2>/dev/null || curl -X PUT --fail "$ES_SCHEME://$ES_HOST:$ES_PORT/$ES_VISIBILITY_INDEX"
+  echo ''
+fi
+
+echo 'MySQL and Elasticsearch setup complete'
+```
+{/* SNIPEND */}
+
+### Elasticsearch 权限
+
+确保为 Elasticsearch Temporal 索引授予以下权限：
+
+- **读取**
+  - [索引权限](https://www.elastic.co/guide/en/elasticsearch/reference/current/security-privileges.html#privileges-list-indices)：
+    `create`、`index`、`delete`、`read`
+- **写入**
+  - [索引权限](https://www.elastic.co/guide/en/elasticsearch/reference/current/security-privileges.html#privileges-list-indices)：
+    `write`
+- **自定义搜索属性**
+  - [索引权限](https://www.elastic.co/guide/en/elasticsearch/reference/current/security-privileges.html#privileges-list-indices)：
+    `manage`
+  - [集群权限](https://www.elastic.co/guide/en/elasticsearch/reference/current/security-privileges.html#privileges-list-cluster)：
+    `monitor` 或 `manage`。
+
+## 如何设置双可见性 {#dual-visibility}
+
+要启用 [双可见性](/dual-visibility)，请使用您的主要可见性存储设置辅助可见性存储，
+并配置您的 Temporal Service 以在辅助可见性存储上启用读取和/或写入操作。
+
+使用双可见性，您一次只能从一个可见性存储读取，但可以将 Temporal Service 配置为
+仅写入主存储、仅写入辅助存储，或同时写入主存储和辅助存储。
+
+#### 设置辅助可见性存储
+
+使用持久化配置中的 `secondaryVisibilityStore` 配置键设置辅助存储，然后
+在 `datastores` 下定义辅助可见性存储配置。
+
+您可以将 [支持的数据库](/self-hosted-guide/visibility) 任意一种配置为您的辅助存储。
+
+示例：
+
+要将 MySQL 配置为辅助存储，而 Cassandra 作为您的主存储，请执行以下操作。
+
+```yaml
+persistence:
+  visibilityStore: cass-visibility # 这是您的主要可见性存储
+  secondaryVisibilityStore: mysql-visibility # 这是您的辅助可见性存储
+  datastores:
+    cass-visibility:
+      cassandra:
+        hosts: '127.0.0.1'
+        keyspace: 'temporal_primary_visibility'
+    mysql-visibility:
+      sql:
+        pluginName: 'mysql8' # 验证支持的版本。使用支持高级可见性的 SQL 版本。
+        databaseName: 'temporal_secondary_visibility'
+        connectAddr: '127.0.0.1:3306'
+        connectProtocol: 'tcp'
+        user: 'temporal'
+        password: 'temporal'
+```
+
+要将 Elasticsearch 同时配置为您的主存储和辅助存储，请使用配置键
+`elasticsearch.indices.secondary_visibility`，如下例所示。
+
+```yaml
+persistence:
+  visibilityStore: es-visibility
+  datastores:
+    es-visibility:
+      elasticsearch:
+        version: 'v7'
+        logLevel: 'error'
+        url:
+          scheme: 'http'
+          host: '127.0.0.1:9200'
+        indices:
+          visibility: temporal_visibility_v1
+          secondary_visibility: temporal_visibility_v1_new
+        closeIdleConnectionsInterval: 15s
+```
+
+#### 数据库模式和设置
+
+辅助存储的数据库模式和设置取决于您计划使用的数据库。
+
+- [MySQL](#mysql)
+- [PostgreSQL](#postgresql)
+- [SQLite](#sqlite)
+- [Elasticsearch](#elasticsearch)
+
+对于前例中的 Cassandra 和 MySQL 配置，示例设置脚本如下。
+
+```bash
+#...
+# 设置您的 Cassandra 环境变量
+: "${KEYSPACE:=temporal}"
+: "${VISIBILITY_KEYSPACE:=temporal_primary_visibility}"
+
+: "${CASSANDRA_SEEDS:=}"
+: "${CASSANDRA_PORT:=9042}"
+: "${CASSANDRA_USER:=}"
+: "${CASSANDRA_PASSWORD:=}"
+: "${CASSANDRA_TLS_ENABLED:=}"
+: "${CASSANDRA_CERT:=}"
+: "${CASSANDRA_CERT_KEY:=}"
+: "${CASSANDRA_CA:=}"
+: "${CASSANDRA_REPLICATION_FACTOR:=1}"
+#...
+# 设置连接详情
+#...
+# 设置 Cassandra 模式
+setup_cassandra_schema() {
+  #...
+  # 使用对您要设置用于可见性的数据库版本有效的模式
+    VISIBILITY_SCHEMA_DIR=${TEMPORAL_HOME}/schema/cassandra/visibility/versioned
+    if [[ ${SKIP_DB_CREATE} != true ]]; then
+        temporal-cassandra-tool --ep "${CASSANDRA_SEEDS}" create -k "${VISIBILITY_KEYSPACE}" --rf "${CASSANDRA_REPLICATION_FACTOR}"
+    fi
+    temporal-cassandra-tool --ep "${CASSANDRA_SEEDS}" -k "${VISIBILITY_KEYSPACE}" setup-schema -v 0.0
+    temporal-cassandra-tool --ep "${CASSANDRA_SEEDS}" -k "${VISIBILITY_KEYSPACE}" update-schema -d "${VISIBILITY_SCHEMA_DIR}"
+  #...
+}
+#...
+# 设置您的 MySQL 环境变量
+: "${DBNAME:=temporal}"
+: "${VISIBILITY_DBNAME:=temporal_secondary_visibility}"
+: "${DB_PORT:=}"
+: "${MYSQL_SEEDS:=}"
+: "${MYSQL_USER:=}"
+: "${MYSQL_PWD:=}"
+: "${MYSQL_TX_ISOLATION_COMPAT:=false}"
+
+#...
+# 设置连接详情
+#...
+# 设置 MySQL 模式
+setup_mysql_schema() {
+    #...
+    # 使用对您要设置用于可见性的数据库版本有效的模式
+    VISIBILITY_SCHEMA_DIR=${TEMPORAL_HOME}/schema/mysql/${MYSQL_VERSION_DIR}/visibility/versioned
+    if [[ ${SKIP_DB_CREATE} != true ]]; then
+        temporal-sql-tool --ep "${MYSQL_SEEDS}" -u "${MYSQL_USER}" -p "${DB_PORT}" "${MYSQL_CONNECT_ATTR[@]}" --db "${VISIBILITY_DBNAME}" create
+    fi
+    temporal-sql-tool --ep "${MYSQL_SEEDS}" -u "${MYSQL_USER}" -p "${DB_PORT}" "${MYSQL_CONNECT_ATTR[@]}" --db "${VISIBILITY_DBNAME}" setup-schema -v 0.0
+    temporal-sql-tool --ep "${MYSQL_SEEDS}" -u "${MYSQL_USER}" -p "${DB_PORT}" "${MYSQL_CONNECT_ATTR[@]}" --db "${VISIBILITY_DBNAME}" update-schema -d "${VISIBILITY_SCHEMA_DIR}"
+#...
+}
+```
+
+对于前例中作为主存储和辅助可见性存储的 Elasticsearch 配置，示例设置脚本如下。
+
+```bash
+#...
+# Elasticsearch
+: "${ENABLE_ES:=false}"
+: "${ES_SCHEME:=http}"
+: "${ES_SEEDS:=}"
+: "${ES_PORT:=9200}"
+: "${ES_USER:=}"
+: "${ES_PWD:=}"
+: "${ES_VERSION:=v7}"
+: "${ES_VIS_INDEX:=temporal_visibility_v1_dev}"
+: "${ES_SEC_VIS_INDEX:=temporal_visibility_v1_new}"
+: "${ES_SCHEMA_SETUP_TIMEOUT_IN_SECONDS:=0}"
+
+#...
+
+# 验证您的 ES 环境
+#...
+# 等待 ES 启动
+#...
+# 设置 Elasticsearch 索引
+setup_es_index() {
+    ES_SERVER="${ES_SCHEME}://${ES_SEEDS%%,*}:${ES_PORT}"
+    # ES_SERVER 是 Elasticsearch 服务器的 URL，即 "http://localhost:9200"。
+    SETTINGS_URL="${ES_SERVER}/_cluster/settings"
+    SETTINGS_FILE=${TEMPORAL_HOME}/schema/elasticsearch/visibility/cluster_settings_${ES_VERSION}.json
+    TEMPLATE_URL="${ES_SERVER}/_template/temporal_visibility_v1_template"
+    SCHEMA_FILE=${TEMPORAL_HOME}/schema/elasticsearch/visibility/index_template_${ES_VERSION}.json
+    INDEX_URL="${ES_SERVER}/${ES_VIS_INDEX}"
+    curl --fail --user "${ES_USER}":"${ES_PWD}" -X PUT "${SETTINGS_URL}" -H "Content-Type: application/json" --data-binary "@${SETTINGS_FILE}" --write-out "\n"
+    curl --fail --user "${ES_USER}":"${ES_PWD}" -X PUT "${TEMPLATE_URL}" -H "Content-Type: application/json" --data-binary "@${SCHEMA_FILE}" --write-out "\n"
+    curl --user "${ES_USER}":"${ES_PWD}" -X PUT "${INDEX_URL}" --write-out "\n"
+
+    # 检查并设置 Elasticsearch 作为辅助可见性存储
+    if [[ ! -z "${ES_SEC_VIS_INDEX}" ]]; then
+      SEC_INDEX_URL="${ES_SERVER}/${ES_SEC_VIS_INDEX}"
+      curl --user "${ES_USER}":"${ES_PWD}" -X PUT "${SEC_INDEX_URL}" --write-out "\n"
+    fi
+}
+```
+
+#### 更新 Temporal Service 配置
+
+设置主存储和辅助存储后，更新自托管 Temporal Service 的动态配置 YAML 文件中的
+`system.secondaryVisibilityWritingMode` 和 `system.enableReadFromSecondaryVisibility` 配置键，
+以启用对辅助可见性存储的读取和/或写入操作。
+
+例如，要启用同时对主存储和辅助存储的写入操作，但禁用从辅助存储读取，请使用以下配置。
+
+```yaml
+system.secondaryVisibilityWritingMode:
+  - value: 'dual'
+    constraints: {}
+system.enableReadFromSecondaryVisibility:
+  - value: false
+    constraints: {}
+```
+
+有关配置选项的详细信息，请参阅：
+
+- [辅助可见性动态配置参考](/references/dynamic-configuration#secondary-visibility-settings)
+- [迁移可见性数据库](#migrating-visibility-database)
+
+## 如何迁移可见性数据库 {#migrating-visibility-database}
+
+要迁移您的可见性数据库，请 [设置辅助可见性存储](#dual-visibility) 以启用
+[双可见性](/dual-visibility)，并更新 Temporal Service 中的动态配置以更新可见性的读取和写入操作
+存储。
+
+双可见性设置是可选的，但对于将可见性数据逐步迁移到另一个数据库很有用。
+
+在开始之前，请验证可见性存储的 [支持的数据库和版本](/self-hosted-guide/visibility)。
+
+以下步骤描述了如何迁移您的可见性数据库。
+
+在对 [Temporal Service 配置](/temporal-service/configuration) 进行任何更改后，确保重新启动您的服务。
+
+#### 设置辅助可见性存储
+
+1. 在您的 Temporal Service 配置中，
+   在持久化配置下的可见性设置中添加 [辅助可见性存储](/references/configuration#secondaryvisibilitystore)。
+
+   示例：要从小版本 Cassandra 迁移到 Elasticsearch，请将 Elasticsearch 添加为辅助数据库并进行设置。
+   有关详细信息，请参阅 [辅助可见性数据库模式和设置](#dual-visibility)。
+
+   ```yaml
+   persistence:
+   visibilityStore: cass-visibility
+   secondaryVisibilityStore: es-visibility
+   datastores:
+     cass-visibility:
+     cassandra:
+       hosts: '127.0.0.1'
+       keyspace: 'temporal_visibility'
+     es-visibility:
+     elasticsearch:
+       version: 'v7'
+       logLevel: 'error'
+       url:
+       scheme: 'http'
+       host: '127.0.0.1:9200'
+       indices:
+       visibility: temporal_visibility_v1_dev
+       closeIdleConnectionsInterval: 15s
+   ```
+
+2. 在自托管 Temporal Service 上更新 [动态配置](/temporal-service/configuration#dynamic-configuration) 键，
+   以启用对辅助存储的写入操作并禁用读取操作。示例：
+
+   ```yaml
+   system.secondaryVisibilityWritingMode:
+   - value: "dual"
+   constraints: {}
+   system.enableReadFromSecondaryVisibility:
+   - value: false
+   constraints: {}
+   ```
+
+此时，可见性数据从主存储读取，所有可见性数据同时写入主存储和辅助存储。此设置仅适用于启用双可见性后生成的新可见性数据。它不会将主存储中的任何现有数据迁移到辅助存储。
+
+有关写入辅助存储的选项的详细信息，请参阅
+[辅助可见性动态配置参考](/references/dynamic-configuration#secondary-visibility-settings)。
+
+#### 以双模式运行
+
+启用辅助存储后，只有新的可见性数据会写入主存储和辅助存储。主
+存储仍保存设置辅助存储之前的工作流执行数据。
+
+以双模式运行可让您规划在设置辅助存储之前已有的已关闭和开放工作流执行数据
+在您的自托管 Temporal Service 中。
+
+示例：
+
+- 要管理已关闭的工作流执行数据，请在 Namespace
+  [保留期](/temporal-service/temporal-server#retention-period) 达到之前以双模式运行。保留期之后，
+  工作流执行数据会从持久化和可见性存储中删除。如果您想在设定的保留期之后保留已关闭的工作流
+  执行数据，则必须设置 [归档](/self-hosted-guide/archival)。
+- 要管理所有开放工作流执行的数据，请在所有在
+  启用双可见性模式之前启动的工作流关闭后，以双模式运行。工作流关闭后，验证保留期并
+  设置归档（如果需要保留超过保留期的数据）。
+
+您可以无限期地在双模式下运行可见性设置，或者直到您准备好弃用主
+存储并完全迁移到辅助存储而不会丢失数据。
+
+#### 弃用主可见性存储
+
+当您准备好弃用主存储时，请按照以下步骤操作。
+
+1. 更新动态配置 YAML 以启用从辅助存储的读取操作。示例：
+
+   ```yaml
+   system.secondaryVisibilityWritingMode:
+   - value: "dual"
+   constraints: {}
+   system.enableReadFromSecondaryVisibility:
+   - value: true
+   constraints: {}
+   ```
+
+   此时，可见性数据仅从辅助存储读取。验证辅助存储上的数据是否正确。
+
+2. 当辅助存储经过审查并准备好替换您当前的主存储时，更改您的 Temporal Service
+   配置，将辅助存储设为主存储，并删除上一步中设置的动态配置。示例：
+
+   ```yaml
+   persistence:
+   visibilityStore: es-visibility
+   datastores:
+     es-visibility:
+     elasticsearch:
+       version: 'v7'
+       logLevel: 'error'
+       url:
+       scheme: 'http'
+       host: '127.0.0.1:9200'
+       indices:
+       visibility: temporal_visibility_v1_dev
+       closeIdleConnectionsInterval: 15s
+   ```
+
+## 管理自定义搜索属性 {#custom-search-attributes}
+
+要在 Temporal Cloud 上管理自定义搜索属性，请使用 [`tcld`](/cloud/tcld/namespace#search-attributes) CLI 工具。
+使用 Temporal Cloud，您可以创建和重命名自定义搜索属性。如果需要删除自定义搜索属性，请通过 [support.temporal.io](https://support.temporal.io) 联系支持。
+要在自托管 Temporal Service 上管理自定义搜索属性，请使用 [Temporal CLI](/cli/operator#search-attribute)。
+使用自托管 Temporal Service，您可以创建和删除自定义搜索属性。
+
+如果您是自托管，请在继续之前验证您的 [可见性数据库](/self-hosted-guide/visibility#supported-databases) 版本是否支持自定义搜索属性。
+
+:::caution 请勿在搜索属性中使用敏感数据或 PII
+
+请勿在搜索属性**名称或值**中包含敏感数据、密钥或个人身份信息（PII）。
+搜索属性值以未加密形式存储在可见性存储中，不通过自定义 [Payload Codec](/payload-codec#payload-codec) 处理。
+Temporal Server 必须能够以明文形式读取这些值以支持过滤和排序，因此加密是不可能的（否则会破坏搜索功能）。
+
+属性名称也显示在 Namespace 配置、查询表达式和 Temporal UI 中。
+在名称或值中使用敏感数据可能会暴露给任何可以访问 Namespace 的人，并可能违反 GDPR、HIPAA 或 SOC 2 等数据保护法规。
+
+:::
+
+### 如何创建自定义搜索属性 {#create-custom-search-attributes}
+
+在可见性存储中创建自定义搜索属性，使其可用于您的 Workflow 元数据和
+[List Filters](/list-filter)。
+
+**在 Temporal Cloud 上**
+
+要在 Temporal Cloud 上创建自定义搜索属性，请使用
+[`tcld namespace search-attributes add`](/cloud/tcld/namespace/#search-attributes)。例如，要将自定义搜索属性 "CustomSA" 添加到您的 Temporal Cloud Namespace "YourNamespace"，请运行以下命令。
+`tcld namespace search-attributes add --namespace YourNamespace --search-attribute "CustomSA"`
+
+**在自托管 Temporal Service 上**
+
+要在自托管 Temporal Service 可见性存储中创建自定义搜索属性，请使用带有 `--name` 和 `--type` 命令选项的
+`temporal operator search-attribute create`。
+
+例如，要创建名为 `CustomSA` 类型为 `Keyword` 的搜索属性，请运行以下命令：
+
+```
+temporal operator search-attribute create --name="CustomSA" --type="Keyword"
+```
+
+请注意，如果您使用具有高级可见性功能的 SQL 数据库，则在创建自定义搜索属性时需要指定 Namespace。例如：
+
+```
+temporal operator search-attribute create --name="CustomSA" --type="Keyword" --namespace="yournamespace"
+```
+
+您也可以在设置可见性存储时创建多个自定义搜索属性。
+
+以下示例显示如何在 SQL 数据库的可见性存储设置期间创建自定义搜索属性。
+有关设置示例，请参阅 [samples-server 仓库](https://github.com/temporalio/samples-server)
+
+```bash
+add_custom_search_attributes() {
+    until temporal operator search-attribute list --namespace "${DEFAULT_NAMESPACE}"; do
+      echo "Waiting for namespace cache to refresh..."
+      sleep 1
+    done
+    echo "Namespace cache refreshed."
+
+    echo "Adding Custom*Field search attributes."
+
+    temporal operator search-attribute create --namespace "${DEFAULT_NAMESPACE}" --yes \
+        --name="CustomKeywordField" --type="Keyword" \
+        --name="CustomStringField" --type="Text" \
+        --name="CustomTextField" --type="Text" \
+        --name="CustomIntField" --type="Int" \
+        --name="CustomDatetimeField" --type="Datetime" \
+        --name="CustomDoubleField" --type="Double" \
+        --name="CustomBoolField" --type="Bool"
+}
+```
+
+对于 Temporal Server v1.19 及更早版本，或如果使用 Elasticsearch 进行高级可见性，您可以创建无需 Namespace 关联的自定义搜索属性，如下例所示。
+
+{/* CHECK FOR ACCURACY */}
+
+```bash
+add_custom_search_attributes() {
+       echo "Adding Custom*Field search attributes."
+       temporal operator search-attribute create \
+        --name="CustomKeywordField" --type="Keyword" \
+        --name="CustomStringField" --type="Text" \
+        --name="CustomTextField" --type="Text" \
+        --name="CustomIntField" --type="Int" \
+        --name="CustomDatetimeField" --type="Datetime" \
+        --name="CustomDoubleField" --type="Double" \
+        --name="CustomBoolField" --type="Bool"
+}
+```
+
+当您的可见性存储设置并运行后，这些自定义搜索属性可供您在 Workflow 代码中使用。
+
+### 如何删除自定义搜索属性 {#remove-custom-search-attributes}
+
+要从自托管 Temporal Service 可见性存储中删除搜索属性键，请使用命令
+`temporal operator search-attribute remove`。Temporal Cloud 上不支持删除搜索属性。
+
+例如，如果使用 Elasticsearch 进行高级可见性，要删除名为 `CustomSA` 类型为 Keyword 的自定义搜索属性，请使用以下命令：
+
+```
+temporal operator search-attribute remove \
+    --name="your_custom_attribute"
+```
+
+如果您将 SQL 数据库用于 Temporal Server v1.20 及更高版本的高级可见性，则需要在命令中指定 Namespace，如以下命令所示：
+
+```
+temporal operator search-attribute remove \
+    --name="your_custom_attribute" \
+    --namespace="your_namespace"
+```
+
+要检查搜索属性是否已被删除，请运行
+
+```
+temporal operator search-attribute list
+```
+
+并检查列表。
+
+如果您使用的是 Temporal Server v1.20 及更高版本，请指定您从中删除搜索属性的 Namespace。例如，
+
+```

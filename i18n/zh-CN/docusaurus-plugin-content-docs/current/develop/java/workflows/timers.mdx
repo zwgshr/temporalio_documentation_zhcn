@@ -1,0 +1,32 @@
+---
+id: timers
+title: 定时器 - Java SDK
+sidebar_label: 定时器
+slug: /develop/java/workflows/timers
+toc_max_heading_level: 2
+keywords:
+  - timers
+tags:
+  - Workflows
+  - Durable Timers
+  - Java SDK
+  - Temporal SDKs
+description: Workflow 设置持久定时器以进行延迟执行。即使 Worker 或 Temporal Service 关闭，定时器也会在恢复后继续。高效且可扩展。
+---
+
+## 什么是定时器？ {#timers}
+
+Workflow 可以为固定时间段设置持久定时器。
+在某些 SDK 中，此函数称为 `sleep()`，而在其他 SDK 中称为 `timer()`。
+
+Workflow 可以睡眠数月。
+
+定时器是持久的，因此即使您的 Worker 或 Temporal Service 在时间段完成时关闭，只要您的 Worker 和 Temporal Service 恢复，`Workflow.sleep()` 调用就会解决，您的代码将继续执行。
+
+睡眠是一种轻量级资源操作：它不会占用进程，您可以运行数百万个定时器而无需单个 Worker。
+
+要在 Java 中设置定时器，请使用 [`sleep()`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#sleep) 并传入您想要等待的秒数。
+
+```java
+sleep(5);
+```

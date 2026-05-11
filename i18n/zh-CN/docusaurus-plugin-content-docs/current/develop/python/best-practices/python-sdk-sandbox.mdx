@@ -1,0 +1,250 @@
+---
+id: python-sdk-sandbox
+title: Temporal Python SDK 沙箱环境
+sidebar_label: Python SDK 沙箱
+description: Temporal Python SDK 提供沙箱环境来运行 Workflow 代码，旨在通过隔离全局状态和施加限制来防止应用程序中的非确定性错误。
+toc_max_heading_level: 4
+keywords:
+  - temporal python sdk
+  - workflow sandbox
+  - non-determinism errors
+  - python sandbox environment
+  - global state isolation
+  - python workflow restrictions
+  - passthrough modules
+  - invalid module members
+  - sandbox_unrestricted
+  - unsandboxed workflow runner
+  - sandboxed workflow runner
+  - workflow determinism
+  - skip workflow sandboxing
+  - temporal workflow exceptions
+  - deterministic workflow execution
+tags:
+  - Temporal SDKs
+  - Python SDK
+  - Concepts
+---
+
+Temporal Python SDK 使您能够在沙箱环境中运行 Workflow 代码，以帮助防止应用程序中的非确定性错误。
+Temporal Workflow Python 沙箱并非完全隔离，某些库可能在内部改变状态，这可能导致破坏确定性。
+
+## 好处
+
+Temporal 的 Python SDK 使用沙箱环境进行 Workflow 运行，以使 Workflow 代码开发更安全。
+
+如果 Workflow 执行执行非确定性事件，则抛出异常，导致 Task Worker 失败。
+在代码修复之前，Workflow 将不会进展。
+
+Temporal Python 沙箱提供了一种 _传递模块_ 从沙箱外部的机制。默认情况下，这包括所有标准库模块和 Temporal 模块。出于性能和行为原因，用户应该传递所有模型、Activities、Nexus 服务或其他在单独文件中的模块，其调用将是确定性的。有关更多信息，请参阅 [传递模块](#passthrough-modules)。
+
+## 工作原理
+
+沙箱环境由两个主要组件组成。
+
+- [全局状态隔离](#global-state-isolation)
+- [限制](#restrictions)
+
+### 全局状态隔离
+
+沙箱的第一个组件是全局状态隔离。
+全局状态隔离使用 `exec` 来编译和评估语句。
+
+在 Workflow 启动时，定义 Workflow 的文件被导入到一个新创建的沙箱中。
+
+如果文件导入了模块，则已知集合（包括所有 Python 标准库）从沙箱外部 _传递_。
+
+这些模块有望没有副作用，并限制其非确定性方面。
+
+有关导入的模块的完整列表，请参阅 [自定义沙箱](#customize-the-sandbox)。
+
+### 限制
+
+限制阻止已知的非确定性库调用。
+这是通过使用沙箱中设置的自定义导入器包装的模块上的代理对象来实现的。
+
+限制在 Workflow 导入级别和 Workflow 运行时都适用。
+
+一组默认限制可防止大多数危险的标准库调用。
+
+## 跳过 Workflow 沙箱
+
+以下技术不被推荐，但它们允许您避免、跳过或突破沙箱环境。
+
+跳过 Workflow 沙箱会导致缺乏确定性检查。使用 Workflow 沙箱环境有助于防止非确定性错误，但并不能完全消除风险。
+
+### 跳过代码块的沙箱
+
+要跳过 Workflow 中特定代码块的沙箱环境，请使用 [`sandbox_unrestricted()`](https://python.temporal.io/temporalio.workflow.unsafe.html#sandbox_unrestricted)。Workflow 将在没有沙箱限制的情况下运行。
+
+```python
+with temporalio.workflow.unsafe.sandbox_unrestricted():
+    # 您的代码
+```
+
+### 跳过整个 Workflow 的沙箱
+
+要跳过 Workflow 的沙箱环境，请在 [`@workflow.defn`](https://python.temporal.io/temporalio.workflow.html#defn) 装饰器中设置 `sandboxed` 参数为 false。
+整个 Workflow 将在没有沙箱限制的情况下运行。
+
+```python
+@workflow.defn(sandboxed=False)
+```
+
+### 跳过 Worker 的沙箱
+
+要跳过 Worker 的沙箱环境，请将 `workflow_runner` 关键字参数设置为 [`UnsandboxedWorkflowRunner()`](https://python.temporal.io/temporalio.worker.UnsandboxedWorkflowRunner.html)。
+
+## 自定义沙箱
+
+创建 Worker 时，`workflow_runner` 默认为 [`SandboxedWorkflowRunner()`](https://python.temporal.io/temporalio.worker.workflow_sandbox.SandboxedWorkflowRunner.html)。
+`SandboxedWorkflowRunner` init 接受一个 `restrictions` 关键字参数，用于定义要应用于此沙箱的一组限制。
+
+[`SandboxRestrictions`](https://python.temporal.io/temporalio.worker.workflow_sandbox.SandboxRestrictions.html) 数据类是不可变的，包含四个可自定义的字段，但只有三个有 notable 值。
+
+- [`passthrough_modules`](https://python.temporal.io/temporalio.worker.workflow_sandbox.SandboxRestrictions.html#passthrough_modules)
+- [`invalid_modules_members`](https://python.temporal.io/temporalio.worker.workflow_sandbox.SandboxRestrictions.html#invalid_module_members)
+- [`import_notification_policy`](https://python.temporal.io/temporalio.worker.workflow_sandbox.SandboxRestrictions.html#import_notificaton_policy)
+
+### 传递模块
+
+默认情况下，沙箱为每个 Workflow 运行完全重新加载非标准库和非 Temporal 模块。传递模块意味着该模块不会在每次 Workflow 运行时被重新加载。相反，模块将从沙箱外部导入并直接在 Workflow 中使用。这可以提高性能，因为导入模块可能是一个耗时的过程，传递模块可以避免这种开销。
+
+:::note
+重要的是，您应该只导入_已知无副作用的_第三方模块：即导入和使用多次时没有任何意外后果的模块。这是因为传递模块意味着它将在 Workflow 中被使用多次而不会重新加载，因此它具有的任何副作用都会被重复。出于这个原因，建议只传递已知是确定性的模块，这意味着在相同输入下总是产生相同输出。
+:::
+
+传递模块的一种方式是在 Workflow 文件中的导入时使用 [`imports_passed_through`](https://python.temporal.io/temporalio.workflow.unsafe.html#imports_passed_through) 上下文管理器。
+
+```python
+# my_workflow_file.py
+
+from temporalio import workflow
+
+with workflow.unsafe.imports_passed_through():
+    import pydantic
+
+@workflow.defn
+class MyWorkflow:
+     # ...
+```
+
+或者，可以在 Worker 创建时通过自定义 runner 的限制来执行。
+
+```python
+# my_worker_file.py
+
+from temporalio.worker import Worker
+from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner, SandboxRestrictions
+
+my_worker = Worker(
+  ...,
+  workflow_runner=SandboxedWorkflowRunner(
+    restrictions=SandboxRestrictions.default.with_passthrough_modules("pydantic")
+  )
+)
+```
+
+在这两种情况下，现在 `pydantic` 模块将从沙箱外部传递，而不是在每次 Workflow 运行时被重新加载。
+
+### 无效模块成员
+
+`invalid_module_members` 包括不能访问的模块。
+
+检查与项目的完全限定路径进行比较。
+
+例如，要删除对 `datetime.date.today()` 的限制，请参阅以下示例。
+
+```python
+# my_worker_file.py
+
+import dataclasses
+from temporalio.worker import Worker
+from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner, SandboxRestrictions
+
+my_restrictions = dataclasses.replace(
+    SandboxRestrictions.default,
+    invalid_module_members=SandboxRestrictions.invalid_module_members_default.with_child_unrestricted(
+      "datetime", "date", "today",
+    ),
+)
+my_worker = Worker(..., workflow_runner=SandboxedWorkflowRunner(restrictions=my_restrictions))
+```
+
+限制也可以通过将 [`SandboxMatcher`](https://python.temporal.io/temporalio.worker.workflow_sandbox.SandboxMatcher.html) 实例通过管道（`|`）在一起来添加。
+
+以下示例限制 `datetime.date` 类不能使用。
+
+```python
+# my_worker_file.py
+
+import dataclasses
+from temporalio.worker import Worker
+from temporalio.worker.workflow_sandbox import (
+  SandboxedWorkflowRunner,
+  SandboxMatcher,
+  SandboxRestrictions,
+)
+
+my_restrictions = dataclasses.replace(
+    SandboxRestrictions.default,
+    invalid_module_members=SandboxRestrictions.invalid_module_members_default | SandboxMatcher(
+      children={"datetime": SandboxMatcher(use={"date"})},
+    ),
+)
+my_worker = Worker(..., workflow_runner=SandboxedWorkflowRunner(restrictions=my_restrictions))
+```
+
+### 导入通知策略
+
+沙箱的导入通知策略指定当沙箱以可能非预期的方式导入模块时，沙箱的行为。它涵盖两个常见场景：动态导入和强制模块传递。每个都可以独立控制。
+
+当在 Workflow 加载到沙箱后导入模块时，会发生动态导入。这些导入通常是不可见的，如果它们不执行沙箱限制的任何操作，会导致内存开销。默认情况下，[`WARN_ON_DYNAMIC_IMPORT`](https://python.temporal.io/temporalio.workflow.SandboxImportNotificationPolicy.html#WARN_ON_DYNAMIC_IMPORT) 策略设置已启用，当动态导入不在 [传递模块](#passthrough-modules) 列表中的模块时，会发出警告。
+
+另一个 notable 策略设置适用于导入到沙箱中但未传递的模块。这些设置默认禁用，必须明确开启。
+[`WARN_ON_UNINTENTIONAL_PASSTHROUGH`](https://python.temporal.io/temporalio.workflow.SandboxImportNotificationPolicy.html#WARN_ON_UNINTENTIONAL_PASSTHROUGH) 设置在未包含在 [传递模块](#passthrough-modules) 列表中的模块被导入时发出警告。
+
+同样，[`RAISE_ON_UNINTENTIONAL_PASSTHROUGH`](https://python.temporal.io/temporalio.workflow.SandboxImportNotificationPolicy.html#RAISE_ON_UNINTENTIONAL_PASSTHROUGH) 设置将在导入非传递模块时引发错误。
+
+可以使用 [`sandbox_import_notification_policy`](https://python.temporal.io/temporalio.workflow.unsafe.html#sandbox_import_notification_policy) 上下文管理器为特定导入设置导入通知策略。
+
+```python
+# my_workflow_file.py
+
+from temporalio import workflow
+
+with workflow.unsafe.sandbox_import_notification_policy(
+    workflow.SandboxImportNotificationPolicy.SILENT
+):
+    import pydantic
+
+@workflow.defn
+class MyWorkflow:
+     # ...
+```
+
+这也可以在 worker 创建时通过自定义 runner 的限制来执行。
+
+```python
+# my_worker_file.py
+
+from temporalio.worker import Worker
+from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner, SandboxRestrictions
+
+my_worker = Worker(
+  ...,
+  workflow_runner=SandboxedWorkflowRunner(
+    restrictions=SandboxRestrictions.default.with_import_notification_policy( 
+      workflow.SandboxImportNotificationPolicy.WARN_ON_DYNAMIC_IMPORT | workflow.SandboxImportNotificationPolicy.WARN_ON_UNINTENTIONAL_PASSTHROUGH
+    )
+  )
+)
+```
+
+如果结合使用，[`sandbox_import_notification_policy`](https://python.temporal.io/temporalio.workflow.unsafe.html#sandbox_import_notification_policy) 上下文管理器将始终被尊重。
+
+
+有关 Python 沙箱的更多信息，请参阅以下资源。
+
+- [Python SDK README](https://github.com/temporalio/sdk-python)
+- [Python API docs](https://python.temporal.io/index.html)

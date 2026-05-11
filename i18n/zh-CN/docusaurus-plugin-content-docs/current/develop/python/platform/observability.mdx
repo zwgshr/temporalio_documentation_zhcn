@@ -1,0 +1,229 @@
+---
+id: observability
+title: 可观测性 - Python SDK
+sidebar_label: 可观测性
+description: 了解如何使用指标、追踪、日志记录和可见性 API 监控你的 Temporal 应用程序。发出指标、设置追踪、从 Workflow 日志记录，以及使用自定义搜索属性。
+toc_max_heading_level: 2
+keywords:
+  - client
+  - code sample
+  - developer-guide
+  - guide-context
+  - how-to
+  - logging
+  - python
+  - python sdk
+  - sdk
+  - search attribute
+  - workflow
+tags:
+  - 可观测性
+  - Workflows
+  - 搜索属性
+  - Python SDK
+  - Temporal SDKs
+---
+
+Temporal 开发指南的可观测性部分涵盖了许多查看 [Temporal 应用程序](/temporal#temporal-application)当前状态的方法——即查看由 [Temporal 平台](/temporal#temporal-platform)跟踪的 [Workflow 执行](/workflow-execution) 以及任何指定 Workflow 执行的状态，无论是当前还是执行过程中某个时间点的状态。
+
+本节涵盖与查看应用程序状态相关的功能，包括：
+
+- [发出指标](#metrics)
+- [设置追踪](#tracing)
+- [从 Workflow 日志记录](#logging)
+- [可见性 API](#visibility)
+
+## 发出指标 {#metrics}
+
+**如何发出指标**
+
+每个 Temporal SDK都能够从 Client 或 Worker 进程发出可选的一组指标。
+有关可以发出的指标的完整列表，请参阅 [SDK 指标参考](/references/sdk-metrics)。
+
+- 有关 Prometheus 和 Grafana 集成的概述，请参阅[监控](/self-hosted-guide/monitoring)指南。
+- 有关指标列表，请参阅 [SDK 指标参考](/references/sdk-metrics)。
+- 有关使用 Python SDK 公开指标的端到端示例，请参阅 [samples-python](https://github.com/temporalio/samples-python/tree/main/prometheus) 仓库。
+
+Python 中的指标是全局配置的；因此，你应在任何其他 Temporal 代码之前设置 Prometheus 端点。
+
+以下示例在端口 `9000` 上公开一个 Prometheus 端点。
+
+```python
+from temporalio.runtime import Runtime, TelemetryConfig, PrometheusConfig
+
+# 创建一个启用了遥测的新运行时。首先创建此运行时以避免
+# 懒创建的默认运行时。
+new_runtime = Runtime(telemetry=TelemetryConfig(metrics=PrometheusConfig(bind_address="0.0.0.0:9000")))
+my_client = await Client.connect("my.temporal.host:7233", runtime=new_runtime)
+```
+
+## 设置追踪 {#tracing}
+
+**如何设置追踪**
+
+追踪允许你查看 Workflow 及其 Activity 和任何子 Workflow 的调用图。
+
+Temporal Web 的追踪功能主要跟踪 Temporal 上下文中 Activity 执行的追踪。如果需要针对你的用例的自定义追踪，你应该使用上下文传播来添加追踪逻辑。
+
+要在 Python 中配置追踪，请安装 `opentelemetry` 依赖项。
+
+```bash
+# 此命令安装 `opentelemetry` 依赖项。
+pip install temporalio[opentelemetry]
+```
+
+然后可以将 [`temporalio.contrib.opentelemetry.TracingInterceptor`](https://python.temporal.io/temporalio.contrib.opentelemetry.TracingInterceptor.html) 类设置为 [`Client.connect()`](https://python.temporal.io/temporalio.client.Client.html#connect) 参数的拦截器。
+
+当你的 Client 连接后，会为所有 Client 调用、Activity 和 Worker 上的 Workflow 调用创建跨度。
+跨度通过服务器创建和序列化，以提供 Workflow 执行的一个追踪。
+
+## 从 Workflow 日志记录 {#logging}
+
+日志记录使你能够在代码执行期间记录关键信息。
+日志创建审计跟踪并捕获有关 Workflow 操作的信息。
+适当的日志级别取决于你的具体需求。
+在开发或故障排除期间，你可能会使用 debug 甚至 trace。
+在生产中，你可能会使用 info 或 warn 以避免过多的日志量。
+
+日志记录器支持以下日志级别：
+
+| 级别 | 用途 |
+| --- | --- |
+| `TRACE` | 最详细的日志级别，用于非常细粒度的信息。 |
+| `DEBUG` | 详细信息，通常用于调试目的。 |
+| `INFO` | 关于应用程序操作的一般信息。 |
+| `WARN` | 表示可能有害的情况或不会阻止应用程序工作的小问题。 |
+| `ERROR` | 表示可能仍允许应用程序继续运行的错误情况。 |
+
+Temporal SDK 核心通常使用 `WARN` 作为其默认日志级别。
+
+**如何从 Workflow 日志记录**
+
+将日志和错误发送到日志服务，以便在出现问题时可以看到发生了什么。
+
+SDK 核心使用 `WARN` 作为其默认日志级别。
+
+你可以使用 Python 标准库从 Workflow 日志记录，方法是导入日志模块 `logging`。
+
+将日志配置设置为你想要暴露日志的级别。
+以下示例将日志信息级别设置为 `INFO`。
+
+```python
+logging.basicConfig(level=logging.INFO)
+```
+
+然后在你的 Workflow 中，在 Workflow 上设置你的 [`logger`](https://python.temporal.io/temporalio.workflow.html#logger) 和级别。以下示例记录 Workflow。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_loggers/your_workflow_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+        workflow.logger.info("Workflow input parameter: %s" % name)
+```
+
+### 自定义日志记录器 {#custom-logger}
+
+使用自定义日志记录器进行日志记录。
+
+使用 Python 的内置[日志工具](https://docs.python.org/3/library/logging.html)设置自定义日志记录器。
+
+## 可见性 API {#visibility}
+
+在 Temporal 平台中，可见性一词指的是使操作员能够查看当前存在于 Temporal Service 内的 Workflow 执行的子系统和 API。
+
+### 使用搜索属性 {#search-attributes}
+
+检索 Workflow 执行的典型方法是使用其 Workflow Id。
+
+但是，有时你可能希望基于另一个属性检索一个或多个 Workflow 执行。例如，假设你希望获取在某个时间范围内失败的所有特定类型的 Workflow 执行，以便你可以使用相同的参数启动新的执行。
+
+你可以使用[搜索属性](/search-attribute)执行此操作。
+
+- [默认搜索属性](/search-attribute#default-search-attribute)（如 `WorkflowType`、`StartTime` 和 `ExecutionStatus`）会自动添加到 Workflow 执行中。
+- [自定义搜索属性](/search-attribute#custom-search-attribute)可以包含你自己的领域特定数据（如 `customerId` 或 `numItems`）。
+
+使用自定义搜索属性的步骤如下：
+
+- 在 Temporal CLI 或 Web UI 中的 Temporal Service 中创建新的搜索属性。
+  - 例如：`temporal operator search-attribute create --name CustomKeywordField --type Text`
+    - 将 `CustomKeywordField` 替换为你的搜索属性名称。
+    - 将 `Text` 替换为与你的搜索属性关联的类型值：`Text` | `Keyword` | `Int` | `Double` | `Bool` | `Datetime` | `KeywordList`
+- 为 Workflow 执行设置搜索属性的值：
+  - 在 Client 上，在启动执行时将其作为选项包含。
+  - 在 Workflow 中调用 `upsert_search_attributes`。
+- 读取搜索属性的值：
+  - 在 Client 上调用 `DescribeWorkflow`。
+  - 在 Workflow 中查看 `WorkflowInfo`。
+- 使用[列表过滤器](/list-filter)按搜索属性查询 Workflow 执行：
+  - [在 Temporal CLI 中](/cli/operator#list-2)
+  - 在代码中调用 `ListWorkflowExecutions`。
+
+以下是如何查询 Workflow 执行：
+
+使用 Client 上的 [`list_workflows()`](https://python.temporal.io/temporalio.client.Client.html#list_workflows) 方法，并将[列表过滤器](/list-filter)作为参数传递以过滤列出的 Workflow。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_visibility/starter_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+    async for workflow in client.list_workflows('WorkflowType="GreetingWorkflow"'):
+        print(f"Workflow: {workflow.id}")
+```
+
+### 如何设置自定义搜索属性 {#custom-search-attributes}
+
+在 Temporal Service 中创建自定义搜索属性后（使用 `temporal operator search-attribute create` 或 Cloud UI），你可以在启动 Workflow 时设置自定义搜索属性的值。
+
+使用 `SearchAttributeKey` 创建你的搜索属性。然后，当使用 `client.start_workflow()` 启动 Workflow 执行时，通过将包含每个键和起始值的 `SearchAttributePair()` 实例传递给名为 `search_attributes` 的参数来包含自定义搜索属性。
+如果你有类型为 `Keyword` 的自定义搜索属性 `CustomerId` 和类型为 `Text` 的 `MiscData`，你可以提供这些起始值：
+
+```python
+customer_id_key = SearchAttributeKey.for_keyword("CustomerId")
+misc_data_key = SearchAttributeKey.for_text("MiscData")
+
+handle = await client.start_workflow(
+    GreetingWorkflow.run,
+    id="search-attributes-workflow-id",
+    task_queue="search-attributes-task-queue",
+    search_attributes=TypedSearchAttributes([
+        SearchAttributePair(customer_id_key, "customer_1"),
+        SearchAttributePair(misc_data_key, "customer_1_data")
+    ]),
+)
+```
+
+在此示例中，`CustomerId` 和 `MiscData` 被设置为搜索属性。
+这些属性对于基于客户 ID 或下订单日期查询 Workflow 很有用。
+
+### Upsert 搜索属性 {#upsert-search-attributes}
+
+你可以 upsert 搜索属性以从 Workflow 代码内添加或更新搜索属性。
+
+要 upsert 自定义搜索属性，请使用 [`upsert_search_attributes()`](https://python.temporal.io/temporalio.workflow.html#upsert_search_attributes) 方法传递 `SearchAttributeUpdate()` 列表。
+可以通过搜索属性键上的 value_set 调用创建这些更新：
+
+```python
+workflow.upsert_search_attributes([
+    customer_id_key.value_set("customer_2")
+])
+```
+
+### 从 Workflow 中删除搜索属性 {#remove-search-attribute}
+
+要删除之前设置的搜索属性，请使用搜索属性键上的 `value_unset` 调用。
+
+```python
+workflow.upsert_search_attributes([
+    customer_id_key.value_unset()
+])
+```

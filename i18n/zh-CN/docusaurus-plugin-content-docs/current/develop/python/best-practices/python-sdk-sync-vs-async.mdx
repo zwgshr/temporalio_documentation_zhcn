@@ -1,0 +1,260 @@
+---
+id: python-sdk-sync-vs-async
+title: Temporal Python SDK 同步与异步 Activity 实现
+sidebar_label: Python SDK 同步 vs 异步
+description: Temporal Python SDK 支持使用 asyncio 异步实现 Activities，使用 ThreadPoolExecutor 或 ProcessPoolExecutor 同步实现。选择正确的方法以避免应用程序错误。
+toc_max_heading_level: 4
+keywords:
+  - temporal python sdk
+  - asynchronous activities
+  - synchronous activities
+  - asyncio python
+  - multiprocessing.managers.syncmanager
+  - python async event loop
+  - blocking calls in python
+  - aiohttp vs requests
+  - python multithreading
+  - python multiprocessing
+  - async safe http library
+  - http requests in python activities
+  - activity implementation in temporal
+  - async-vs-sync
+tags:
+  - Temporal SDKs
+  - Python SDK
+  - Concepts
+---
+
+Temporal Python SDK 支持多种实现 Activity 的方式：
+
+- 使用 [`asyncio`](https://docs.python.org/3/library/asyncio.html) 异步实现
+- 使用 [`concurrent.futures.ThreadPoolExecutor`](https://docs.python.org/3/library/concurrent.futures.html#threadpoolexecutor) 同步多线程实现
+- 使用 [`concurrent.futures.ProcessPoolExecutor`](https://docs.python.org/3/library/concurrent.futures.html#processpoolexecutor) 和 [`multiprocessing.managers.SyncManager`](https://docs.python.org/3/library/multiprocessing.html#multiprocessing.managers.SyncManager) 同步多进程实现
+
+使用正确的方法实现您的 Activities 很重要，否则
+您的应用程序可能以零星和意外的方式失败。您应该使用哪一种取决于您的用例。本节提供指导以帮助您选择最佳方法。
+
+## Python 异步事件循环和阻塞调用
+
+首先，让我们看看异步事件循环在 Python 中如何工作。Python 异步
+事件循环在线程中运行，并在线程中执行所有任务。当任何
+任务在事件循环中运行时，循环被阻塞，同一事件循环中没有其他任务可以
+同时运行。每当任务执行
+一个 `await` 表达式时，任务被挂起，事件循环开始或恢复
+另一个任务的执行。
+
+这意味着事件循环只有在执行 `await` 关键字时才能传递控制权。如果程序进行阻塞调用，例如从文件读取、向网络服务发出同步请求、等待用户输入，
+或任何其他阻塞执行，整个事件循环必须等待该执行完成。
+
+在 Python 中阻塞异步事件循环会将您的异步程序
+转变为同步程序，串行执行，从而完全违背使用 `asyncio` 的目的。这还可能导致死锁，以及导致任务无法执行的各种不可预测的行为。调试这些问题可能非常困难
+和时间消耗，因为阻塞调用的来源可能并不总是
+立即显而易见。
+
+因此，Python 开发人员必须格外小心，不要在异步 Activity 中进行阻塞调用，
+或使用异步安全库来执行这些操作。
+
+例如，在异步 Activity 内使用流行的 `requests` 库发出 HTTP 调用会导致阻塞事件循环。如果您想从异步 Activity 内部发出 HTTP 调用，您应该使用异步安全 HTTP 库
+如 `aiohttp` 或 `httpx`。否则，请使用同步 Activity。
+
+## Python SDK Worker 执行架构
+
+Python workers 具有以下用于执行代码的组件：
+
+- 您的事件循环，运行来自异步 Activities 的 Tasks **以及 Temporal Worker 的其余部分，如与服务器通信**。
+- 一个执行器，用于执行来自同步 Activities 的 Activity Tasks。推荐使用线程池执行器。
+- 一个线程池执行器，用于执行 Workflow Tasks。
+
+> 另请参阅：[docs for](https://python.temporal.io/temporalio.worker.Worker.html#__init__) `worker.__init__()`
+
+### Activities
+
+- 异步 Activities 和 temporal worker SDK 代码都在默认 asyncio 事件循环或您给予 Worker 的任何事件循环中运行。
+- 同步 Activities 在 `activity_executor` 中运行。
+
+### Workflows
+
+由于 Workflow Tasks 具有以下三个特性，它们在线程中运行。
+
+- 是 CPU 绑定的
+- 需要超时以进行死锁检测
+- 需要不阻塞其他 Workflow Tasks
+
+`workflow_task_executor` 是运行这些 Tasks 的线程池。
+Workflow Tasks 在线池中运行这一事实一开始可能令人困惑，因为 Workflow 定义是 `async` 的。
+关键区别在于 Workflow 定义中的 `async` 不是指标准事件循环——而是指 Workflow 自己的事件循环。
+每个 Workflow 都有自己的"Workflow 事件循环"，它是确定性的，在 [Python SDK 博客](https://temporal.io/blog/durable-distributed-asyncio-event-loop#temporal-workflows-are-asyncio-event-loops) 中有描述。
+Workflow 事件循环不会不断循环——它只在 Workflow Task 期间循环以尽可能多的进步在所有 futures 上。
+当它不能再在任何 futures 上取得进步时，Workflow Task 就完成了。
+
+### CPU 核心数量
+
+在 Python Worker 中使用多个核心的唯一方法（考虑 Python 的 GIL）是：
+
+- 运行多个 Worker 进程。
+- 在进程池执行器中运行同步 Activities，但推荐使用线程池执行器。
+
+### Worker 基础设施选项：分离 Activity 和 Workflow Workers
+
+为了降低事件循环或执行器被阻塞的风险，
+一些用户选择部署单独的 Workers 用于 Workflow Tasks 和 Activity Tasks。
+
+## Activity 定义
+
+**默认情况下，Activities 应该是同步的而不是异步的。**
+只有当您确定它不阻塞事件循环时，才应使 Activity 异步。
+
+这是因为如果您在 `async def` 函数中有阻塞代码，
+它会阻塞您的事件循环和 Temporal 的其余部分，这可能导致难以诊断的 bug，包括冻结 worker 和阻止 Workflow 进展
+（因为 Temporal 无法告诉服务器 Workflow Tasks 正在完成）。
+同步 Activities 有帮助的原因是它们
+在 `activity_executor`（[docs for](https://python.temporal.io/temporalio.worker.Worker.html#__init__) `worker.__init__()`）
+中运行，而不是在全局事件循环中，
+这有帮助因为：
+
+- 没有意外阻塞全局事件循环的风险。
+- 如果您有多个
+  在线程池而不是事件循环中运行的 Activity Tasks，一个不好的
+  Activity Task 不能减慢其他；这是因为 OS 调度器先发制人
+  在线程之间切换，这是事件循环协调器不会做的。
+
+> 另请参阅：
+> [Python SDK README 的"Activities 类型"部分](https://github.com/temporalio/sdk-python#types-of-activities)
+
+## 如何实现同步 Activities
+
+以下代码是同步 Activity 定义。
+它接受一个名称（`str`）作为输入并返回
+自定义问候语（`str`）作为输出。
+
+它调用微服务，在进行此调用时，
+您会注意到它使用 `requests` 库。在同步 Activities 中这样做是安全的。
+
+```python
+import urllib.parse
+import requests
+from temporalio import activity
+
+class TranslateActivities:
+
+    @activity.defn
+    def greet_in_spanish(self, name: str) -> str:
+        greeting = self.call_service("get-spanish-greeting", name)
+        return greeting
+
+    # 用于调用微服务的实用方法
+    def call_service(self, stem: str, name: str) -> str:
+        base = f"http://localhost:9999/{stem}"
+        url = f"{base}?name={urllib.parse.quote(name)}"
+
+        response = requests.get(url)
+        return response.text
+```
+
+前面的示例没有跨 Activity 共享会话，所以
+`__init__` 被移除。虽然 `requests` 确实有能力创建会话，
+但目前不知道它们是否是线程安全的。由于不再拥有或需要
+`__init__`，这里可以提出不将 Activities 实现为类，
+而只是作为装饰函数，如这里所示：
+
+```python
+@activity.defn
+def greet_in_spanish(name: str) -> str:
+    greeting = call_service("get-spanish-greeting", name)
+    return greeting
+
+# 用于调用微服务的实用方法
+def call_service(stem: str, name: str) -> str:
+    base = f"http://localhost:9999/{stem}"
+    url = f"{base}?name={urllib.parse.quote(name)}"
+
+    response = requests.get(url)
+    return response.text
+```
+
+是否将 Activities 实现为类方法或函数是设计
+选择，由开发者在不需要跨 Activity 状态时决定。两者都是同样有效的实现。
+
+### 如何在 Worker 上运行同步 Activities
+
+运行同步 Activities 时，Worker
+需要有一个 `activity_executor`。Temporal
+建议使用 `ThreadPoolExecutor`，如下所示：
+
+```python
+with ThreadPoolExecutor(max_workers=42) as executor:
+    worker = Worker(
+        # ...
+        activity_executor=executor,
+        # ...
+    )
+```
+
+## 如何实现异步 Activities
+
+以下代码是前述 Activity 的实现，但作为
+异步 Activity 定义。
+
+它调用
+通过 HTTP 访问的微服务，请求此
+西班牙语问候语。此 Activity 使用 `aiohttp` 库发出异步
+安全 HTTP 请求。在此使用 `requests` 库会导致
+异步事件循环中的阻塞代码，这将阻塞整个异步
+事件循环。有关此问题的更深入信息，请参阅
+[Python asyncio 文档](https://docs.python.org/3/library/asyncio-dev.html#running-blocking-code)。
+
+以下代码还将 Activity 定义实现为类，而不是函数。
+`aiohttp` 库需要一个已建立的 `Session` 来执行 HTTP 请求。每次调用 Activity 时建立 Session 是低效的，所以这个代码接受一个 `Session` 对象作为实例参数，并使其可用于方法。当执行完成并且需要关闭 `Session` 时，这种方法也会有帮助。
+
+在此示例中，Activity 在 URL 中提供名称并从响应正文检索问候语。
+
+```python
+import aiohttp
+import urllib.parse
+from temporalio import activity
+
+class TranslateActivities:
+    def __init__(self, session: aiohttp.ClientSession):
+        self.session = session
+
+    @activity.defn
+    async def greet_in_spanish(self, name: str) -> str:
+        greeting = await self.call_service("get-spanish-greeting", name)
+        return greeting
+
+    # 用于调用微服务的实用方法
+    async def call_service(self, stem: str, name: str) -> str:
+        base = f"http://localhost:9999/{stem}"
+        url = f"{base}?name={urllib.parse.quote(name)}"
+
+        async with self.session.get(url) as response:
+            translation = await response.text()
+
+            if response.status >= 400:
+                raise ApplicationError(
+                    f"HTTP Error {response.status}: {translation}",
+                    # 我们希望 Temporal 自动重试 5xx 但不重试 4xx
+                    non_retryable=response.status < 500,
+                )
+
+            return translation
+```
+
+### 如何从异步 activity 运行同步代码
+
+如果您的 Activity 是异步的，并且您不想将其更改为同步，
+但您需要在其中运行阻塞代码，
+那么您可以使用 python 实用函数来运行同步代码
+在异步函数中：
+
+- [`loop.run_in_executor()`](https://docs.python.org/3/library/asyncio-eventloop.html#asyncio.loop.run_in_executor)，也在 ["运行阻塞代码"部分 of the "developing with asyncio" 指南](https://docs.python.org/3/library/asyncio-dev.html#running-blocking-code) 中提到
+- [`asyncio.to_thread()`](https://docs.python.org/3/library/asyncio-task.html#running-in-threads)
+
+## 何时应该使用异步 Activities
+
+异步 Activities 有许多优点，例如潜在的执行速度提升。
+但是，如上所述，在异步事件循环中进行不安全调用会导致零星且难以诊断的 bug。因此，我们建议
+仅在您确定您的 Activities 是异步安全且不进行阻塞调用时，
+才使用异步 Activities。
+
+如果您遇到的 bug 您认为可能是异步 Activity 中不安全调用的结果，请将其转换为同步 Activity 并查看问题是否解决。

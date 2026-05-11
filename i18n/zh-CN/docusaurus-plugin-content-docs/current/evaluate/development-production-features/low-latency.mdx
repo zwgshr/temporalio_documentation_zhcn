@@ -1,0 +1,46 @@
+---
+id: low-latency
+title: 低延迟 - Temporal 特性
+description: 了解 Temporal 的设计和功能如何确保您的应用低延迟。
+sidebar_label: 低延迟
+keywords:
+  - low latency
+  - temporal performance
+  - temporal cloud
+  - self-hosted temporal
+  - workflow latency
+  - temporal benchmarks
+  - temporal sdk metrics
+  - optimized workflow performance
+  - latency-sensitive applications
+  - temporal cloud advantages
+tags:
+  - Temporal Cloud
+---
+
+import { RelatedReadContainer, RelatedReadItem } from '@site/src/components';
+
+Temporal Cloud 提供的功能显著降低了与自托管实例相比的延迟，使您的应用更快、性能更高、效率更高。
+在现代应用世界中，低延迟对于确保工作流执行最小延迟至关重要。
+这种低延迟架构确保了快速的工作流执行和响应能力，这对于时间敏感的应用和高性能系统至关重要。
+
+Temporal Cloud 的自定义持久层包含三个有助于低延迟的关键组件：
+
+- **更好的分片：** 在多个数据库之间分配负载，防止瓶颈。
+  支持独立调整大小，提高可扩展性并在高流量事件时无延迟地处理。
+- **预写日志（WAL）：** 在写入数据库之前聚合更新，减少写入延迟。
+  以仅追加格式存储写入，在写入数据库之前批量更新，减少延迟和数据库大小。
+- **工作流事件历史分层存储：** 卸载已完成的工作流事件历史，提高数据库效率。
+
+Temporal Cloud 提供更低延迟，使其适合延迟敏感、大规模或业务关键型应用。
+
+<RelatedReadContainer>
+  <RelatedReadItem path="https://temporal.io/blog/exploring-temporal-cloud-automation-features" text="探索 Temporal Cloud 自动化功能" archetype="blog-post" />
+  <RelatedReadItem path="https://temporal.io/blog/high-availability-and-disaster-recovery-with-temporal-cloud" text="Temporal Cloud 的高可用性和灾难恢复" archetype="blog-post" />
+  <RelatedReadItem path="https://temporal.io/blog/higher-throughput-and-lower-latency-temporal-clouds-custom-persistence-layer" text="更高吞吐量和更低延迟：Temporal Cloud 的自定义持久层" archetype="blog-post" />
+  <RelatedReadItem path="https://temporal.io/blog/how-to-migrate-your-self-hosted-service-to-temporal-cloud" text="如何将自托管服务迁移到 Temporal Cloud" archetype="blog-post" />
+  <RelatedReadItem path="https://temporal.io/blog/scaling-temporal-the-basics" text="扩展您的自托管实例" archetype="blog-post" />
+  <RelatedReadItem path="https://temporal.io/blog/benchmarking-latency-temporal-cloud-vs-self-hosted-temporal" text="延迟基准测试：Temporal Cloud 与自托管 Temporal" archetype="blog-post" />
+  <RelatedReadItem path="https://docs.temporal.io/cloud/service-availability#latency" text="Temporal Cloud 的延迟 SLO" archetype="cloud-guide" />
+  <RelatedReadItem path="https://www.youtube.com/watch?v=SQv9ot-jB6o&list=PLl9kRkvFJrlREHL7fiEKBWTp5QuFeYS2r&index=5" text="Replay 大会演讲：自定义持久层" archetype="replay-talk" />
+</RelatedReadContainer>

@@ -1,0 +1,222 @@
+---
+id: cancellation
+title: 中断 Workflow 执行 - Java SDK
+sidebar_label: 中断 Workflow
+description:
+  使用 Temporal Java SDK 中断 Workflow 执行。选择取消以优雅停止或终止以强制停止。
+keywords:
+  - cancel workflow execution
+  - activity cancellation
+  - terminate workflow execution
+  - interrupt workflow execution
+  - graceful workflow cancelation
+  - forceful workflow termination
+  - workflow cancelation logic
+  - activity heartbeats
+tags:
+  - Workflows
+  - Java SDK
+  - Temporal SDKs
+---
+
+你可以通过以下方式之一中断 Workflow 执行：
+
+- [取消](#cancellation)：取消 Workflow 提供了停止 Workflow 执行的优雅方式。
+- [终止](#termination)：终止 Workflow 强制停止 Workflow 执行。
+
+终止 Workflow 会强制停止 Workflow 执行。此操作类似于终止进程。
+
+- 系统在 Workflow 历史记录中记录 `WorkflowExecutionTerminated` 事件。
+- 终止强制立即停止 Workflow 执行。
+- Workflow 代码没有机会处理终止。
+- Workflow 任务不会被调度。
+
+在大多数情况下，取消是首选，因为它允许 Workflow 优雅地完成。只有当 Workflow 卡住且无法正常取消时才终止。
+
+## 取消 Workflow 执行 {#cancellation}
+
+取消 Workflow 提供了停止 Workflow 执行的优雅方式。此操作类似于向进程发送 `SIGTERM`。
+
+- 系统在 Workflow 历史记录中记录 `WorkflowExecutionCancelRequested` 事件。
+- 调度 Workflow 任务来处理取消。
+- Workflow 代码可以处理取消并执行任何清理逻辑。
+- 系统不会强制停止 Workflow。
+
+要使用 Java 取消 Workflow 执行，请使用 WorkflowStub 上的
+[cancel()](<https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html#cancel()>)
+函数。
+
+```java
+WorkflowStub workflowStub = WorkflowStub.fromTyped(workflow);
+workflowStub.cancel();
+```
+
+## Java 中的取消作用域 {#cancellation-scopes}
+
+在 Java SDK 中，Workflow 内部由一棵具有可指定取消行为的取消作用域树表示。默认情况下，一切都在"根"作用域中运行。
+
+作用域是使用
+[Workflow.newCancellationScope](<https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#newCancellationScope(io.temporal.workflow.Functions.Proc1)>)
+构造函数创建的
+
+取消应用于取消作用域，可以涵盖整个 Workflow 或仅涵盖其中的一部分。作用域可以嵌套，取消从外部作用域传播到内部作用域。Workflow 的方法在最外层作用域中运行。取消通过捕获可取消操作抛出的 `CanceledFailure` 来处理。
+
+你还可以使用以下 API：
+
+- `CancellationScope.current()`：获取当前作用域。
+- `scope.cancel()`：取消 `scope` 内的所有操作。
+- `scope.getCancellationRequest()`：一个 Promise，在请求作用域取消时解析，例如当 Workflow 代码调用 `cancel()` 或整个 Workflow 被外部客户端取消时。
+
+当 `CancellationScope` 被取消时，它会传播对其任何子作用域及其内创建的任何可取消操作的取消，例如：
+
+- Activity
+- 计时器（使用
+  [sleep](<https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#sleep(java.time.Duration)>)
+  函数创建）
+- 子 Workflow
+- Nexus 操作
+
+### 从 Workflow 取消 Activity {#cancel-activity}
+
+从 Workflow 内部取消 Activity 需要 Activity 执行发送心跳并设置心跳超时。如果未调用心跳，Activity 将无法接收取消请求。当执行任何非立即 Activity 时，Activity 执行应发送心跳并设置
+[心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout) 以确保服务器知道它仍在工作。
+
+当 Activity 被取消时，会在下一个可用机会在 Activity 中引发错误。如果需要进行清理逻辑，可以在 `finally` 子句中或捕获的取消错误内部完成。但是，要使 Activity 显示为已取消，需要重新抛出异常。
+
+:::note
+
+与常规 Activity 不同，[本地 Activity](/local-activity) 目前不支持取消。
+
+:::
+
+要从 Workflow 执行取消 Activity，请调用启动该 Activity 的 CancellationScope 上的
+[cancel()](<https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/CancellationScope.html#cancel()>)
+方法。
+
+```java
+public class GreetingWorkflowImpl implements GreetingWorkflow {
+    @Override
+    public String getGreeting(String name) {
+      List<Promise<String>> results = new ArrayList<>(greetings.length);
+
+      /*
+       * Create our CancellationScope. Within this scope we call the workflow activity
+       * composeGreeting method asynchronously for each of our defined greetings in different
+       * languages.
+       */
+      CancellationScope scope =
+          Workflow.newCancellationScope(
+              () -> {
+                for (String greeting : greetings) {
+                  results.add(Async.function(activities::composeGreeting, greeting, name));
+                }
+              });
+
+      /*
+       * Execute all activities within the CancellationScope. Note that this execution is
+       * non-blocking as the code inside our cancellation scope is also non-blocking.
+       */
+      scope.run();
+
+      // We use "anyOf" here to wait for one of the activity invocations to return
+      String result = Promise.anyOf(results).get();
+
+      // Trigger cancellation of all uncompleted activity invocations within the cancellation scope
+      scope.cancel();
+
+      /*
+       *  Wait for all activities to perform cleanup if needed.
+       *  For the sake of the example we ignore cancellations and
+       *  get all the results so that we can print them in the end.
+       *
+       *  Note that we cannot use "allOf" here as that fails on any Promise failures
+       */
+      for (Promise<String> activityResult : results) {
+        try {
+          activityResult.get();
+        } catch (ActivityFailure e) {
+          if (!(e.getCause() instanceof CanceledFailure)) {
+            throw e;
+          }
+        }
+      }
+      return result;
+    }
+}
+```
+
+## 终止 Workflow 执行 {#termination}
+
+终止 Workflow 强制停止 Workflow 执行。此操作类似于终止进程。
+
+- 系统在 Workflow 历史记录中记录 `WorkflowExecutionTerminated` 事件。
+- 终止强制立即停止 Workflow 执行。
+- Workflow 代码没有机会处理终止。
+- Workflow 任务不会被调度。
+
+要使用 Java 终止 Workflow 执行，请使用 WorkflowStub 上的
+[terminate()](<https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html#terminate(java.lang.String,java.lang.Object...)>)
+函数。
+
+```java
+WorkflowStub untyped = WorkflowStub.fromTyped(myWorkflowStub);
+untyped.terminate("Sample reason");
+```
+
+## 重置 Workflow 执行 {#reset}
+
+重置 Workflow 执行会终止当前 Workflow 执行，并从你在其事件历史记录中指定的点开始新的 Workflow 执行。当 Workflow 由于非确定性错误或其他阻止其完成的问题而阻塞时，请使用重置。
+
+当你重置 Workflow 时，重置点之前的事件历史记录会被复制到新的 Workflow 执行，并且 Workflow 会使用当前代码从该点恢复。只有在你修复了底层问题（例如删除非确定性代码）后，重置才有效。重置点之后完成的任何进度都将被丢弃。重置时请提供原因，因为它会被记录在事件历史记录中。
+
+<Tabs>
+
+<TabItem value="web-ui" label="Web UI">
+
+1. 导航到 Workflow 执行详情页面，
+2. 点击右上角下拉菜单中的 **重置** 按钮，
+3. 选择要重置到的事件 ID，
+4. 提供重置的原因，
+5. 确认重置。
+
+Web UI 显示可用的重置点，并在重置完成后创建指向新 Workflow 执行的链接。
+
+</TabItem>
+
+<TabItem value="cli" label="Temporal CLI">
+
+使用 `temporal workflow reset` 命令重置 Workflow 执行：
+
+```bash
+temporal workflow reset \
+    --workflow-id <workflow-id> \
+    --event-id <event-id> \
+    --reason "Reason for reset"
+```
+
+例如：
+
+```bash
+temporal workflow reset \
+    --workflow-id my-background-check \
+    --event-id 4 \
+    --reason "Fixed non-deterministic code"
+```
+
+默认情况下，该命令重置 `default` 命名空间中的最新 Workflow 执行。使用 `--run-id` 重置特定运行。使用 `--namespace` 指定其他命名空间：
+
+```bash
+temporal workflow reset \
+    --workflow-id my-background-check \
+    --event-id 4 \
+    --reason "Fixed non-deterministic code" \
+    --namespace my-namespace \
+    --tls-cert-path /path/to/cert.pem \
+    --tls-key-path /path/to/key.pem
+```
+
+重置后监控新的 Workflow 执行以确保其成功完成。
+
+</TabItem>
+
+</Tabs>

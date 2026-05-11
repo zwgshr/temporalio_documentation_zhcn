@@ -1,0 +1,47 @@
+---
+id: dual-visibility
+title: 双重可见性
+sidebar_label: 双重可见性
+description: 本指南介绍如何在 Temporal Server 版本中设置、配置和使用双重可见性。了解配置主要和辅助可见性存储、迁移数据库以及确保可见性数据平滑转换。
+slug: /dual-visibility
+toc_max_heading_level: 4
+keywords:
+  - explanation
+  - filtered-lists
+  - term
+  - visibility
+  - dual visibility
+tags:
+  - Concepts
+  - Visibility
+---
+
+本页讨论[双重可见性](#dual-visibility)。
+
+## 什么是双重可见性？{#dual-visibility}
+
+双重可见性是一种允许您在 Temporal Service 中除了主要存储外还设置辅助可见性存储的功能。
+设置双重可见性是可选的，可用于[迁移可见性数据库](/self-hosted-guide/visibility#migrating-visibility-database)或创建备份可见性存储。
+
+例如，如果您已将 Cassandra 配置为可见性数据库，您可以将支持的 SQL 数据库设置为辅助可见性存储，并在弃用主要存储之前逐步将数据迁移到辅助存储。
+
+双重可见性设置需要两个可见性存储配置：
+
+- **主要可见性：** 主要可见性存储，默认情况下从中写入和读取可见性数据。主要可见性存储在 Temporal Service 的 `visibilityStore` 配置键中设置。
+- **辅助可见性：** 可见性数据的辅助存储。辅助可见性存储在 Temporal Service 的 `secondaryVisibilityStore` 配置键中设置。
+
+有关配置详细信息，请参阅[双重可见性设置](/self-hosted-guide/visibility#dual-visibility)。
+
+以下组合在双重可见性设置中是允许的。
+
+| 主要                     | 辅助                           |
+| ------------------------ | ------------------------------ |
+| 标准（Cassandra 或 SQL） | 高级（SQL 或 Elasticsearch）  |
+| 高级（SQL）              | 高级（SQL）                   |
+| 高级（Elasticsearch）    | 高级（Elasticsearch）         |
+
+使用双重可见性，您一次只能从一个可见性存储读取，但可以将 Temporal Service 配置为仅写入主要、仅写入辅助，或同时写入主要和辅助可见性存储。
+当从一个可见性存储数据库迁移到另一个时，将您要迁移到的数据库设置为辅助可见性存储。
+
+您可以使用特定的动态配置键规划迁移，这些键帮助您将读写操作从主要过渡到辅助可见性存储。
+有关迁移可见性存储数据库的详细信息，请参阅[双重可见性](/self-hosted-guide/visibility#dual-visibility)。

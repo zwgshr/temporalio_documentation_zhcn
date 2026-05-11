@@ -1,0 +1,293 @@
+---
+id: cancellation-scopes
+title: 取消作用域 - TypeScript SDK
+description: 展示使用 TypeScript SDK 的取消作用域
+sidebar_label: 取消作用域
+slug: /develop/typescript/workflows/cancellation-scopes
+toc_max_heading_level: 3
+tags:
+  - TypeScript SDK
+  - Temporal SDKs
+  - Workflow
+---
+
+## TypeScript 中的取消作用域 {#cancellation-scopes}
+
+在 TypeScript SDK 中，工作流在内部由具有可指定取消行为的取消作用域树表示。默认情况下，一切都在"根"作用域中运行。
+
+作用域使用 [CancellationScope](https://typescript.temporal.io/api/classes/workflow.CancellationScope) 构造函数或三个静态助手之一创建：
+
+- [cancellable(fn)](https://typescript.temporal.io/api/classes/workflow.CancellationScope#cancellable-1): 当包含作用域被取消时，子项会自动取消。
+  - 等同于 `new CancellationScope().run(fn)`。
+- [nonCancellable(fn)](https://typescript.temporal.io/api/classes/workflow.CancellationScope#noncancellable):
+  取消不会传播到子项。
+  - 等同于 `new CancellationScope({ cancellable: false }).run(fn)`。
+- [withTimeout(timeoutMs, fn)](https://typescript.temporal.io/api/classes/workflow.CancellationScope#withtimeout): 如果超时在 `fn` 解析之前触发，则取消作用域，触发任何封闭操作的取消，如活动和计时器。
+  - 等同于 `new CancellationScope({ cancellable: true, timeout: timeoutMs }).run(fn)`。
+
+取消应用于可以涵盖整个工作流或仅涵盖其中一部分的取消作用域。作用域可以嵌套，取消从外部作用域传播到内部作用域。工作流的 `main` 函数在最外层作用域中运行。通过捕获可取消操作抛出的 `CancelledFailure` 来处理取消。
+
+`CancellationScope.run()` 和前面提到的静态助手返回原生 JavaScript promise，因此您可以使用熟悉的 Promise API（如 `Promise.all` 和 `Promise.race`）来模拟异步逻辑。您还可以使用以下 API：
+
+- `CancellationScope.current()`: 获取当前作用域。
+- `scope.cancel()`: 取消 `scope` 内的所有操作。
+- `scope.run(fn)`: 在 `scope` 中运行异步函数并返回 `fn` 的结果。
+- `scope.cancelRequested`: 一个 promise，在请求取消作用域时解析，例如当工作流代码调用 `cancel()` 或整个工作流被外部客户端取消时。
+
+当 `CancellationScope` 被取消时，它会将取消传播到任何子作用域以及在其中创建的任何可取消操作，例如：
+
+- 活动
+- 计时器（使用 [sleep](https://typescript.temporal.io/api/namespaces/workflow#sleep) 函数创建）
+- [触发器](https://typescript.temporal.io/api/classes/workflow.Trigger)
+
+### CancelledFailure
+
+计时器和触发器在取消时抛出 [CancelledFailure](https://typescript.temporal.io/api/classes/common.CancelledFailure)；活动和子工作流抛出 `ActivityFailure` 和 `ChildWorkflowFailure`，cause 设置为 `CancelledFailure`。一个例外是当活动或子工作流在已取消的作用域（或工作流）中安排时。在这种情况下，它们会传播用于取消作用域的 `CancelledFailure`。
+
+为简化取消检查，请使用 [isCancellation(err)](https://typescript.temporal.io/api/namespaces/workflow#iscancellation) 函数。
+
+### 内部取消示例
+
+<!--SNIPSTART typescript-cancel-a-timer-from-workflow-->
+[packages/test/src/workflows/cancel-timer-immediately.ts](https://github.com/temporalio/sdk-typescript/blob/main/packages/test/src/workflows/cancel-timer-immediately.ts)
+```ts
+import { CancelledFailure, CancellationScope, sleep } from '@temporalio/workflow';
+
+export async function cancelTimer(): Promise<void> {
+  // 计时器和活动在其包含作用域被取消时自动取消。
+  try {
+    await CancellationScope.cancellable(async () => {
+      const promise = sleep(1); // <-- 将被取消，因为它附加到此闭包的作用域
+      CancellationScope.current().cancel();
+      await promise; // <-- 必须 await promise 才能让 `cancellable` 抛出
+    });
+  } catch (e) {
+    if (e instanceof CancelledFailure) {
+      console.log('Timer cancelled 👍');
+    } else {
+      throw e; // <-- 使工作流失败
+    }
+  }
+}
+```
+<!--SNIPEND-->
+
+或者，前面的可以写成以下形式。
+
+<!--SNIPSTART typescript-cancel-a-timer-from-workflow-alternative-impl-->
+[packages/test/src/workflows/cancel-timer-immediately-alternative-impl.ts](https://github.com/temporalio/sdk-typescript/blob/main/packages/test/src/workflows/cancel-timer-immediately-alternative-impl.ts)
+```ts
+import { CancelledFailure, CancellationScope, sleep } from '@temporalio/workflow';
+
+export async function cancelTimerAltImpl(): Promise<void> {
+  try {
+    const scope = new CancellationScope();
+    const promise = scope.run(() => sleep(1));
+    scope.cancel(); // <-- 取消在作用域中创建的计时器
+    await promise; // <-- 抛出 CancelledFailure
+  } catch (e) {
+    if (e instanceof CancelledFailure) {
+      console.log('Timer cancelled 👍');
+    } else {
+      throw e; // <-- 使工作流失败
+    }
+  }
+}
+```
+<!--SNIPEND-->
+
+### 外部取消示例
+
+以下代码显示如何在活动运行时处理外部客户端取消的工作流。
+
+{/* TODO: 在此处添加一个示例，展示如何使用 WorkflowHandle 取消此工作流 */}
+
+<!--SNIPSTART typescript-handle-external-workflow-cancellation-while-activity-running-->
+[packages/test/src/workflows/handle-external-workflow-cancellation-while-activity-running.ts](https://github.com/temporalio/sdk-typescript/blob/main/packages/test/src/workflows/handle-external-workflow-cancellation-while-activity-running.ts)
+```ts
+import { CancellationScope, proxyActivities, isCancellation } from '@temporalio/workflow';
+import type * as activities from '../activities';
+
+const { httpPostJSON, cleanup } = proxyActivities<typeof activities>({
+  startToCloseTimeout: '10m',
+});
+
+export async function handleExternalWorkflowCancellationWhileActivityRunning(url: string, data: any): Promise<void> {
+  try {
+    await httpPostJSON(url, data);
+  } catch (err) {
+    if (isCancellation(err)) {
+      console.log('Workflow cancelled');
+      // 清理逻辑必须在 nonCancellable 作用域中
+      // 如果我们在 nonCancellable 作用域之外运行清理，它会在开始之前被取消
+      // 因为工作流的根作用域被取消了。
+      await CancellationScope.nonCancellable(() => cleanup(url));
+    }
+    throw err; // <-- 使工作流失败
+  }
+}
+```
+<!--SNIPEND-->
+
+### nonCancellable 示例
+
+`CancellationScope.nonCancellable` 防止取消传播到子项。
+
+<!--SNIPSTART typescript-non-cancellable-shields-children-->
+[activities-cancellation-heartbeating/src/cancellation-scopes.ts](https://github.com/temporalio/samples-typescript/blob/main/activities-cancellation-heartbeating/src/cancellation-scopes.ts)
+```ts
+export async function nonCancellable(url: string): Promise<any> {
+  // 防止活动被取消并等待完成。
+  // 请注意，在此示例中，工作流完全不知道也不受取消影响。
+  return CancellationScope.nonCancellable(() => httpGetJSON(url));
+}
+```
+<!--SNIPEND-->
+
+### withTimeout 示例
+
+一个常见的操作是在截止日期到期时取消一个或多个活动。`withTimeout` 创建一个在超时后自动取消的 `CancellationScope`。
+
+<!--SNIPSTART typescript-multiple-activities-single-timeout-workflow-->
+[packages/test/src/workflows/multiple-activities-single-timeout.ts](https://github.com/temporalio/sdk-typescript/blob/main/packages/test/src/workflows/multiple-activities-single-timeout.ts)
+```ts
+import { CancellationScope, proxyActivities } from '@temporalio/workflow';
+import type * as activities from '../activities';
+
+export function multipleActivitiesSingleTimeout(urls: string[], timeoutMs: number): Promise<any> {
+  const { httpGetJSON } = proxyActivities<typeof activities>({
+    startToCloseTimeout: timeoutMs,
+  });
+
+  // 如果在所有活动完成之前超时
+  // 工作流将失败并显示 CancelledError。
+  return CancellationScope.withTimeout(timeoutMs, () => Promise.all(urls.map((url) => httpGetJSON(url))));
+}
+```
+<!--SNIPEND-->
+
+### scope.cancelRequested
+
+您可以 await `cancelRequested` 以使工作流在等待 `nonCancellable` 作用域时知道取消。
+
+<!--SNIPSTART typescript-cancel-requested-with-non-cancellable-->
+[packages/test/src/workflows/cancel-requested-with-non-cancellable.ts](https://github.com/temporalio/sdk-typescript/blob/main/packages/test/src/workflows/cancel-requested-with-non-cancellable.ts)
+```ts
+import { CancellationScope, CancelledFailure, proxyActivities } from '@temporalio/workflow';
+import type * as activities from '../activities';
+
+const { httpGetJSON } = proxyActivities<typeof activities>({
+  startToCloseTimeout: '10m',
+});
+
+export async function resumeAfterCancellation(url: string): Promise<any> {
+  let result: any = undefined;
+  const scope = new CancellationScope({ cancellable: false });
+  const promise = scope.run(() => httpGetJSON(url));
+  try {
+    result = await Promise.race([scope.cancelRequested, promise]);
+  } catch (err) {
+    if (!(err instanceof CancelledFailure)) {
+      throw err;
+    }
+    // 阻止工作流完成，以便活动可以完成
+    result = await promise;
+  }
+  return result;
+}
+```
+<!--SNIPEND-->
+
+### 取消作用域和回调
+
+回调在工作流中不是特别有用，因为所有有意义的异步操作都返回 promise。在代码使用回调并且需要处理取消的罕见情况下，回调可以消费 `CancellationScope.cancelRequested` promise。
+
+<!--SNIPSTART typescript-cancellation-scopes-with-callbacks-->
+[packages/test/src/workflows/cancellation-scopes-with-callbacks.ts](https://github.com/temporalio/sdk-typescript/blob/main/packages/test/src/workflows/cancellation-scopes-with-callbacks.ts)
+```ts
+import { CancellationScope } from '@temporalio/workflow';
+
+function doSomething(callback: () => any) {
+  setTimeout(callback, 10);
+}
+
+export async function cancellationScopesWithCallbacks(): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    doSomething(resolve);
+    CancellationScope.current().cancelRequested.catch(reject);
+  });
+}
+```
+<!--SNIPEND-->
+
+### 嵌套取消作用域
+
+您可以通过嵌套取消作用域来实现复杂流程。
+
+<!--SNIPSTART typescript-nested-cancellation-scopes-->
+[packages/test/src/workflows/nested-cancellation.ts](https://github.com/temporalio/sdk-typescript/blob/main/packages/test/src/workflows/nested-cancellation.ts)
+```ts
+import { CancellationScope, proxyActivities, isCancellation } from '@temporalio/workflow';
+
+import type * as activities from '../activities';
+
+const { setup, httpPostJSON, cleanup } = proxyActivities<typeof activities>({
+  startToCloseTimeout: '10m',
+});
+
+export async function nestedCancellation(url: string): Promise<void> {
+  await CancellationScope.cancellable(async () => {
+    await CancellationScope.nonCancellable(() => setup());
+    try {
+      await CancellationScope.withTimeout(1000, () => httpPostJSON(url, { some: 'data' }));
+    } catch (err) {
+      if (isCancellation(err)) {
+        await CancellationScope.nonCancellable(() => cleanup(url));
+      }
+      throw err;
+    }
+  });
+}
+```
+<!--SNIPEND-->
+
+### 在作用域之间共享 promise
+
+计时器和活动等操作由创建它们的作用域取消。这些操作返回的 promise 可以在不同的作用域中等待。
+
+<!--SNIPSTART typescript-shared-promise-scopes-->
+[activities-cancellation-heartbeating/src/cancellation-scopes.ts](https://github.com/temporalio/samples-typescript/blob/main/activities-cancellation-heartbeating/src/cancellation-scopes.ts)
+```ts
+export async function sharedScopes(): Promise<any> {
+  // 在根作用域中启动活动
+  const p1 = httpGetJSON('http://url1.ninja');
+  const p2 = httpGetJSON('http://url2.ninja');
+
+  const scopePromise = CancellationScope.cancellable(async () => {
+    const first = await Promise.race([p1, p2]);
+    // 不会取消 activity1 或 activity2，因为它们链接到根作用域
+    CancellationScope.current().cancel();
+    return first;
+  });
+  return await scopePromise;
+  // 未完成的活动将在工作流完成时有效地被取消
+  // 除非 await 该活动：
+  // await Promise.all([p1, p2]);
+}
+```
+<!--SNIPEND-->
+
+<!--SNIPSTART typescript-shield-awaited-in-root-scope-->
+[activities-cancellation-heartbeating/src/cancellation-scopes.ts](https://github.com/temporalio/samples-typescript/blob/main/activities-cancellation-heartbeating/src/cancellation-scopes.ts)
+```ts
+export async function shieldAwaitedInRootScope(): Promise<any> {
+  let p: Promise<any> | undefined = undefined;
+
+  await CancellationScope.nonCancellable(async () => {
+    p = httpGetJSON('http://example.com'); // <-- 在 nonCancellable 作用域中启动活动而不等待完成
+  });
+  // 即使在可取消的根作用域中等待，活动也会受到取消保护
+  return p;
+}
+```
+<!--SNIPEND-->

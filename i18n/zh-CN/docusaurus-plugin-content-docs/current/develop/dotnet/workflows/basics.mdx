@@ -1,0 +1,162 @@
+---
+id: basics
+title: Workflow 基础 - .NET SDK
+sidebar_label: Workflow 基础
+description: 本节介绍 .NET SDK 的 Workflow 基础
+toc_max_heading_level: 4
+keywords:
+  - .NET SDK
+tags:
+  - .NET SDK
+  - Temporal SDKs
+---
+
+## 开发 Workflow {#develop-workflow}
+
+Workflows 是 Temporal 应用的基本单元，一切从开发 [Workflow 定义](/workflow-definition) 开始。
+
+在 Temporal .NET SDK 编程模型中，Workflow 定义为类。
+
+在 Workflow 类上指定来自 `Temporalio.Workflows` 命名空间的 `[Workflow]` 属性以标识 Workflow。
+
+使用 `[WorkflowRun]` 属性标记要调用的入口点方法。这必须设置在 `[Workflow]` 所在的同一个类上定义的异步方法上。
+
+```csharp
+using Temporalio.Workflows;
+
+[Workflow]
+public class MyWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync(string name)
+    {
+        var param = MyActivityParams("Hello", name);
+        return await Workflow.ExecuteActivityAsync(
+            (MyActivities a) => a.MyActivity(param),
+            new() { StartToCloseTimeout = TimeSpan.FromMinutes(5) });
+    }
+}
+```
+
+Temporal Workflows 可以有任何数量的自定义参数。
+但是，我们强烈建议使用对象作为参数，这样对象的单个字段可以在不破坏 Workflow 签名的情况下被修改。
+所有 Workflow 定义参数必须是可序列化的。
+
+## Workflow 逻辑要求 {#workflow-logic-requirements}
+
+Workflow 逻辑受[确定性执行要求](/workflow-definition#deterministic-constraints)的约束。每个 Temporal SDK 提供一组 API，可用于在 Workflow 内部与 Workflow 外的应用程序代码进行交互。
+
+这意味着有几件事是 Workflow 不应该做的：
+
+- 执行 IO（网络、磁盘、标准 IO 等）
+- 访问/修改外部可变状态
+- 执行任何线程操作
+- 使用系统时钟做任何事情（例如 `DateTime.Now`）
+  - 这包括 .NET 计时器（例如 `Task.Delay` 或 `Thread.Sleep`）
+- 进行任何随机调用
+- 进行任何不确定性的调用（例如遍历字典）
+
+### .NET 任务确定性
+
+.NET 中的一些调用会进行意想不到的非确定性操作，很容易意外使用。
+这对于 `Task` 尤其如此。
+Temporal 要求使用确定性的 `TaskScheduler.Current`，但许多 .NET 异步调用会隐式使用 `TaskScheduler.Default`（一些分析器甚至鼓励这样做）。
+以下是 Workflow 内 .NET 任务中已知的一些注意事项：
+
+- 使用 `Workflow.RunTaskAsync` 而不是 `Task.Run`。`Task.Run` 使用默认调度器并将工作放在线程池上。
+  - 您还可以使用带有当前调度器的 `Task.Factory.StartNew`，或者实例化 `Task` 并在其上运行 `Task.Start`。
+- 如果需要使用 `Task.ConfigureAwait`，请使用 `Task.ConfigureAwait(true)`。`Task.ConfigureAwait(false)` 不会使用当前上下文。
+  - 由于调度器的工作方式，在 Workflow 中 `Task.ConfigureAwait` 没有显著的性能优势。
+- 避免任何默认使用默认任务调度器的东西。
+- 使用 `Workflow.DelayAsync`、`Workflow.WaitConditionAsync` 或非超时取消令牌源，而不是 `Task.Delay`、`Task.Wait`、基于超时的 `CancellationTokenSource` 或任何使用 .NET 内置计时器的东西。
+- 使用 `Workflow.WhenAnyAsync` 而不是 `Task.WhenAny`。
+  - 从技术上讲，这仅适用于有结果的任务集合或带有结果的 2 个以上任务。其他用法是安全的。请参阅[此问题](https://github.com/dotnet/runtime/issues/87481)。
+- 使用 `Workflow.WhenAllAsync` 而不是 `Task.WhenAll`。
+  - 从技术上讲，`Task.WhenAll` 在 .NET 中目前是确定性的和安全，但最好使用包装器以确保安全。
+- 使用 `CancellationTokenSource.Cancel` 而不是 `CancellationTokenSource.CancelAsync`。
+- 使用 `Temporalio.Workflows.Semaphore` 或 `Temporalio.Workflows.Mutex` 而不是 `System.Threading.Semaphore`、`System.Threading.SemaphoreSlim` 或 `System.Threading.Mutex`。
+  - _从技术上讲_，`SemaphoreSlim` 如果只使用不带超时的 `WaitAsync` 的异步形式并且使用 `Release`，则可以工作。但任何其他操作都可能导致 Workflow 死锁，而且它的使用很麻烦，因为它必须被释放。
+- 警惕其他库对默认调度器的隐式使用。
+  - 例如，虽然有关于[使用特定调度器](https://learn.microsoft.com/en-us/visualstudio/code-quality/ca2007)的数据流文章，但存在隐藏的隐式使用 `TaskScheduler.Default` 的情况。例如，请参阅[此错误](https://github.com/dotnet/runtime/issues/83159)。
+
+为了帮助捕获错误的调度器使用，默认情况下，Temporal .NET SDK 添加了一个信息级任务事件的事件源监听器。
+虽然这实际上会接收进程中所有任务使用的事件，但我们确保以高性能方式忽略任何不在 Workflow 中运行的内容（基本上是一个线程本地检查）。
+
+对于在 Workflow 中运行但意外在其他调度器中启动任务的代码，将抛出 `InvalidWorkflowOperationException`，它会"暂停"Workflow（使 Workflow 任务失败，Workflow 任务会不断重试直到代码被修复）。
+不幸的是，这只是一个运行时检查，但可以帮助及早发现错误。如果需要因此关闭此功能，请在 Worker 选项中将 `DisableWorkflowTracingEventListener` 设置为 `true`。
+
+在不久的将来，对于现代 .NET 版本，我们希望使用
+[新的 `TimeProvider` API](https://github.com/dotnet/runtime/issues/36617)，它将允许我们控制当前时间和计时器。
+
+### Workflow .editorconfig
+
+由于 Workflow 代码遵循一些与常规 C# 代码不同的逻辑规则，因此有一些常见的分析器规则开发人员可能想要禁用。
+为了确保这些规则仅对 Workflow 禁用，当前建议是对包含 Workflow 的文件使用 `.workflow.cs` 扩展名。
+
+以下是一些要禁用的规则：
+
+- [CA1024](https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca1024) - 这鼓励使用看起来像 getter 的属性而不是方法。但是出于反射原因，我们不能使用属性 getter 进行查询，因此有 getter 样式的查询方法是很正常的
+
+  ```csharp
+  [WorkflowQuery]
+  public string GetSomeThing() => someThing;
+  ```
+
+- [CA1822](https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca1822) - 这鼓励在方法不访问实例状态时使用静态方法。但是 Workflow 对 run、Signals、Queries 或 Updates 使用实例方法，即使它们可以是静态的。
+- [CA2007](https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca2007) - 这鼓励用户使用 `ConfigureAwait` 而不是直接等待任务。但在 Workflow 中，这样做没有好处，只会增加噪音（如果使用，需要 `ConfigureAwait(true)` 而不是 `ConfigureAwait(false)`）。
+- [CA2008](https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca2008) - 这鼓励用户始终应用显式任务调度器，因为 `TaskScheduler.Current` 的默认值是不好的。但对于 Workflow，`TaskScheduler.Current` 的默认值是好的/必需的。
+- [CA5394](https://learn.microsoft.com/en-us/dotnet/fundamentals/code-analysis/quality-rules/ca5394) - 这不鼓励使用非加密随机。但确定性 Workflow 通过 `Workflow.Random` 故意提供确定性非加密随机实例。
+- `CS1998` - 这不鼓励在没有 `await` 的异步方法上使用 `async`。但 Signal 等 Workflow 处理程序通常更容易以这种方式编写，例如 `public async Task SignalSomethingAsync(string value) => this.value = value;`。
+- [VSTHRD105](https://github.com/microsoft/vs-threading/blob/main/doc/analyzers/VSTHRD105.md) - 这类似于上面的 `CA2008`，因为不鼓励使用隐式当前调度器。这不适用于鼓励使用当前调度器的 Workflow。
+
+以下是一个 `.editorconfig` 片段，随着更多分析器需要调整，这些规则可能会经常更改：
+
+```ini
+##### Temporal Workflows 的特定配置 #####
+[*.workflow.cs]
+
+# 我们使用 getter 进行查询，它们不能是属性
+dotnet_diagnostic.CA1024.severity = none
+
+# 不要强制 Workflows 使用静态方法
+dotnet_diagnostic.CA1822.severity = none
+
+# Workflows 不需要 ConfigureAwait
+dotnet_diagnostic.CA2007.severity = none
+
+# Workflows 不需要任务调度器
+dotnet_diagnostic.CA2008.severity = none
+
+# Workflow 随机性故意是确定性的
+dotnet_diagnostic.CA5394.severity = none
+
+# 允许异步方法没有 await
+dotnet_diagnostic.CS1998.severity = none
+
+# 不要避免，而是鼓励使用 TaskScheduler.Current
+dotnet_diagnostic.VSTHRD105.severity = none
+```
+
+### 自定义 Workflow 类型 {#workflow-type}
+
+Workflow 有一个类型，称为 Workflow 名称。
+
+以下示例演示如何为 Workflow 类型设置自定义名称。
+
+您可以使用属性中的自定义名称自定义 Workflow 名称，例如 `[Workflow("my-workflow-name")]`。如果未指定名称参数，Workflow 名称默认为非限定类名。
+
+```csharp
+using Temporalio.Workflows;
+
+[Workflow("MyDifferentWorkflowName")]
+public class MyWorkflow
+{
+    public async Task<string> RunAsync(string name)
+    {
+        var param = MyActivityParams("Hello", name);
+        return await Workflow.ExecuteActivityAsync(
+            (MyActivities a) => a.MyActivity(param),
+            new() { StartToCloseTimeout = TimeSpan.FromMinutes(5) });
+    }
+}
+```

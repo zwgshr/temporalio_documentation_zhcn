@@ -1,0 +1,152 @@
+---
+id: task-queues
+title: 任务队列
+sidebar_label: 任务队列
+description: 探索 Worker Process 在轮询任务队列和执行任务中的作用。
+slug: /task-queue
+toc_max_heading_level: 4
+keywords:
+  - task queues
+tags:
+  - Workers
+  - Task Queues
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+本页面涵盖 [任务队列](#task-queue)，包括 [在哪里设置任务队列](#set-task-queue) 和 [任务排序](#task-ordering)。
+
+## 什么是任务队列？ {#task-queue}
+
+任务队列是一个轻量级、动态分配的队列，一个或多个 [Worker Entity](/workers#worker-entity) 从中轮询 [任务](/tasks)。
+任务队列有三种类型：Activity 任务队列、Workflow 任务队列和 Nexus 任务队列。
+
+<CaptionedImage
+    src="/diagrams/task-queue.svg"
+    title="任务队列组件"
+    />
+
+Nexus Endpoint 创建了一个入口点，将调用者与底层 Nexus 任务队列分离。
+Nexus 调用者只与 Nexus Endpoint 交互。
+该端点将 Nexus 请求路由到由 Nexus Worker 轮询的目标任务队列。
+
+<CaptionedImage
+    src="/img/encyclopedia/workers/nexus-task-queue.png"
+    title="Nexus Endpoint 组件"
+    />
+
+任务队列是轻量级组件，不需要显式注册。
+它们在 Workflow Execution、Activity 或 Nexus Operation 被调用时，和/或当 Worker Process 订阅开始轮询时按需创建。
+当创建一个命名任务队列时，使用相同名称为 Workflow、Activity 和 Nexus 创建单独的任务队列。
+Temporal Application 可以使用，Temporal Service 可以维护无限数量的任务队列。
+
+Worker 通过同步 RPC 轮询任务队列中的任务。
+此实现提供了几个好处：
+
+- Worker Process 仅在有空闲容量时才轮询消息，避免了自身过载。
+- 实际上，任务队列支持在多个 Worker Process 之间进行负载均衡。
+- 任务队列支持 [任务路由](/task-routing)，即，将特定任务路由到特定 Worker Process 甚至特定进程。
+- Activity 任务队列支持服务器端节流，使您能够限制向 Worker Process 池分派任务的速率，同时仍支持在发生峰值时以更高速率分派任务。
+- Workflow 和 Activity 任务持久保存在任务队列中。
+  当 Worker Process 宕机时，消息会保留，直到 Worker 恢复并可以处理任务。
+- Nexus 和 Query 任务不会持久化。
+  相反，它们仅在 Worker 轮询时才会被同步匹配。
+  同步匹配立即将任务匹配并交付给可用的 Worker，而无需将任务持久化到 Service 数据库。
+  调用者负责重试失败的操作。
+  调用 Nexus Operation 的调用者 Workflow 将自动重试 Nexus 任务，直到超过 Schedule-to-Close 超时。
+- Worker Process 不需要通过 DNS 或任何其他网络发现机制来宣传自己。
+- Worker Process 直接连接到 Temporal Service 以进行安全通信，无需打开暴露的端口。
+
+任何 Worker 都可以获取给定任务队列上的任何任务。
+您必须确保如果 Worker 接受一个任务，它能够使用其注册的 Workflow、Activity 或 Nexus Operation 处理程序来处理该任务。
+这意味着监听同一任务队列的所有 Worker 必须注册该队列上的所有 Workflow、Activity 和 Nexus Operation。
+
+有一条"任务队列 Workers 具有相同注册"的规则有两个例外。
+首先，可以使用 Worker Versioning。
+在 Worker 升级二进制版本部署期间，暂时不对齐的注册是可以接受的。
+其次，可以使用动态 Workflow 或 Activity 组件。
+如果任务到达时具有可识别的方法签名，Worker 可以使用预注册的动态存根。
+
+当 Worker 没有为给定任务注册 Workflow、Activity、Nexus Operation 或动态 Workflow 或 Activity 组件时，该任务将失败并显示"Not Found"错误。
+
+- "Not Found" Workflow 任务和 Activity 任务被视为_可重试_错误。
+- "Not Found" Nexus Operation 处理程序是_不可重试_的，必须由调用者 Workflow 手动重试。
+
+#### 在哪里设置任务队列 {#set-task-queue}
+
+开发者可以在五个地方设置任务队列的名称。
+
+1. 在启动 Workflow Execution 时必须设置任务队列：
+
+   - [如何使用 Temporal CLI 启动 Workflow Execution](/cli/workflow#start)
+   - [如何使用 Go SDK 启动 Workflow Execution](/develop/go/client/temporal-client#start-workflow-execution)
+   - [如何使用 Java SDK 启动 Workflow Execution](/develop/java/client/temporal-client#start-workflow-execution)
+   - [如何使用 PHP SDK 启动 Workflow Execution](/develop/php/client/temporal-client#start-workflow-execution)
+   - [如何使用 Python SDK 启动 Workflow Execution](/develop/python/client/temporal-client#start-workflow-execution)
+   - [如何使用 TypeScript SDK 启动 Workflow Execution](/develop/typescript/client/temporal-client#start-workflow-execution)
+   - [如何使用 .NET SDK 启动 Workflow Execution](/develop/dotnet/client/temporal-client#start-workflow)
+
+2. 在创建 Worker Entity 和运行 Worker Process 时必须设置任务队列名称：
+
+   - [如何使用 Go SDK 运行开发 Worker](/develop/go/workers/run-worker-process)
+   - [如何使用 Java SDK 运行开发 Worker](/develop/java/workers/run-worker-process)
+   - [如何使用 PHP SDK 运行开发 Worker](/develop/php/workers/run-worker-process#run-a-dev-worker)
+   - [如何使用 Python SDK 运行开发 Worker](/develop/python/workers/run-worker-process#run-a-dev-worker)
+   - [如何使用 TypeScript SDK 运行开发 Worker](/develop/typescript/workers/run-worker-process#run-a-dev-worker)
+   - [如何使用 .NET SDK 运行开发 Worker](/develop/dotnet/workers/run-worker-process)<br /><br />
+   - [如何将 Go SDK Worker 连接到 Temporal Cloud](/develop/go/workers/run-worker-process#connect-to-temporal-cloud)
+   - [如何使用 TypeScript SDK 运行 Temporal Cloud Worker](/develop/typescript/workers/run-worker-process#run-a-temporal-cloud-worker)
+
+   请注意，监听同一任务队列名称的所有 Worker Entity 必须注册以处理完全相同的 Workflow 类型、Activity 类型和 Nexus Operation。
+
+   如果 Worker Entity 轮询其不知道的 Workflow 类型或 Activity 类型的任务，它将使该任务失败。
+   但是，任务失败不会导致关联的 Workflow Execution 失败。
+
+3. 在启动 Activity Execution 时可以提供任务队列名称：
+
+   这是可选的。
+   如果未提供，Activity Execution 会从其 Workflow Execution 继承任务队列名称。
+
+   - [如何使用 Go SDK 启动 Activity Execution](/develop/go/activities/execution)
+   - [如何使用 Java SDK 启动 Activity Execution](/develop/java/activities/execution)
+   - [如何使用 PHP SDK 启动 Activity Execution](/develop/php/activities/execution)
+   - [如何使用 Python SDK 启动 Activity Execution](/develop/python/activities/execution)
+   - [如何使用 TypeScript SDK 启动 Activity Execution](/develop/typescript/activities/execution)
+   - [如何使用 .NET SDK 启动 Activity Execution](/develop/dotnet/activities/execution)
+
+4. 在启动子 Workflow Execution 时可以提供任务队列名称：
+
+   这是可选的。
+   如果未提供，子 Workflow Execution 会从其父 Workflow Execution 继承任务队列名称。
+
+   - [如何使用 Go SDK 启动子 Workflow Execution](/develop/go/workflows/child-workflows)
+   - [如何使用 Java SDK 启动子 Workflow Execution](/develop/java/workflows/child-workflows)
+   - [如何使用 PHP SDK 启动子 Workflow Execution](/develop/php/workflows/continue-as-new)
+   - [如何使用 Python SDK 启动子 Workflow Execution](/develop/python/workflows/child-workflows)
+   - [如何使用 TypeScript SDK 启动子 Workflow Execution](/develop/typescript/workflows/child-workflows)
+   - [如何使用 .NET SDK 启动子 Workflow Execution](/develop/dotnet/workflows/child-workflows)
+
+5. 在创建 Nexus Endpoint 时可以提供任务队列名称。
+   Nexus Endpoint 将请求路由到目标任务队列。
+   Nexus Worker 轮询目标任务队列以处理 Nexus 任务，例如启动或取消 Nexus Operation。
+
+   - [如何使用 Go SDK 运行 Nexus Worker](/develop/go/nexus/feature-guide#register-a-nexus-service-in-a-worker)
+   - [如何使用 Java SDK 运行 Nexus Worker](/develop/java/nexus/feature-guide#register-a-nexus-service-in-a-worker)
+
+#### 任务排序
+
+任务队列可以通过添加分区来扩展。
+根据 [默认设置](/references/dynamic-configuration#service-level-rps-limits)，每个任务队列有 4 个分区。
+
+具有单个分区的任务队列几乎总是先进先出，极少数边缘情况除外。
+但是，使用单个分区会将您限制在低和中吞吐量用例。
+
+在具有多个分区的任务队列中，每个任务被分配到一个随机分区。
+一般来说，分区将充当 FIFO 队列，因此一旦任务队列积压，同步匹配（可立即分派的任务）率将下降到接近零，因为任务队列将首先从积压中分派任务（即异步匹配）。
+
+:::note
+
+本节是关于单个任务的排序，不适用于单个 Workflow Execution 中 Workflow Execution、Activity Execution 或 [事件](/workflow-execution/event#event) 的排序。
+Workflow Execution 中事件的顺序在写入该 Workflow Execution 的 [History](/workflow-execution/event#event-history) 后保证保持不变。
+
+:::

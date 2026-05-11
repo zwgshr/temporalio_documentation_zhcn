@@ -1,0 +1,263 @@
+---
+id: versioning
+title: 版本控制 - Python SDK
+sidebar_label: 版本控制
+description: 使用 Python SDK 的补丁和 Worker 版本控制 API 确保确定性 Temporal Workflow 执行并安全部署更新，适用于可扩展的长期运行 Workflows。
+slug: /develop/python/workflows/versioning
+toc_max_heading_level: 4
+keywords:
+  - best practices
+  - code sample
+  - deployment
+  - deployment safety
+  - deprecated patches
+  - how-to
+  - patching
+  - python
+  - python sdk
+  - version
+  - versioning
+  - workflow completion
+  - workflow history
+  - workflow transition
+tags:
+  - Workflows
+  - Versioning
+  - Patching
+  - Python SDK
+  - Temporal SDKs
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+由于 Temporal 中的 Workflow 执行可以运行很长时间——有时是几个月甚至几年——因此通常需要在特定 Workflow 执行进行中时对 Workflow 定义进行更改。
+
+Temporal Platform 要求 Workflow 代码是 [确定性的](/workflow-definition#deterministic-constraints)。如果您对 Workflow 代码进行了会导致重放时非确定性行为的更改，您需要使用我们的版本控制方法来优雅地更新正在运行的 Workflow。这仅适用于 Workflow 编排逻辑。API 调用和数据库查询等非确定性工作应放在 Activities 中，Temporal 会可靠地重试。
+
+通过版本控制，您可以修改 Workflow 定义，使新执行使用更新后的代码，而现有执行继续运行原始版本。
+您可以使用两种主要的版本控制方法：
+
+- [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)。Worker 版本控制功能允许您标记 Worker 并以版本化部署方式以编程方式推出它们，以便旧 Worker 运行旧代码路径，新 Worker 运行新代码路径。
+- [使用补丁进行版本控制](#patching)。此方法通过绑定到特定修订版的代码分支来应用代码更改。它将代码更改应用于新的 Workflow 执行，同时避免对进行中的 Workflow 执行造成破坏性更改。
+
+:::danger
+2025 年之前的实验性 Worker 版本控制方法的支持将于 2026 年 3 月从 Temporal Server 中移除。请参阅 [最新的 Worker 版本控制文档](/worker-versioning) 以获取指导。如有需要，您仍然可以参阅 [Worker 版本控制（旧版）](worker-versioning-legacy) 文档。
+:::
+
+## Worker 版本控制
+
+Temporal 的 [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning) 功能允许您标记 Worker 并以 Deployment Versions 方式以编程方式推出它们，以便旧 Worker 运行旧代码路径，新 Worker 运行新代码路径。这样，您可以将对 Workflow 固定到特定修订版，避免补丁的需要。
+
+## 使用补丁进行版本控制 {#patching}
+
+### 添加补丁
+
+补丁为特定更改定义了 Workflow 中的逻辑分支，类似于功能标志。
+它将代码更改应用于新的 Workflow 执行，同时避免对进行中的 Workflow 执行造成破坏性更改。
+当您想进行可能影响现有 Workflow 执行的实质性代码更改时，请创建补丁。请注意，无需补丁 [固定的 Workflows](/worker-versioning)。
+
+假设您有一个名为 `pre_patch_activity` 的初始 Workflow 版本：
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/version_your_workflows/workflow_1_initial_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from datetime import timedelta
+
+from temporalio import workflow
+
+with workflow.unsafe.imports_passed_through():
+    from activities import pre_patch_activity
+# ...
+@workflow.defn
+class MyWorkflow:
+    @workflow.run
+    async def run(self) -> None:
+        self._result = await workflow.execute_activity(
+            pre_patch_activity,
+            schedule_to_close_timeout=timedelta(minutes=5),
+        )
+```
+
+现在，您想更新代码以运行 `post_patch_activity`。这代表您期望的最终状态。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/version_your_workflows/workflow_4_patch_complete_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from datetime import timedelta
+
+from temporalio import workflow
+
+with workflow.unsafe.imports_passed_through():
+    from activities import post_patch_activity
+# ...
+@workflow.defn
+class MyWorkflow:
+    @workflow.run
+    async def run(self) -> None:
+        self._result = await workflow.execute_activity(
+            post_patch_activity,
+            schedule_to_close_timeout=timedelta(minutes=5),
+        )
+```
+
+问题是您不能直接部署 `post_patch_activity`，直到您确定没有更多使用 `pre_patch_activity` 代码创建的正在运行的 Workflow，否则很可能导致非确定性错误。
+相反，您需要部署 `post_patched_activity` 并使用 [patched](https://python.temporal.io/temporalio.workflow.html#patched) 函数来确定要执行哪个版本的代码。
+
+补丁是一个三步过程：
+
+1. 使用 `patched()` 函数插入任何新的更新代码。运行新的补丁代码以及旧代码。
+2. 删除旧代码并使用 `deprecate_patch()` 将特定补丁标记为已弃用。
+3. 一旦不再有先前版本代码的开放 Workflow 执行，删除 `deprecate_patch()`。
+   让我们按顺序完成这个过程。
+
+### 补丁新代码 {#using-patched-for-workflow-history-markers}
+
+使用 `patched` 会向 Workflow 历史中插入一个标记。
+在重放期间，如果 Worker 遇到带有该标记的历史，当 Workflow 代码不产生相同的补丁标记时（在这种情况下是 `my-patch`），它将使 Workflow 任务失败。
+这确保您可以安全地将 `post_patch_activity` 代码作为"功能标志"与原始版本（`pre_patch_activity`）一起部署。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/version_your_workflows/workflow_2_patched_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+@workflow.defn
+class MyWorkflow:
+    @workflow.run
+    async def run(self) -> None:
+        if workflow.patched("my-patch"):
+            self._result = await workflow.execute_activity(
+                post_patch_activity,
+                schedule_to_close_timeout=timedelta(minutes=5),
+            )
+        else:
+            self._result = await workflow.execute_activity(
+                pre_patch_activity,
+                schedule_to_close_timeout=timedelta(minutes=5),
+            )
+```
+
+### 弃用补丁 {#deprecated-patches}
+
+在确保使用 `pre_patch_activity` 代码启动的 Workflow 已离开保留期后，您可以 [弃用补丁](https://python.temporal.io/temporalio.workflow.html#deprecate_patch)。
+
+一旦您的 Workflow 不再运行补丁前代码路径，您可以部署带有 `deprecate_patch()` 的代码。
+这些 Worker 将运行最新版本的 Workflow 代码，不再需要补丁。
+弃用的补丁作为补丁过程最后阶段与不再有补丁的最终状态之间的桥梁。它们的工作方式与常规补丁类似，向 Workflow 历史添加标记。但是，当 Workflow 代码不产生该标记时，此标记不会导致重放失败。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/version_your_workflows/workflow_3_patch_deprecated_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+@workflow.defn
+class MyWorkflow:
+    @workflow.run
+    async def run(self) -> None:
+        workflow.deprecate_patch("my-patch")
+        self._result = await workflow.execute_activity(
+            post_patch_activity,
+            schedule_to_close_timeout=timedelta(minutes=5),
+        )
+```
+
+### 删除补丁 {#deploy-new-code}
+
+一旦您的预补丁 Workflow 离开保留期，您就可以安全地部署不再使用 `patched()` 或 `deprecate_patch()` 调用的 Worker：
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/version_your_workflows/workflow_4_patch_complete_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+@workflow.defn
+class MyWorkflow:
+    @workflow.run
+    async def run(self) -> None:
+        self._result = await workflow.execute_activity(
+            post_patch_activity,
+            schedule_to_close_timeout=timedelta(minutes=5),
+        )
+```
+
+补丁允许您对正在运行的 Workflow 进行更改。
+这是一种在不引入非确定性错误的情况下引入兼容更改的强大方法。
+
+### 补丁函数的详细说明
+
+此视频概述了 `patched()` 函数的工作原理：
+
+<div style={{ position: "relative", paddingBottom: "56.25%", height: 0 }}>
+  <iframe
+    src="https://www.youtube.com/embed/videoseries?list=PLytZkHFJwKUdfxFQnuo0Fson0QM0VL9hL"
+    style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%" }}
+    frameBorder="0"
+    allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+    allowFullScreen>
+  </iframe>
+</div>
+<br/>
+有关更深入的解释，请参阅 [补丁](/patching) 百科全书条目。
+
+### Workflow 切换
+
+要理解为什么补丁有用，演示整个 Workflow 的切换会很有帮助。
+
+由于不兼容的更改仅影响相同类型的开放 Workflow 执行，您可以通过创建全新的 Workflow 来避免确定性错误（进行更改时）。
+为此，您可以复制 Workflow 定义函数，赋予不同的名称，并向 Worker 注册这两个名称。
+
+例如，您可以将 `PizzaWorkflow` 复制为 `PizzaWorkflowV2`：
+
+```python
+@workflow.defn(name="PizzaWorkflow")
+class PizzaWorkflow:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        # 此函数包含原始代码
+
+@workflow.defn(name="PizzaWorkflowV2")
+class PizzaWorkflowV2:
+    @workflow.run
+    async def run(self, name: str) -> str:
+        # 此函数包含更新后的代码
+```
+
+然后您需要更新 Worker 配置和其他标识符字符串，以注册这两个 Workflow 类型：
+
+```python
+worker = Worker(
+    client,
+    task_queue="your-task-queue",
+    workflows=[PizzaWorkflow, PizzaWorkflowV2],
+)
+```
+
+这种方法的缺点是它需要您复制代码并更新用于启动 Workflow 的任何命令。
+随着时间的推移，这可能变得不切实际。
+这种方法也不提供对任何仍在运行的 Workflow 进行版本控制的方法——它本质上是只是一个切换，不像补丁。
+
+### 测试 Workflow 的重放安全性
+
+要确定您的 Workflow 是否需要补丁，或已成功补丁，您应该结合 [重放测试](/develop/python/best-practices/testing-suite#replay)。

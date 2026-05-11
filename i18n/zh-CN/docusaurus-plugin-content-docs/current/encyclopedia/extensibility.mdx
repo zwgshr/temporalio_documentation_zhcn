@@ -1,0 +1,22 @@
+---
+id: extensibility
+title: 可扩展性
+sidebar_label: 可扩展性
+description: Temporal 提供了多种机制来增强工作流和活动的功能，包括数据转换、上下文传播、拦截器和插件。
+toc_max_heading_level: 4
+keywords:
+  - extensibility
+  - interceptors
+  - context propagation
+  - data conversion
+  - plugins
+tags:
+  - Concepts
+---
+
+Temporal 提供了多种机制来增强工作流和活动的功能。这些允许您自定义数据如何被序列化、如何在执行边界之间传播元数据，以及如何注入横切行为（如追踪和日志记录）。
+
+- [数据转换](/dataconversion) - 自定义参数和返回值的序列化、压缩或加密方式
+- [上下文传播](/encyclopedia/context-propagation) - 在工作流、活动和子工作流边界之间传递自定义元数据（追踪 ID、租户 ID、auth 令牌）
+- [拦截器](/encyclopedia/interceptors) - 在 SDK 操作之前和之后添加横切行为（可观测性、授权、头操作）
+- [插件](/encyclopedia/plugins) - 将拦截器、上下文传播器、数据转换器和内置定义捆绑到可重用的包中

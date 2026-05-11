@@ -1,0 +1,228 @@
+---
+id: web-ui-environment-variables
+title: Temporal Web UI 环境变量参考
+sidebar_label: Web UI 环境变量
+description:
+  在 Docker 中使用环境变量动态配置 Temporal Web UI，包括 TEMPORAL_ADDRESS、
+  认证、TLS、OpenAPI 等设置。
+toc_max_heading_level: 4
+keywords:
+  - docker
+  - reference
+  - ui server
+  - webui
+tags:
+  - Reference
+  - Temporal Web UI
+---
+
+你可以使用环境变量动态更改 Temporal Web UI 的配置。
+
+这些可以在许多环境中使用，例如 Docker。例如：
+
+```
+docker run\
+-e TEMPORAL_ADDRESS=127.0.0.1:7233\
+-e TEMPORAL_UI_PORT=8080\
+-e TEMPORAL_UI_PUBLIC_PATH=path/to/webui\
+-e TEMPORAL_UI_ENABLED=true\
+-e TEMPORAL_CLOUD_UI=false\
+-e TEMPORAL_DEFAULT_NAMESPACE=default\
+-e TEMPORAL_FEEDBACK_URL=https://feedback.here\
+-e TEMPORAL_CONFIG_REFRESH_INTERVAL=0s\
+-e TEMPORAL_SHOW_TEMPORAL_SYSTEM_NAMESPACE=false\
+-e TEMPORAL_DISABLE_WRITE_ACTIONS=false\
+-e TEMPORAL_AUTH_ENABLED=true\
+-e TEMPORAL_AUTH_TYPE=oidc\
+-e TEMPORAL_AUTH_PROVIDER_URL=https://accounts.google.com\
+-e TEMPORAL_AUTH_ISSUER_URL=https://accounts.google.com\
+-e TEMPORAL_AUTH_CLIENT_ID=xxxxx-xxxx.apps.googleusercontent.com\
+-e TEMPORAL_AUTH_CLIENT_SECRET=xxxxxxxxxxxxxxx\
+-e TEMPORAL_AUTH_CALLBACK_URL=https://xxxx.com:8080/auth/sso/callback\
+-e TEMPORAL_AUTH_SCOPES=openid,email,profile\
+-e TEMPORAL_TLS_CA=../ca.cert\
+-e TEMPORAL_TLS_CERT=../cluster.pem\
+-e TEMPORAL_TLS_KEY=../cluster.key\
+-e TEMPORAL_TLS_ENABLE_HOST_VERIFICATION=true\
+-e TEMPORAL_TLS_SERVER_NAME=tls-server\
+-e TEMPORAL_CODEC_ENDPOINT=https://codec.server\
+-e TEMPORAL_CODEC_PASS_ACCESS_TOKEN=false\
+-e TEMPORAL_CODEC_INCLUDE_CREDENTIALS=false\
+-e TEMPORAL_HIDE_LOGS=false\
+temporalio/ui:<tag>
+```
+
+环境变量定义在
+[UI server 配置模板文件](https://github.com/temporalio/ui-server/blob/main/config/docker.yaml) 中，
+并在下面详细描述。
+
+## `TEMPORAL_ADDRESS`
+
+Temporal Cluster 的 [前端服务](/temporal-service/temporal-server#frontend-service) 地址。此
+变量可以在 [基础配置文件中](/references/web-ui-configuration#temporalgrpcaddress) 使用
+`temporalGrpcAddress` 设置。
+
+设置其他环境变量需要此变量。
+
+## `TEMPORAL_UI_PORT`
+
+Temporal WebUI Server 和 HTTP API 使用的端口。
+
+`TEMPORAL_OPENAPI_ENABLED` 和所有与 auth 相关的设置需要此变量才能正常工作。
+
+## `TEMPORAL_UI_PUBLIC_PATH`
+
+存储诸如 "" 或 "/custom-path" 之类的值，允许从子路径提供 UI。
+
+## `TEMPORAL_UI_ENABLED`
+
+为 Temporal Cluster 启用或禁用 [浏览器 UI](/references/web-ui-configuration#enableui)。
+
+启用浏览器 UI 允许从 Web 浏览器访问 Server。如果禁用，服务器无法在 Web 上查看，
+但 UI server API 仍可用于调用。
+
+## `TEMPORAL_CLOUD_UI`
+
+如果启用，使用 Temporal Cloud 的备用 UI。
+
+## `TEMPORAL_DEFAULT_NAMESPACE`
+
+Web UI 首先打开的默认 [命名空间](/namespaces)。
+
+## `TEMPORAL_FEEDBACK_URL`
+
+用户点击 UI 中的 Feedback 按钮时定向到的 URL。
+
+如果未指定，此变量默认为 UI 的 GitHub Issue 页面。
+
+## `TEMPORAL_CONFIG_REFRESH_INTERVAL`
+
+确定 UI Server 读取配置文件获取新值的频率。
+
+## `TEMPORAL_SHOW_TEMPORAL_SYSTEM_NAMESPACE`
+
+如果启用，在 Web UI 中显示处理内部 Temporal Workflows 的 System Namespace。
+
+## `TEMPORAL_DISABLE_WRITE_ACTIONS`
+
+禁用 UI 中允许用户修改 Workflows 或 Activities 的任何按钮。
+
+## `TEMPORAL_AUTH_ENABLED`
+
+启用或禁用 Web UI 认证和授权方法。
+
+启用后，Web UI 将使用
+[UI 配置文件](/references/web-ui-configuration#auth) 中的提供者信息来验证用户身份。
+
+所有与 auth 相关的变量可以在 `TEMPORAL_AUTH_ENABLED` 设置为 "true" 时定义。禁用该变量将
+保留给定值。
+
+## `TEMPORAL_AUTH_TYPE`
+
+指定认证类型。默认为 `oidc`。
+
+## `TEMPORAL_AUTH_PROVIDER_URL`
+
+用于认证和授权的 .well-known IDP 发现 URL。
+
+这可以在 UI server 配置中设置为 [auth](/references/web-ui-configuration#auth)。
+
+## `TEMPORAL_AUTH_ISSUER_URL`
+
+认证或授权颁发者的 URL。
+
+仅在颁发者与 auth 提供者 URL 不同时才需要此值。
+
+## `TEMPORAL_AUTH_CLIENT_ID`
+
+用于认证或授权的客户端 ID。
+
+此值是必需参数。
+
+## `TEMPORAL_AUTH_CLIENT_SECRET`
+
+用于认证和授权的客户端密钥。
+
+客户端密钥由 oAuth Client 用于认证。
+
+## `TEMPORAL_AUTH_CALLBACK_URL`
+
+Temporal 用于认证和授权的回调 URL。
+
+回调 URL 由 IDP 在用户完成在 IDP 中的认证后调用。
+
+## `TEMPORAL_AUTH_SCOPES`
+
+指定 auth 的作用域集合。通常，这是 `openid`、`profile`、`email`。
+
+## `TEMPORAL_TLS_CA`
+
+传输层安全性 (TLS) 证书颁发机构文件的路径。
+
+为了 [为服务器配置 TLS](/references/web-ui-configuration#tls)，你需要由可信证书颁发机构颁发的 CA 证书。设置此变量以正确定位和使用该文件。
+
+## `TEMPORAL_TLS_CERT`
+
+传输层安全性 (TLS) 证书的路径。
+
+为了 [为服务器配置 TLS](/references/web-ui-configuration#tls)，你需要自签名
+证书。设置路径以允许环境定位和使用证书。
+
+## `TEMPORAL_TLS_KEY`
+
+传输层安全性 (TLS) [密钥文件](/references/web-ui-configuration#tls) 的路径。
+
+密钥文件用于为加密和签名创建私钥和公钥。这些密钥一起用于创建
+证书。
+
+## `TEMPORAL_TLS_CA_DATA`
+
+存储 TLS CA 文件的数据。
+
+此变量可以代替为 `TEMPORAL_TLS_CA` 提供路径来使用。
+
+## `TEMPORAL_TLS_CERT_DATA`
+
+存储 TLS 证书文件的数据。
+
+此变量可以代替为 `TEMPORAL_TLS_CERT` 提供路径来使用。
+
+## `TEMPORAL_TLS_KEY_DATA`
+
+存储 TLS 密钥文件的数据。
+
+此变量可以代替为 `TEMPORAL_TLS_KEY` 提供路径来使用。
+
+## `TEMPORAL_TLS_ENABLE_HOST_VERIFICATION`
+
+启用或禁用 [传输层安全性 (TLS) 主机验证](/references/web-ui-configuration#tls)。
+
+启用后，TLS 会检查主机服务器以确保文件被发送和接收自正确的 URL。
+
+## `TEMPORAL_TLS_SERVER_NAME`
+
+在其上操作 [传输层安全性 (TLS) 协议](/references/web-ui-configuration#tls) 的服务器。
+
+TLS 允许当前服务器将加密文件传输到其他 URL 而无需透露自身。因此，
+TLS 充当中间服务器。
+
+## `TEMPORAL_CODEC_ENDPOINT`
+
+如果配置了 [Codec Server](/codec-server)，则为端点。
+
+## `TEMPORAL_CODEC_PASS_ACCESS_TOKEN`
+
+指定是否在带有 Codec Server 的请求中发送 JWT 访问令牌作为 'authorization' header。
+
+## `TEMPORAL_CODEC_INCLUDE_CREDENTIALS`
+
+指定是否随 Codec Server 请求包含凭证。
+
+## `TEMPORAL_FORWARD_HEADERS`
+
+将指定的 HTTP headers 从 HTTP API 请求转发到 Temporal gRPC 后端。这是一个逗号分隔的
+要转发的 HTTP headers 列表。
+
+## `TEMPORAL_HIDE_LOGS`
+
+如果启用，不打印来自 Temporal Service 的日志。

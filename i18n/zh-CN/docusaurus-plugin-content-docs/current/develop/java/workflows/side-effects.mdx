@@ -1,0 +1,84 @@
+---
+id: side-effects
+title: 副作用 - Java SDK
+sidebar_label: 副作用
+slug: /develop/java/workflows/side-effects
+toc_max_heading_level: 2
+keywords:
+  - side-effects
+tags:
+  - Side-effects
+  - Java SDK
+  - Temporal SDKs
+description: Workflow中的副作用用于执行非确定性代码（如生成UUID）。结果保存在Workflow Event History中，以便在重放时保持一致性而无需重新执行。
+---
+
+## 副作用 {#side-effects}
+
+副作用用于执行非确定性代码，例如生成UUID或随机数，而不会影响Workflow的确定性。
+这是通过将副作用的非确定性结果存储到Workflow [Event History](/workflow-execution/event#event-history)中实现的。
+
+副作用在Replay期间不会重新执行。相反，它从Workflow Execution Event History返回记录的结果。
+
+副作用不应该失败。从副作用抛出的异常会导致当前Workflow Task失败并重试。
+
+也可以使用Activity或Local Activity来代替副作用，因为它的结果也保存在Workflow Execution History中。
+
+:::note
+
+您不应该在副作用函数内部修改Workflow状态，因为它在Replay期间不会重新执行。副作用函数应用于返回值。
+
+:::
+
+要在Java中使用副作用，请在Workflow Execution中设置[`sideEffect()`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#sideEffect(java.lang.Class,io.temporal.workflow.Functions.Func))函数并返回非确定性代码。
+
+```java
+int random = Workflow.sideEffect(Integer.class, () -> random.nextInt(100));
+if random < 50 {
+       ....
+} else {
+       ....
+}
+```
+
+这是另一个使用`sideEffect()`的示例。
+
+```java
+// implementation of the @WorkflowMethod
+public void execute() {
+    int randomInt = Workflow.sideEffect( int.class, () -> {
+        Random random = new SecureRandom();
+        return random.nextInt();
+    });
+
+    String userHome = Workflow.sideEffect(String.class, () -> System.getenv("USER_HOME"));
+
+    if(randomInt % 2 == 0) {
+        // ...
+    } else {
+        // ...
+    }
+}
+```
+
+Java还提供了一种确定性方法来生成随机数或随机UUID。
+
+要使用确定性方法生成随机数，请使用[`newRandom()`](https://javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#newRandom)。
+
+```java
+// implementation of the @WorkflowMethod
+public void execute() {
+    int randomInt = Workflow.newRandom().nextInt();
+    // ...
+}
+```
+
+要使用确定性方法生成随机UUID，请使用[`randomUUID()`](https://www.javadoc.io/static/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#newRandom())。
+
+```java
+// implementation of the @WorkflowMethod
+public void execute() {
+    String randomUUID = Workflow.randomUUID().toString();
+    // ...
+}
+```

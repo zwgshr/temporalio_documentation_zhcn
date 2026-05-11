@@ -1,0 +1,26 @@
+---
+id: index
+title: 无服务器 Workers - TypeScript SDK
+sidebar_label: 无服务器 Workers
+description: 使用 TypeScript SDK 编写在无服务器计算上运行的 Temporal Workers。
+slug: /develop/typescript/workers/serverless-workers
+toc_max_heading_level: 4
+keywords:
+  - serverless
+  - typescript sdk
+  - worker
+tags:
+  - Workers
+  - TypeScript SDK
+  - Serverless
+---
+
+无服务器 Workers 在临时的按需计算上运行，而不是长期运行的进程。
+当任务到达时，Temporal 调用 Worker，工作完成时 Worker 关闭。
+
+有关无服务器 Workers 工作原理的概述，请参阅[无服务器 Workers](/serverless-workers)。
+有关端到端部署指南，请参阅[部署无服务器 Worker](/production-deployment/worker-deployments/serverless-workers)。
+
+## 支持的提供商
+
+- [**AWS Lambda**](/develop/typescript/workers/serverless-workers/aws-lambda) - 使用 `@temporalio/lambda-worker` 包将 Worker 作为 Lambda 函数运行。涵盖设置、配置、Lambda 调整默认值和可观测性。

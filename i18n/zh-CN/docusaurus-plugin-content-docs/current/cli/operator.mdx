@@ -1,0 +1,541 @@
+---
+id: operator
+title: Temporal CLI operator 命令参考
+sidebar_label: operator
+description: Temporal 中的 Operator 命令允许使用特定子命令对 Namespace、Search Attribute、Cluster 和 Nexus Endpoint 执行操作。使用 "temporal operator [command] [subcommand] [options]" 执行。
+toc_max_heading_level: 4
+keywords:
+  - cli reference
+  - cluster
+  - cluster health
+  - cluster list
+  - cluster remove
+  - cluster upsert
+  - command-line-interface-cli
+  - describe
+  - namespace
+  - namespace create
+  - namespace delete
+  - namespace describe
+  - namespace list
+  - nexus
+  - nexus endpoint
+  - nexus endpoint create
+  - nexus endpoint delete
+  - nexus endpoint get
+  - nexus endpoint list
+  - nexus endpoint update
+  - operator
+  - search attribute
+  - search attribute create
+  - search attribute list
+  - search attribute remove
+  - system
+  - temporal cli
+  - update
+tags:
+  - Temporal CLI
+---
+
+{/* NOTE: This is an auto-generated file. Any edit to this file will be overwritten.
+This file is generated from https://github.com/temporalio/cli/blob/main/internal/commandsgen/commands.yml via internal/cmd/gen-docs */}
+
+本页面提供 `temporal` CLI `operator` 命令的参考。每个子命令标题中的表格展示了适用于该子命令的标志。有关可与每个子命令一起使用的全局标志，请参阅[全局标志](#global-flags)。
+
+## cluster
+
+对 Temporal Service（也称为 Cluster）执行 operator 操作。
+
+```
+temporal operator cluster [subcommand] [options]
+```
+
+例如检查 Service/Cluster 健康状况：
+
+```
+temporal operator cluster health
+```
+
+### describe
+
+查看 Temporal Cluster（Service）的信息，包括 Cluster 名称、持久化存储和可见性存储。添加 `--detail` 获取更多信息：
+
+```
+temporal operator cluster describe [--detail]
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--detail` | 否 | **bool** 显示历史分片计数和 Cluster/Service 版本信息。 |
+
+### health
+
+查看 Temporal Service 的健康信息：
+
+```
+temporal operator cluster health
+```
+
+使用[全局标志](#global-flags)自定义与此命令的 Temporal Service 连接。
+
+### list
+
+打印注册到本地 Service 的远程 Temporal Cluster（Service）列表。报告详情包括 Cluster 的名称、ID、地址、历史分片计数、故障转移版本和可用性：
+
+```
+temporal operator cluster list [--limit max-count]
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--limit` | 否 | **int** 显示的 Cluster 最大数量。 |
+
+### remove
+
+从本地 Service 中删除已注册的远程 Temporal Cluster（Service）。
+
+```
+temporal operator cluster remove \
+    --name YourClusterName
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--name` | 是 | **string** Cluster/Service 名称。 |
+
+### system
+
+显示 Temporal Cluster（Service）的 Temporal Server 信息：Server 版本、调度支持等。此信息有助于诊断 Temporal Server 问题。
+
+该命令默认为本地 Service。否则，使用 `--frontend-address` 选项指定 Cluster（Service）端点：
+
+```
+temporal operator cluster system \
+    --frontend-address "YourRemoteEndpoint:YourRemotePort"
+```
+
+使用[全局标志](#global-flags)自定义与此命令的 Temporal Service 连接。
+
+### upsert
+
+添加、删除或更新已注册的（"远程"）Temporal Cluster（Service）。
+
+```
+temporal operator cluster upsert [options]
+```
+
+例如：
+
+```
+temporal operator cluster upsert \
+    --frontend-address "YourRemoteEndpoint:YourRemotePort" \
+    --enable-connection false
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--enable-connection` | 否 | **bool** 将连接设置为"已启用"。 |
+| `--enable-replication` | 否 | **bool** 将复制设置为"已启用"。 |
+| `--frontend-address` | 是 | **string** 远程端点。 |
+
+## namespace
+
+管理 Temporal Cluster（Service）Namespace：
+
+```
+temporal operator namespace [command] [command options]
+```
+
+例如：
+
+```
+temporal operator namespace create \
+    --namespace YourNewNamespaceName
+```
+
+### create
+
+在 Temporal Service 上创建新的 Namespace：
+
+```
+temporal operator namespace create \
+    --namespace YourNewNamespaceName \
+    [options]
+```
+
+创建具有多区域数据复制的 Namespace：
+
+```
+temporal operator namespace create \
+    --global \
+    --namespace YourNewNamespaceName
+```
+
+根据需要配置保留期和可见性归档状态等设置。例如，可以在单独的 URI 上设置可见性归档：
+
+```
+temporal operator namespace create \
+    --retention 5d \
+    --visibility-archival-state enabled \
+    --visibility-uri YourURI \
+    --namespace YourNewNamespaceName
+```
+
+注意：一旦启用，归档状态的 URI 值无法更改。
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--active-cluster` | 否 | **string** 活跃 Cluster（Service）名称。 |
+| `--cluster` | 否 | **string[]** 用于 Namespace 创建的 Cluster（Service）名称。可以多次传递。 |
+| `--data` | 否 | **string[]** Namespace 数据，格式为 `KEY=VALUE` 对。键必须是标识符，值必须是 JSON 值。例如：`YourKey={"your": "value"}` 可以多次传递。 |
+| `--description` | 否 | **string** Namespace 描述。 |
+| `--email` | 否 | **string** 所有者邮箱。 |
+| `--global` | 否 | **bool** 启用多区域数据复制。 |
+| `--history-archival-state` | 否 | **string-enum** 历史归档状态。可接受的值：disabled、enabled。 |
+| `--history-uri` | 否 | **string** 将历史归档到此 `URI`。一旦启用，无法更改。 |
+| `--retention` | 否 | **duration** 保留关闭的 Workflow 然后删除之前的时间。 |
+| `--visibility-archival-state` | 否 | **string-enum** 可见性归档状态。可接受的值：disabled、enabled。 |
+| `--visibility-uri` | 否 | **string** 将可见性数据归档到此 `URI`。一旦启用，无法更改。 |
+
+### delete
+
+从 Service 中删除 Namespace。
+
+```
+temporal operator namespace delete [options]
+```
+
+例如：
+
+```
+temporal operator namespace delete \
+    --namespace YourNamespaceName
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--yes`，`-y` | 否 | **bool** 在删除前请求确认。 |
+
+### describe
+
+提供由其 ID 或名称识别的 Namespace 的详细信息：
+
+```
+temporal operator namespace describe \
+    --namespace-id YourNamespaceId
+```
+
+或
+
+```
+temporal operator namespace describe \
+    --namespace YourNamespaceName
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--namespace-id` | 否 | **string** Namespace ID。 |
+
+### list
+
+显示 Service 上所有 Namespace 的详细列表：
+
+```
+temporal operator namespace list
+```
+
+使用[全局标志](#global-flags)自定义与此命令的 Temporal Service 连接。
+
+### update
+
+使用你指定的属性更新 Namespace。
+
+```
+temporal operator namespace update [options]
+```
+
+分配 Namespace 的活跃 Cluster（Service）：
+
+```
+temporal operator namespace update \
+    --namespace YourNamespaceName \
+    --active-cluster NewActiveCluster
+```
+
+提升 Namespace 以进行多区域数据复制：
+
+```
+temporal operator namespace update \
+    --namespace YourNamespaceName \
+    --promote-global
+```
+
+你可以更新以前启用或禁用的归档。注意：一旦启用，归档状态的 URI 值无法更改。
+
+```
+temporal operator namespace update \
+    --namespace YourNamespaceName \
+    --history-archival-state enabled \
+    --visibility-archival-state disabled
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--active-cluster` | 否 | **string** 活跃 Cluster（Service）名称。 |
+| `--cluster` | 否 | **string[]** Cluster（Service）名称。 |
+| `--data` | 否 | **string[]** Namespace 数据，格式为 `KEY=VALUE` 对。键必须是标识符，值必须是 JSON 值。例如：`YourKey={"your": "value"}` 可以多次传递。 |
+| `--description` | 否 | **string** Namespace 描述。 |
+| `--email` | 否 | **string** 所有者邮箱。 |
+| `--history-archival-state` | 否 | **string-enum** 历史归档状态。可接受的值：disabled、enabled。 |
+| `--history-uri` | 否 | **string** 将历史归档到此 `URI`。一旦启用，无法更改。 |
+| `--promote-global` | 否 | **bool** 启用多区域数据复制。 |
+| `--replication-state` | 否 | **string-enum** 复制状态。可接受的值：normal、handover。 |
+| `--retention` | 否 | **duration** 关闭的 Workflow 在删除之前保留的时间长度。 |
+| `--visibility-archival-state` | 否 | **string-enum** 可见性归档状态。可接受的值：disabled、enabled。 |
+| `--visibility-uri` | 否 | **string** 将可见性数据归档到此 `URI`。一旦启用，无法更改。 |
+
+## nexus
+
+这些命令管理 Nexus 资源。
+
+Nexus 命令遵循以下语法：
+
+```
+temporal operator nexus [command] [subcommand] [options]
+```
+
+### endpoint
+
+这些命令管理 Nexus Endpoint。
+
+Nexus Endpoint 命令遵循以下语法：
+
+```
+temporal operator nexus endpoint [command] [options]
+```
+
+#### create
+
+在 Server 上创建 Nexus Endpoint。
+
+Nexus Endpoint 名称用于在 Workflow 代码中调用 Nexus Operation。
+端点目标可以是 Worker，此时必须同时提供 `--target-namespace` 和 `--target-task-queue`，
+或者是外部 URL，此时必须提供 `--target-url`。
+
+如果已存在同名的 Endpoint，此命令将失败。
+
+```
+temporal operator nexus endpoint create \
+  --name your-endpoint \
+  --target-namespace your-namespace \
+  --target-task-queue your-task-queue \
+  --description-file DESCRIPTION.md
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--description` | 否 | **string** Nexus Endpoint 描述。你可以在 Nexus Endpoint 描述中使用 Markdown 格式。 |
+| `--description-file` | 否 | **string** Nexus Endpoint 描述文件的路径。描述文件的内容可以使用 Markdown 格式。 |
+| `--name` | 是 | **string** Endpoint 名称。 |
+| `--target-namespace` | 否 | **string** 处理程序 Worker 轮询 Nexus 任务的 Namespace。 |
+| `--target-task-queue` | 否 | **string** 处理程序 Worker 轮询 Nexus 任务的 Task Queue。 |
+| `--target-url` | 否 | **string** 接收转发的 Nexus 请求的外部 Nexus Endpoint。可作为 `--target-namespace` 和 `--target-task-queue` 的替代方案。_(实验性)_ |
+
+#### delete
+
+从 Server 上删除 Nexus Endpoint。
+
+```
+temporal operator nexus endpoint delete --name your-endpoint
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--name` | 是 | **string** Endpoint 名称。 |
+
+#### get
+
+从 Server 获取按名称命名的 Nexus Endpoint。
+
+```
+temporal operator nexus endpoint get --name your-endpoint
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--name` | 是 | **string** Endpoint 名称。 |
+
+#### list
+
+列出 Server 上的所有 Nexus Endpoint。
+
+```
+temporal operator nexus endpoint list
+```
+
+使用[全局标志](#global-flags)自定义与此命令的 Temporal Service 连接。
+
+#### update
+
+更新 Server 上现有的 Nexus Endpoint。
+
+Nexus Endpoint 名称用于在 Workflow 代码中调用 Nexus Operation。
+端点目标可以是 Worker，此时必须同时提供 `--target-namespace` 和 `--target-task-queue`，
+或者是外部 URL，此时必须提供 `--target-url`。
+
+Endpoint 是被修补的；未提供标志的现有字段将保持原样。
+
+仅更新目标任务队列：
+
+```
+temporal operator nexus endpoint update \
+  --name your-endpoint \
+  --target-task-queue your-other-queue
+```
+
+仅更新描述：
+
+```
+temporal operator nexus endpoint update \
+  --name your-endpoint \
+  --description-file DESCRIPTION.md
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--description` | 否 | **string** Nexus Endpoint 描述。你可以在 Nexus Endpoint 描述中使用 Markdown 格式。 |
+| `--description-file` | 否 | **string** Nexus Endpoint 描述文件的路径。描述文件的内容可以使用 Markdown 格式。 |
+| `--name` | 是 | **string** Endpoint 名称。 |
+| `--target-namespace` | 否 | **string** 处理程序 Worker 轮询 Nexus 任务的 Namespace。 |
+| `--target-task-queue` | 否 | **string** 处理程序 Worker 轮询 Nexus 任务的 Task Queue。 |
+| `--target-url` | 否 | **string** 接收转发的 Nexus 请求的外部 Nexus Endpoint。可作为 `--target-namespace` 和 `--target-task-queue` 的替代方案。_(实验性)_ |
+| `--unset-description` | 否 | **bool** 取消设置描述。 |
+
+## search-attribute
+
+创建、列出或删除存储在 Workflow 执行的元数据中的 Search Attribute 字段：
+
+```
+temporal operator search-attribute create \
+    --name YourAttributeName \
+    --type Keyword
+```
+
+支持的类型包括：Text、Keyword、Int、Double、Bool、Datetime 和 KeywordList。
+
+如果你希望删除 Search Attribute，请通过 https://support.temporal.io 联系支持。
+
+### create
+
+添加一个或多个自定义 Search Attribute：
+
+```
+temporal operator search-attribute create \
+    --name YourAttributeName \
+    --type Keyword
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--name` | 是 | **string[]** Search Attribute 名称。 |
+| `--type` | 是 | **string-enum[]** Search Attribute 类型。可接受的值：Text、Keyword、Int、Double、Bool、Datetime、KeywordList。 |
+
+### list
+
+显示可分配或与 Workflow Query 一起使用的活动 Search Attribute 列表。你可以管理此列表并根据需要添加属性：
+
+```
+temporal operator search-attribute list
+```
+
+使用[全局标志](#global-flags)自定义与此命令的 Temporal Service 连接。
+
+### remove
+
+从可分配或与 Workflow Query 一起使用的选项中删除自定义 Search Attribute。
+
+```
+temporal operator search-attribute remove \
+    --name YourAttributeName
+```
+
+不确认删除：
+
+```
+temporal operator search-attribute remove \
+    --name YourAttributeName \
+    --yes
+```
+
+使用以下选项更改此命令的行为。你也可以使用适用于所有子命令的[全局标志](#global-flags)。
+
+| 标志 | 必填 | 描述 |
+|------|----------|-------------|
+| `--name` | 是 | **string[]** Search Attribute 名称。 |
+| `--yes`，`-y` | 否 | **bool** 不要提示确认删除。 |
+
+## 全局标志
+
+以下选项可用于任何命令。
+
+| 标志 | 必填 | 描述 | 默认值 |
+|------|----------|-------------|--------|
+| `--address` | 否 | **string** Temporal Service gRPC 端点。 | `localhost:7233` |
+| `--api-key` | 否 | **string** 请求的 API 密钥。 |  |
+| `--client-authority` | 否 | **string** Temporal gRPC 客户端 :authority 伪头。 |  |
+| `--client-connect-timeout` | 否 | **duration** 客户端连接超时。0s 表示无超时。 |  |
+| `--codec-auth` | 否 | **string** Codec Server 请求的授权头。 |  |
+| `--codec-endpoint` | 否 | **string** 远程 Codec Server 端点。 |  |
+| `--codec-header` | 否 | **string[]** 发送到编解码器服务器的 HTTP 头。格式为 `KEY=VALUE` 对。可以多次传递以设置多个头。 |  |
+| `--color` | 否 | **string-enum** 输出着色。可接受的值：always、never、auto。 | `auto` |
+| `--command-timeout` | 否 | **duration** 命令执行超时。0s 表示无超时。 |  |
+| `--config-file` | 否 | **string** 读取 TOML 配置的文件路径，默认为 `$CONFIG_PATH/temporalio/temporal.toml`，其中 `$CONFIG_PATH` 在 Unix 上定义为 `$HOME/.config`，在 macOS 上定义为 `$HOME/Library/Application Support`，在 Windows 上定义为 `%AppData%。 |  |
+| `--disable-config-env` | 否 | **bool** 如果设置，则禁用从环境变量加载环境配置。 |  |
+| `--disable-config-file` | 否 | **bool** 如果设置，则禁用从配置文件加载环境配置。 |  |
+| `--env` | 否 | **string** 活动环境名称（`ENV`）。 | `default` |
+| `--env-file` | 否 | **string** 环境设置文件的路径。默认为 `$HOME/.config/temporalio/temporal.yaml`。 |  |
+| `--grpc-meta` | 否 | **string[]** 请求的 HTTP 头。格式为 `KEY=VALUE` 对。可以多次传递以设置多个头。也可以通过环境变量 `TEMPORAL_GRPC_META_[name]` 提供。 |  |
+| `--identity` | 否 | **string** 提交此请求的用户或客户端的身份。默认为 "temporal-cli:$USER@$HOST"。 |  |
+| `--log-format` | 否 | **string-enum** 日志格式。可接受的值：text、json。 | `text` |
+| `--log-level` | 否 | **string-enum** 日志级别。对于大多数命令默认为 "never"，对于 "server start-dev" 默认为 "warn"。可接受的值：debug、info、warn、error、never。 | `never` |
+| `--namespace`，`-n` | 否 | **string** Temporal Service Namespace。 | `default` |
+| `--no-json-shorthand-payloads` | 否 | **bool** 原始 payload 输出，即使使用了 JSON 选项。 |  |
+| `--output`，`-o` | 否 | **string-enum** 非日志数据输出格式。可接受的值：text、json、jsonl、none。 | `text` |
+| `--profile` | 否 | **string** 用于配置文件的配置文件。 |  |
+| `--time-format` | 否 | **string-enum** 时间格式。可接受的值：relative、iso、raw。 | `relative` |
+| `--tls` | 否 | **bool** 启用基础 TLS 加密。没有像 mTLS 或客户端证书这样的额外选项。如果存在 api-key 或任何其他 TLS 选项，则默认为 true。使用 --tls=false 明确禁用。 |  |
+| `--tls-ca-data` | 否 | **string** 服务器 CA 证书数据。不能与 --tls-ca-path 一起使用。 |  |
+| `--tls-ca-path` | 否 | **string** 服务器 CA 证书路径。不能与 --tls-ca-data 一起使用。 |  |
+| `--tls-cert-data` | 否 | **string** x509 证书数据。不能与 --tls-cert-path 一起使用。 |  |
+| `--tls-cert-path` | 否 | **string** x509 证书路径。不能与 --tls-cert-data 一起使用。 |  |
+| `--tls-disable-host-verification` | 否 | **bool** 禁用 TLS 主机名验证。 |  |
+| `--tls-key-data` | 否 | **string** 私有证书密钥数据。不能与 --tls-key-path 一起使用。 |  |
+| `--tls-key-path` | 否 | **string** x509 私钥路径。不能与 --tls-key-data 一起使用。 |  |
+| `--tls-server-name` | 否 | **string** 覆盖目标 TLS 服务器名称。 |  |
+

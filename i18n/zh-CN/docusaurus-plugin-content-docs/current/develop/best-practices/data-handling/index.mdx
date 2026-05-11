@@ -1,0 +1,33 @@
+---
+id: data-handling
+title: 数据处理 - Go SDK
+sidebar_label: 数据处理
+slug: /develop/go/data-handling
+description:
+  了解 Temporal 如何通过数据转换器处理数据，包括负载转换、加密和大负载存储。
+toc_max_heading_level: 3
+tags:
+  - Go SDK
+  - Temporal SDKs
+  - Data Converters
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+所有发送到 Temporal Service 和从 Temporal Service 接收的数据都通过数据转换器。数据转换器有三个处理不同关注点的层：
+
+<CaptionedImage
+  src="/diagrams/data-converter-flow-with-external-storage.svg"
+  srcDark="/diagrams/data-converter-flow-dark.svg"
+  title="数据通过数据转换器的流程"
+  alt="数据通过数据转换器的流程"
+/>
+
+在这三层中，只有 PayloadConverter 是必需的。Temporal 使用默认 PayloadConverter 来处理 JSON 序列化。PayloadCodec 和 ExternalStorage 层是可选的。只有当您的应用程序需要非 JSON 类型、加密或负载卸载时，您才需要自定义这些层。
+
+|                           | [PayloadConverter](/develop/go/data-handling/data-conversion) | [PayloadCodec](/develop/go/data-handling/data-encryption) | [ExternalStorage](/develop/go/data-handling/external-storage) |
+| ------------------------- | ------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------ |
+| **用途**               | 将应用数据序列化为字节                                 | 转换编码的负载（加密、压缩）                    | 将大负载卸载到外部存储                           |
+| **默认**               | JSON 序列化                                            | 无（透传）                                        | 无（所有负载都存储在个工作流历史中）                  |
+
+有关更深入的概念说明，请参阅数据转换百科全书和外部存储。

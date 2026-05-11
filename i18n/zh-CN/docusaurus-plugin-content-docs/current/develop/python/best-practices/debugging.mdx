@@ -1,0 +1,49 @@
+---
+id: debugging
+title: 调试 - Python SDK
+sidebar_label: 调试
+description: 使用 Temporal Python SDK、Web UI、Temporal CLI、重放、追踪、日志记录和性能指标在开发和生产环境中调试 Workflow。
+toc_max_heading_level: 2
+keywords:
+  - debugging temporal python
+  - temporal web ui
+  - temporal cli
+  - workflow replay
+  - tracing workflows
+  - logging workflows
+  - worker performance metrics
+  - server performance metrics
+tags:
+  - 调试
+  - Python SDK
+  - Temporal SDKs
+---
+
+本页面展示如何执行以下操作：
+
+- [在开发环境中调试](#debug-in-a-development-environment)
+- [在生产环境中调试](#debug-in-a-production-environment)
+
+### 在开发环境中调试 {#debug-in-a-development-environment}
+
+**如何使用 Temporal Python SDK 在开发环境中调试。**
+
+在开发 Workflow 时，你可以使用日志记录和调试器的正常开发工具来查看 Workflow 中发生了什么。
+除了日志记录和调试器的正常开发工具外，你还可以使用 [Web UI](/web-ui) 或 [Temporal CLI](/cli) 查看 Workflow 中发生了什么。
+
+### 如何在生产环境中调试 {#debug-in-a-production-environment}
+
+**如何使用 Temporal Python SDK 在生产环境中调试。**
+
+你可以使用以下方式调试生产 Workflow：
+
+- [Web UI](/web-ui)
+- [Temporal CLI](/cli)
+- [重放](/develop/python/best-practices/testing-suite#replay)
+- [追踪](/develop/python/platform/observability#tracing)
+- [日志记录](/develop/python/platform/observability#logging)
+
+你可以使用指标和 [Worker 性能指南](/develop/worker-performance)来调试和调优 Worker 性能。
+有关设置 SDK 指标的更多信息，请参阅[可观测性 ▶️ 指标](/develop/python/platform/observability#metrics)。
+
+使用[云指标](/cloud/metrics/)或[自托管 Server 指标](/self-hosted-guide/production-checklist#scaling-and-metrics)调试 Server 性能。

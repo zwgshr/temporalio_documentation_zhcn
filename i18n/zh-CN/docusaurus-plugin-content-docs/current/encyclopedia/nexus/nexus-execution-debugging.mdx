@@ -1,0 +1,112 @@
+---
+id: nexus-execution-debugging
+slug: /nexus/execution-debugging
+title: 执行调试 - Temporal Nexus
+description: 了解 Temporal Nexus 中的执行调试方法。
+sidebar_label: Nexus 执行调试
+keywords:
+  - nexus
+  - temporal nexus
+  - debugging
+  - execution debugging
+tags:
+  - Nexus
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+:::tip 支持、稳定性及依赖信息
+
+Temporal Nexus 现已面向 [Temporal Cloud](/cloud/nexus) 和 [自托管部署](/production-deployment/self-hosted-guide/nexus) 正式发布[全面可用](/evaluate/development-production-features/release-stages#general-availability)。
+
+:::
+
+
+Nexus 支持跨调用者工作流、Nexus Operations 和处理器工作流的端到端执行调试，即使对于跨越多个命名空间的[多级调用](/nexus#multi-level-calls)也是如此。
+
+## 双向链接
+
+双向链接将调用者工作流历史记录中的 Nexus Operation 事件与处理器工作流历史记录中的相应事件连接起来。
+它们由 SDK 构建器函数（如 New-Workflow-Run-Operation）自动连接，实现跨命名空间、区域和云的在 Temporal UI 中点击导航。
+
+<CaptionedImage
+    src="/img/cloud/nexus/nexus-bi-directional-linking.png"
+    title="双向链接"
+    zoom="true"
+/>
+
+- **正向**：从调用者的 Nexus Operation 事件到处理器的工作流。
+- **反向**：从处理器的工作流回到调用者的 Nexus Operation 事件。
+
+## 待处理 Operations
+
+待处理的 Nexus Operations 显示在 UI 的工作流详情页上，也可以使用 `temporal workflow describe` 命令从 CLI 列出。
+
+从 UI：
+
+<CaptionedImage
+    src="/img/cloud/nexus/pending-nexus-operations.png"
+    title="待处理 Operations"
+    zoom="true"
+/>
+
+从 CLI：
+
+```
+temporal workflow describe
+
+Pending Nexus Operations: 1
+
+  Endpoint                 myendpoint
+  Service                  my-hello-service
+  Operation                echo
+  OperationToken
+  State                    BackingOff
+  Attempt                  6
+  ScheduleToCloseTimeout   0s
+  NextAttemptScheduleTime  20 seconds from now
+  LastAttemptCompleteTime  11 seconds ago
+  LastAttemptFailure       {"message":"handler error (INTERNAL): internal error","applicationFailureInfo":{}}
+```
+
+[可重试错误](/nexus/error-handling#errors-in-nexus-handlers)会显示在待处理 Operation 中。
+不可重试错误会通过 [Failed](/references/events#nexusoperationfailed)、[TimedOut](/references/events#nexusoperationtimedout) 或 [Canceled](/references/events#nexusoperationcanceled) 事件解决 Operation。
+
+## 待处理回调
+
+Nexus 完成回调从处理器命名空间发送到异步 Operations 的调用者命名空间。
+可以在 UI 中查看，也可以使用 `temporal workflow describe` 命令从 CLI 查看。
+
+从 UI：
+
+<CaptionedImage
+    src="/img/cloud/nexus/nexus-callback.png"
+    title="待处理回调"
+    zoom="true"
+/>
+
+从 CLI：
+
+```
+temporal workflow describe
+
+Callbacks: 1
+
+  URL               https://nexus.phil-caller-Namespace.a2dd6.cluster.tmprl.cloud:7243/Namespaces/phil-caller-Namespace.a2dd6/nexus/callback
+  Trigger           WorkflowClosed
+  State             Succeeded
+  Attempt           1
+  RegistrationTime  32 minutes ago
+```
+
+## 追踪
+
+Temporal 与 [OpenTelemetry](https://opentelemetry.io/) 和 [OpenTracing](https://opentracing.io/) 集成，以可视化跨 Activities、Nexus Operations 和子工作流的调用图。
+通过在客户端或 Worker 上安装拦截器来启用追踪：
+
+- [Go SDK](https://github.com/temporalio/samples-go/tree/main/opentelemetry)
+- [Java SDK](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/tracing)
+- [Python SDK](https://github.com/temporalio/samples-python/tree/main/open_telemetry)
+- [TypeScript](https://github.com/temporalio/samples-typescript/tree/main/interceptors-opentelemetry)
+- [.NET SDK](https://github.com/temporalio/samples-dotnet/tree/main/src/OpenTelemetry)
+

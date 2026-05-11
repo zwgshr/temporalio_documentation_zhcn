@@ -1,0 +1,224 @@
+---
+id: monitoring
+title: 监控 Temporal Platform 指标
+sidebar_label: 监控
+description: 使用 Prometheus、StatsD 和 M3 监控和健康检查自托管 Temporal Platform，以跟踪 Temporal Service、客户端和 Worker 指标，用于性能和问题故障排除。
+slug: /self-hosted-guide/monitoring
+toc_max_heading_level: 4
+keywords:
+  - cluster
+  - grafana
+  - how-to
+  - prometheus
+tags:
+  - Temporal Service
+  - Self-hosting
+  - Observability
+---
+
+Temporal Service 和 SDK 会发出可用于监控性能和排除问题的指标。
+您可以将这些指标中继到任何监控和可观察性平台。
+
+本指南将提供配置 [Prometheus](https://prometheus.io/) 和 [Grafana](https://grafana.com/) 与 Temporal 发出的可观察性指标配合使用的示例。
+此解决方案可以独立工作，也可以作为您进一步定制和与其他可观察性工具集成的基线。
+例如，您也可以在堆栈中使用 [OpenTelemetry Collector](https://temporal.io/code-exchange/temporal-opentelemetry) 而不是直接用 Prometheus 抓取指标，或者使用 [Datadog](#datadog) 作为前端而不是 Grafana。
+
+此配置假定您已安装 [Docker](https://www.docker.com/) 并正在通过 CLI 运行 [Temporal 开发服务器](https://temporal.io/setup/start-development-server)。
+
+## Prometheus
+
+本节讨论从 Temporal SDK 导出指标，以及设置 Prometheus 以收集 Temporal Service、Temporal Client 和 Temporal Worker 性能指标。
+
+Temporal Service 和 SDK 默认发出所有指标。
+但是，您必须在应用程序代码（使用 Temporal SDK）和 Temporal Service 配置中启用 Prometheus 才能收集从 SDK 和 Temporal Service 发出的指标。
+
+首先，您需要创建一个 `prometheus.yml` 配置文件，其中包含一些用于收集指标的目标端口。
+以下是一个示例，包含一个 Temporal Service 指标目标和两个 Temporal Worker（SDK）指标目标：
+
+```
+global:
+ scrape_interval: 10s
+scrape_configs:
+ - job_name: 'temporalmetrics'
+   metrics_path: /metrics
+   scheme: http
+   static_configs:
+     # Temporal Service 指标目标
+     - targets:
+         - 'host.docker.internal:8000'
+       labels:
+         group: 'server-metrics'
+
+     # 本地应用目标（在 SDK 代码中设置）
+     - targets:
+         - 'host.docker.internal:8077'
+         - 'host.docker.internal:8078'
+       labels:
+         group: 'sdk-metrics'
+```
+
+在此示例中，Prometheus 配置为每 10 秒抓取一次，并在 `host.docker.internal:8000` 监听 Temporal Service 指标，在两个目标 `host.docker.internal:8077` 和 `host.docker.internal:8078` 监听 SDK 指标。
+必须在应用程序代码中的 `WorkflowServiceStubs` 上设置 `8077` 和 `8078` 端口——下一节有一个示例。
+您可以根据需要设置任意数量的目标。
+
+:::info
+
+有关进一步的 Prometheus 配置选项，请参阅 [Prometheus 文档](https://prometheus.io/docs/prometheus/latest/configuration/configuration/)。
+
+:::
+
+您可以使用 Docker 运行官方 Prometheus 镜像并使用此配置：
+
+```bash
+docker run -p 9090:9090 -v /path/to/prometheus.yml /etc/prometheus/prometheus.yml prom/prometheus
+```
+
+接下来，使用额外的 `--metrics-port 8000` 参数从 CLI 启动您的 Temporal 开发服务器：
+
+```bash
+temporal server start-dev --metrics-port 8000
+```
+
+:::info
+
+请参阅 [Temporal Cluster 配置参考](/references/configuration#global) 以从生产服务公开指标。
+
+:::
+
+现在您应该同时运行 Prometheus 和 Temporal Service，并让 Temporal 向 Prometheus 提供 Service 指标。
+接下来，您还需要配置 SDK 指标。
+
+### SDK 指标设置
+
+SDK 指标由 Temporal Worker 和其他客户端发出，必须在应用程序代码中配置。
+可观察性指南中的"指标"部分详细说明了如何为所有支持的 SDK 创建钩子：
+
+- [Go](/develop/go/platform/observability#metrics)
+- [Java](/develop/java/platform/observability#metrics)
+- [PHP](/develop/php/platform/observability)
+- [Python](/develop/python/platform/observability#metrics)
+- [TypeScript](/develop/typescript/platform/observability#metrics)
+- [.NET](/develop/dotnet/platform/observability#metrics)
+- [Ruby](/develop/ruby/platform/observability#metrics)
+
+有关从每个 SDK 公开指标的具体示例，请参阅指标示例：
+
+- [Go SDK 示例](https://github.com/temporalio/samples-go/tree/main/metrics)
+- [Java SDK 示例](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/metrics)
+- [Python SDK 示例](https://github.com/temporalio/samples-python/tree/main/prometheus)
+- [TypeScript SDK 示例](https://github.com/temporalio/samples-typescript/tree/main/interceptors-opentelemetry)
+- [.NET SDK 示例](https://github.com/temporalio/samples-dotnet/tree/main/src/OpenTelemetry)
+
+其中一些可能需要您根据此处的 Prometheus 示例设置不同的指标端口号，默认配置为抓取端口 `8077` 和 `8078`。
+请按照每个示例的说明运行 Workflow 并开始发出指标。
+这将允许您在下一节中填充仪表板，并了解如何进一步定制 Temporal 可观察性以满足您的需求。
+
+### 验证 Prometheus 配置
+
+一旦您的 Workflow 正在运行并发出指标，您可以访问本地 Prometheus 实例上的 [http://localhost:9090/targets](http://localhost:9090/targets) 以验证它能够抓取提供的端点。
+
+![Prometheus 抓取目标](/img/observability/prometheus-targets.png)
+
+此示例显示来自服务器指标端点的响应，由 Temporal 开发服务器提供，以及两个 SDK 指标端点，如 Prometheus 配置中所定义。
+为了创建此示例，我们使用了 Go 和 Python 指标示例，分别在端口 8077 和 8088 上运行。
+如果您没有向恰好 3 个指标端点推送数据，您的环境可能会有所不同。
+
+接下来，您可以访问 [本地 Prometheus 查询端点](http://localhost:9090/query) 以手动对导出的指标运行 [PromQL](https://prometheus.io/docs/prometheus/latest/querying/basics/) 查询，或者继续下一节以配置 Grafana 从这些指标生成仪表板。
+
+## Grafana
+
+配置好 [Prometheus](#prometheus) 后，将 Grafana 部署为指标前端，并将其配置为使用 Prometheus 作为数据源。
+
+和之前一样，您可以使用 Docker 运行官方 Grafana 镜像：
+
+```bash
+docker run -d -p 3000:3000 grafana/grafana-enterprise
+```
+
+这将部署一个 Grafana 实例，默认用户名和密码为 `admin`/`admin`。
+在生产中，您需要 [配置身份验证](https://grafana.com/docs/grafana/latest/setup-grafana/configure-security/configure-authentication/generic-oauth/) 并控制对 Grafana 的端口访问。
+
+:::info
+
+有关如何自定义 Grafana 设置的更多信息，请参阅 [Grafana 文档](https://grafana.com/docs/grafana/latest/setup-grafana/)。
+
+:::
+
+接下来，将 Grafana 配置为使用 Prometheus 作为数据源。
+为此，请从 Grafana 侧边栏的"连接"菜单中点击"添加新数据源"，并从列表中添加 Prometheus。
+
+系统会提示您添加其他配置参数。
+如果您使用 Docker 遵循本指南，请使用 `http://host.docker.internal:9090` 作为 Prometheus 地址。
+这是 [Docker Desktop 提供的 DNS 名称](https://docs.docker.com/desktop/features/networking/#use-cases-and-workarounds)，它解析为主机使用的内部 IP 地址，并允许您跨 Docker 容器连接应用程序而无需额外的配置规则。
+这是 Prometheus 配置唯一需要设置的参数。
+提供后，向下滚动到"保存并测试"按钮，您可以验证 Prometheus 作为此 Grafana 实例的数据源。
+
+![Grafana 数据源](/img/observability/grafana-data-sources.png)
+
+在此示例中，Grafana 设置为从 Prometheus 拉取指标，端口 9090，如 Prometheus 配置中所定义。
+
+现在，您只需要添加一些我们提供的仪表板来可视化 Temporal 指标。
+
+### 仪表板设置
+
+我们提供社区驱动的 Grafana 仪表板，可用于监控 Temporal Server 和 SDK 指标，请参阅 [仪表板](https://github.com/temporalio/dashboards/) 仓库。
+请按照该仓库 README 中的说明将仪表板导入 Grafana。
+
+这样，您可以创建至少一个仪表板来监控服务器指标：
+
+![Grafana 服务器指标](/img/observability/grafana-server-metrics.png)
+
+以及至少一个其他仪表板来监控 SDK 指标：
+
+![Grafana SDK 指标](/img/observability/grafana-sdk-metrics.png)
+
+:::info
+
+您可以在仪表板中提供额外的查询以根据需要报告其他数据。
+有关配置 Grafana 仪表板的更多详细信息，请参阅 [Grafana 仪表板文档](https://grafana.com/docs/grafana/latest/dashboards/)。
+
+:::
+
+从这里，您可以配置 Grafana [警报](https://grafana.com/docs/grafana/latest/alerting/) 以监控任何参数，在 Temporal SDK 代码中添加自定义指标，并使用这些可观察性功能来帮助扩展 Temporal 部署。
+请参阅 [Cluster 指标](/references/cluster-metrics) 和 [SDK 指标](/references/sdk-metrics) 参考以了解更多。
+
+## 配置 Temporal Service 健康检查 {#health-checks}
+
+[Frontend Service](/temporal-service/temporal-server#frontend-service) 在端口 7233 上支持 TCP 或 [gRPC](https://github.com/grpc/grpc/blob/875066b61e3b57af4bb1d6e36aabe95a4f6ba4f7/src/proto/grpc/health/v1/health.proto#L45) 健康检查。
+
+如果您使用 [Nomad](https://www.nomadproject.io/) 管理容器，[检查 stanza](https://developer.hashicorp.com/nomad/docs/job-specification/check) 对于 TCP 如下所示：
+
+```
+service {
+  check {
+    type     = "tcp"
+    port     = 7233
+    interval = "10s"
+    timeout  = "2s"
+  }
+}
+```
+
+或者对于 gRPC 如下（需要 Consul ≥ `1.0.5`）：
+
+```
+service {
+  check {
+    type         = "grpc"
+    port         = 7233
+    interval     = "10s"
+    timeout      = "2s"
+  }
+}
+```
+
+## 通过 Helm Chart 安装
+
+如果您通过 [Helm chart](https://github.com/temporalio/helm-charts) 安装和运行 Temporal，您也可以 [提供其他参数](https://github.com/temporalio/helm-charts?tab=readme-ov-file#exploring-metrics-via-grafana) 来即时填充和探索 Grafana 仪表板。
+
+## Datadog {#datadog}
+
+Datadog 有一个用于收集 Temporal Service 指标的 Temporal 集成。
+配置好 [Prometheus](#prometheus) 后，您可以配置 [Datadog Agent](https://docs.datadoghq.com/integrations/temporal/)。
+
+如果您使用的是 [Temporal Cloud](/cloud/overview)，您也可以 [直接集成 Datadog](https://docs.datadoghq.com/integrations/temporal-cloud/)，而无需使用 Prometheus。

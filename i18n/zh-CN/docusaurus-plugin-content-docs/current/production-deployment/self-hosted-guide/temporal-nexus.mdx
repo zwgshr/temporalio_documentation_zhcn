@@ -1,0 +1,98 @@
+---
+id: nexus
+title: 自托管 Temporal Nexus
+sidebar_label: Temporal Nexus
+description: 在您的自托管 Temporal Service 中使用 Nexus。
+toc_max_heading_level: 4
+keywords:
+  - self-hosted
+tags:
+  - Self hosting
+  - enable-nexus
+---
+
+:::tip 支持、稳定性和依赖信息
+
+Temporal Nexus 现已正式发布 (Generally Available)。请参阅 [发布阶段](/evaluate/development-production-features/release-stages#general-availability)。
+
+:::
+
+:::info 初次接触 NEXUS？
+
+本页介绍如何自托管 Nexus。要了解 Nexus，请参阅 [Nexus 工作原理页面](/nexus)。要评估 Nexus 是否适合您的用例，请参阅 [评估指南](/evaluate/nexus)。
+
+:::
+
+## 启用 Nexus
+
+可以通过静态配置和动态配置条目来配置 Nexus。
+
+
+:::note
+Nexus 仅在单集群设置中支持。请参阅 [Nexus 架构](https://github.com/temporalio/temporal/blob/main/docs/architecture/nexus.md) 了解运营详情。
+:::
+
+:::note
+将 `$PUBLIC_URL` 替换为外部调用者可访问或集群内部可访问的 URL 值。
+当前，外部 Nexus 调用被视为实验性的，因此使用 Frontend Service 的内部负载均衡器地址应该是安全的。
+:::
+
+要在您的部署中启用 Nexus：
+
+1. 在服务器的静态配置中启用 HTTP API。
+
+   ```yaml
+   services:
+     frontend:
+       rpc:
+         # NOTE: keep other fields as they were
+         httpPort: 7243
+
+   clusterMetadata:
+     # NOTE: keep other fields as they were
+     clusterInformation:
+       active:
+         # NOTE: keep other fields as they were
+         httpAddress: $PUBLIC_URL:7243
+   ```
+
+2. 设置所需的动态配置
+    1. **版本 1.30.X 之前**，必须设置公共回调 URL 和允许的回调地址。
+
+       **注意**：使用实验性"外部"端点目标时，应设置回调端点模板和允许的地址。
+
+       ```yaml
+       component.nexusoperations.callback.endpoint.template:
+         # 如果回调由外部服务调用，URL 必须可公开访问。
+         # 当使用 Nexus 进行跨 Namespace 调用时，URL 的主机无关紧要，因为地址是使用
+         # membership 解析的。URL 是一个 Go 模板，插入 `NamespaceName` 和 `NamespaceID` 变量。
+         - value: https://$PUBLIC_URL:7243/namespaces/{{.NamespaceName}}/nexus/callback
+       component.callbacks.allowedAddresses:
+         # 限制服务器接受哪些回调 URL。
+         # 通配符模式 (*) 和非安全 (HTTP) 回调仅供开发使用。
+         # 对于生产环境，请限制允许的主机，并在支持 HTTPS/TLS 时将 AllowInsecure 设置为 false
+         # 允许 HTTP 会增加 MITM 和数据暴露风险。
+         - value:
+             - Pattern: "*" # 更新以限制允许的调用者，例如 "*.example.com"
+               AllowInsecure: true # 在生产环境中设置为 false 并确保流量已加密 HTTPS/TLS
+       ```
+
+    2. **版本 1.30.X+**：Nexus 默认启用。只需要系统回调 URL。
+       ```yaml
+       component.nexusoperations.useSystemCallbackURL:
+         - value: true
+       ```
+
+## 构建和使用 Nexus 服务
+
+请参阅 [Nexus 工作原理](/nexus) 了解架构概述，然后按照 SDK 指南构建您的第一个 Nexus 服务。
+
+:::tip SDK 指南
+
+- [Go](/develop/go/nexus/feature-guide) |
+  [Java](/develop/java/nexus) |
+  [Python](/develop/python/nexus) |
+  [TypeScript](/develop/typescript/nexus) |
+  [.NET](/develop/dotnet/nexus)
+
+:::

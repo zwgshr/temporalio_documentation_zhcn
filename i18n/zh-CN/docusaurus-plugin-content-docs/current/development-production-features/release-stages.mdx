@@ -1,0 +1,83 @@
+---
+id: release-stages
+title: Temporal 产品发布阶段指南
+sidebar_label: 产品发布阶段
+description: 了解 Temporal 的产品发布阶段指南，获取关于预发布、公测和正式可用性的详细标准。在采用新功能时做出明智的决定！
+toc_max_heading_level: 4
+keywords:
+  - product release stages
+  - term
+tags:
+- Temporal
+---
+
+:::tip CHANGELOG
+要了解最新的功能变更，请访问[更新日志](https://temporal.io/change-log)。
+:::
+
+本产品发布阶段指南帮助您了解 Temporal 功能是如何发布的。它描述并列出每个发布阶段的标准，以便您在采用每个新功能时做出明智的决定。
+
+产品发布指南预期：
+
+|                                  | 预发布                                                            | 公测                                                                                | 正式可用                                      |
+| -------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------- |
+| **功能访问**                       | 开源 Temporal 用户：所有人；Temporal Cloud：仅限受邀者。                | 所有人。Temporal Cloud 可能限制 onboard 的用户数量以确保稳定性。                       | 所有人。                                       |
+| **功能完整性**                     | 功能有限。                                                        | 核心功能已完成。                                                                    | 成熟且功能完整。                               |
+| **API 稳定性**                     | 实验性；API 可能更改。                                              | API 破坏性变更保持最少。                                                             | API 稳定。                                    |
+| **功能区域可用性**                  | 有限区域。                                                        | 大多数区域。                                                                        | 所有[区域](/cloud/regions)。                  |
+| **功能支持**                       | 社区和工程团队。                                                    | [正式支持](/cloud/support#support-ticket)。                                           | [正式支持](/cloud/support#support-ticket)。   |
+| **功能推荐用途**                    | 实验性。                                                          | 生产用例。                                                                           | 生产用途。                                    |
+| **功能云定价**                      | 无额外费用。                                                      | 定价变更保持最少。                                                                   | 定价稳定。                                    |
+| **功能互操作性**                    | 有限。                                                           | 功能相互兼容，除非另有说明。                                                          | 功能相互兼容。                                 |
+
+## 预发布 {#pre-release}
+
+**访问：** 大多数预发布功能在开源 Temporal 软件中发布，公开可用。
+但是，某些特定于托管 Temporal Service 的功能（如 [API 密钥](/cloud/api-keys)）可能仅适用于 Temporal Cloud。
+
+在 Temporal Cloud 中，预发布功能是邀请制的：Temporal 将直接与现有 Temporal Cloud 客户群合作，让他们参与每个预发布功能的测试。
+这些客户被邀请向 Temporal 团队提供反馈。
+
+**分类：** 预发布中的新功能可能尚未完全成熟，可能存在错误。
+用户确认并同意，预发布功能按"原样"提供，不提供任何赔偿、支持、保证或任何形式的陈述。
+
+**反馈：** 非常鼓励并重视反馈，这对引导 Temporal 功能开发至关重要。
+我们鼓励您分享您的经验，以便您能够影响 Temporal 的未来方向。
+
+**可用性：** Temporal 可能会在功能正式可用之前对其进行修改，甚至可能决定删除它们。
+这意味着不能保证新功能一定会正式可用。
+预发布功能可随时弃用。
+
+预发布功能可能默认禁用，可以通过配置启用。
+Temporal Cloud 客户可以联系 Temporal 账户团队或 [Temporal 支持团队](/cloud/support#support-ticket) 获取预发布访问权限。
+
+## 公测 {#public-preview}
+
+**访问：** 公测中的新功能对所有人可用。
+
+**分类：** 公测中的功能在正式可用之前可能会进一步开发和测试。
+这些功能正在完善中，推荐用于生产用途。
+
+**反馈：** 邀请 Temporal 用户通过 [Community Slack](http://t.mp/slack)、直接联系 Temporal 团队 product@temporal.io 或在相关 [GitHub 仓库](https://github.com/temporalio) 中创建问题来分享反馈。
+Temporal 还鼓励 Temporal Cloud 用户通过[支持工单](/cloud/support#support-ticket)提交反馈。
+这些反馈将有助于指导正式可用性的改进。
+
+**可用性：** 公测中的新功能可能会发展。
+API 可能会发生变化；然而，Temporal 的目标是保持向后兼容性。
+
+## 正式可用 {#general-availability}
+
+**访问：** 正式可用中的功能对所有人可用。
+
+**分类：** 该功能现已完全开发、测试完毕，可使用，不再有预期变更。
+
+**反馈：** 邀请 Temporal 用户通过 [Community Slack](http://t.mp/slack)、直接联系 Temporal 团队 product@temporal.io 或在相关 [GitHub 仓库](https://github.com/temporalio) 中创建问题来分享反馈。
+
+**可用性：** 正式可用中的功能随稳定 API 发布，推荐用于生产用途，并提供承诺的 SLA。
+
+:::info 例外
+
+不同功能可能有例外，但这是典型预期。
+任何变更都将被记录。
+
+:::

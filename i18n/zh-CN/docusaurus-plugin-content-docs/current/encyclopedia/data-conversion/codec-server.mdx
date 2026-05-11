@@ -1,0 +1,141 @@
+---
+id: codec-server
+title: Codec Server
+sidebar_label: Codec Server
+description:
+  Codec Server 是一个 HTTP 服务器，为 Temporal Payload 提供远程编码和解码，使 Web UI
+  和 CLI 能够在不向 Temporal Service 暴露加密密钥的情况下显示解码数据。
+slug: /codec-server
+toc_max_heading_level: 4
+keywords:
+  - encryption
+  - codec-server
+  - payloads
+  - data-converters
+tags:
+  - Concepts
+  - Encryption
+  - Data Converters
+  - Security
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+Codec Server 是您托管和操作的 HTTP/HTTPS 服务器。它运行您的 [Payload Codec](/payload-codec) 逻辑，代表 Temporal CLI 和 Web UI 对 [Payload](/dataconversion#payload) 进行编码和解码。Codec Server 独立于 Temporal Service。加密密钥和编解码器逻辑保留在您的环境中。
+
+有关设置说明，请参阅 [Codec Server 设置](/production-deployment/data-encryption#codec-server-setup)。
+
+## 为什么使用 Codec Server
+
+当您应用自定义 [Payload Codec](/payload-codec) 进行加密或压缩时，存储在 Temporal Service 中的数据是编码的。Temporal Service 无法访问您的加密密钥，因此无法解码此数据。
+如果没有 Codec Server，Web UI 和 CLI 会显示原始编码的 Payload。
+
+Codec Server 通过为 Web UI 和 CLI 提供按需解码 Payload 的方法来解决此问题，而无需向 Temporal Service 暴露密钥。运行 Codec Server 的常见原因包括：
+
+- **调试工作流。** 在 Web UI 中查看解码后的工作流输入、输出和事件历史，而不是读取 base64 编码或加密的 blob。
+- **从 CLI 操作。** 使用 `temporal workflow show` 和 `temporal workflow execute` 等命令查看可读数据，即使 Payload 在静止时已加密。
+- **从 UI 和 CLI 编码输入。** 当您从 Web UI 或 CLI 启动或发送信号给工作流时，Codec Server 可以在数据到达 Temporal Service 之前对其进行编码，因此 Temporal Service 永远不会看到明文（输入仍然从您的浏览器或 CLI 传输到 Codec Server，这就是为什么在任何非环回部署中 HTTPS 很重要）。
+- **合规性和访问控制。** 由于 Codec Server 在您的环境中运行，您可以控制谁可以在什么条件下解码 Payload。您可以在解码端点之上分层授权，以按用户或按命名空间限制访问。
+
+## Codec Server 的工作原理
+
+Codec Server 遵循 Temporal
+[Codec Server Protocol](https://github.com/temporalio/samples-go/tree/main/codec-server#codec-server-protocol)。它公开两个 HTTP POST 端点：
+
+- **`/encode`** 接受明文 Payload 并返回编码的 Payload。用于发送 Payload。
+- **`/decode`** 接受编码的 Payload 并返回解码的 Payload。用于检索 Payload。
+
+两个端点都接收并响应包含 [Payload](/dataconversion#payload) 对象数组的 JSON 正文的请求。Codec Server 通过您的 [Payload Codec](/payload-codec) 传递每个 Payload，后者应用与您的工作程序相同的编码或解码逻辑。
+
+<CaptionedImage
+  src="/diagrams/codec-server.svg"
+  srcDark="/diagrams/codec-server-dark.svg"
+  width="100%"
+  title="Codec Server"
+/>
+
+当 Web UI 或 CLI 需要显示解码数据时，它将编码的 Payload 发送到 Codec Server 的 `/decode` 端点。Codec Server 解码 Payload 并将它们返回给客户端。Temporal Service 永远不会看到解码的数据。
+
+`/encode` 端点以另一种方式工作。当您从 Web UI 或 CLI 启动工作流或发送信号时，输入首先发送到 Codec Server 的 `/encode` 端点，以便数据以其编码形式到达 Temporal Service。
+
+您的 Codec Server 应使用与您的工作程序相同的 Payload Codec 实现，以确保一致的编码和解码。
+
+## 带外部存储的 Codec Server {#external-storage}
+
+当您的工作程序和客户端使用[外部存储](/external-storage)时，您的存储驱动程序会用指向 Amazon S3 等外部存储中数据的小引用替换事件历史中的某些 Payload。Temporal Service 和 Web UI 只能看到这些引用，而不是实际的 Payload 数据。当您在代理中运行 Codec 来在数据转换器返回后在工作程序上对 Payload 进行编码时，这会进一步复杂化您的设置。您的 Codec Server 必须能够按正确顺序处理下载和解码，以便您能够在 UI 或 CLI 中查看工作流数据。
+
+要支持外部存储，请使用 `PayloadHTTPHandlerOptions` 创建使用 `NewPayloadHTTPHandler` 的处理程序。这些选项接受您的存储驱动程序、预存储 codec（您的工作程序数据转换器中配置的 Payload Codec）和任何后存储 codec（在外部存储后由代理应用的 codec）。处理程序自动在所有端点上按正确顺序应用它们。当您使用存储驱动程序配置处理程序时，现有端点变得具有存储感知能力，并且新的 `/download` 端点变得可用：
+
+:::caution
+
+`NewPayloadHTTPHandler` 运行完整的 encode-store-encode 和 decode-retrieve-decode 管道。不要将其用作远程数据转换器或远程 codec 的目标。对于远程 codec，请单独使用 `NewPayloadCodecHTTPHandler`。如果您同时需要两者，请为 Web UI 和 CLI 设置 `NewPayloadHTTPHandler`，并为您的 Worker 设置 `NewPayloadCodecHTTPHandler`，并使用相同的 codec 配置两者。
+
+:::
+
+- **`/download`** 从外部存储检索实际 Payload 数据并通过 Payload Codec 对其进行解码。此端点由 `/decode` 在遇到存储引用时在内部使用，但您也可以直接从 Web UI 调用它来检索已解码的 Payload。Temporal Web UI 在单击查看存储引用的完整 Payload 时使用此端点。
+- **`/decode`** 仍然解码编码的 Payload，但也处理存储引用。默认情况下，`/decode` 在内部使用下载逻辑来检索和解码请求中的任何存储引用以及常规 Payload。使用 `?preserveStorageRefs=true` 查询参数，`/decode` 跳过检索并按原样返回存储引用。
+- **`/encode`** 应用 Payload Codec，然后将与存储阈值大小超过的 Payload 上传到外部存储并用引用令牌替换它们。
+
+<CaptionedImage
+  src="/diagrams/codec-server-with-external-storage.svg"
+  srcDark="/diagrams/codec-server-with-external-storage-dark.svg"
+  width="100%"
+  title="Codec Server with External Storage"
+/>
+
+以下示例逐步介绍所有三个端点如何协同工作：
+
+1. 用户使用明文输入从 CLI 启动工作流。CLI 将输入发送到 Codec Server 的 `/encode` 端点。
+2. Codec Server 通过 Payload Codec 对 Payload 进行编码。编码的 Payload 超过存储阈值，因此 Codec Server 将其上传到外部存储并返回一个小引用令牌。
+3. CLI 将引用令牌发送到 Temporal Service，后者将其存储在事件历史中。
+4. 之后，用户在 Web UI 中查看工作流。Web UI 从 Temporal Service 检索事件历史，并将 Payload 发送到 Codec Server 的 `/decode` 端点，并带有 `?preserveStorageRefs=true` 查询参数。
+5. Codec Server 通过 Payload Codec 解码任何非引用 Payload，但按原样返回存储引用。Web UI 显示引用元数据，指示 Payload 存储在外部。
+6. 用户单击查看完整 Payload。Web UI 将存储引用发送到 `/download` 端点。
+7. Codec Server 从外部存储检索编码的 Payload，通过 Payload Codec 对其进行解码，并将明文结果返回给 Web UI。
+
+## Codec Server 与 Payload Codec
+
+Codec Server 在内部运行 [Payload Codec](/payload-codec)，因此两者直接相关。区别在于编解码器逻辑在哪里运行以及谁调用它。
+
+|                                   | Payload Codec                                                                                       | Codec Server                                                                                            |
+| --------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| **用途**                          | 编码和解码 Payload。应用加密、压缩或其他字节级转换。                                                  | 将 Payload Codec 作为 HTTP 服务托管，以便 Web UI 和 CLI 可以远程编码和解码 Payload。                       |
+| **运行位置**                      | 在您的 Worker 和客户端进程内运行。也在 Codec Server 内运行。                                          | 作为您环境中的独立 HTTP 服务运行，内部包含 Payload Codec。                                                  |
+| **调用者**                        | Temporal SDK 在每次序列化和反序列化时自动调用。                                                       | Web UI 和 CLI 通过 HTTP 调用，当用户查看或提交 Payload 数据时。                                           |
+| **可以访问加密密钥**              | 是。密钥在工作程序或客户端进程中可用。                                                                | 是。必须使用与 Payload Codec 相同的密钥进行配置。                                                          |
+
+您只需在 Payload Codec 中实现一次转换逻辑，然后将该逻辑托管在 Codec Server 中，以便 Web UI 和 CLI 远程使用。
+
+## 保护 Codec Server
+
+由于 Codec Server 可以解码敏感数据，因此应将其与 Worker 一样受信任。任何可以调用它的人都具有有效的解密访问权限。对于任何非严格环回（`localhost`）的部署，请使用 HTTPS。
+
+### 网络级限制
+
+限制对 Codec Server 的网络访问。Web UI 可以与仅在 `localhost` 上可访问的 Codec Server 通信，因此在本地运行 Codec Server 是一种可行的安全模式。对于团队访问，请将 Codec Server 放在 VPN 后面。
+
+### 身份验证
+
+当 Codec Server 可在 `localhost` 之外访问时，对请求进行身份验证以验证调用者的身份。Web UI 支持两种方法：
+
+**包含跨域凭据（推荐）。** 在 Web UI Codec Server 设置中启用**包含跨域凭据**。浏览器使用作用域为 Codec Server 域名的 cookie 与每个请求一起发送。您的 Codec Server 必须有自己的身份验证机制（自己的登录页面和会话 cookie），因此用户必须已独立向 Codec Server 进行身份验证。这是推荐的方法，因为 Codec Server 维护自己的 auth 边界，与 Temporal UI 分开。
+
+**传递访问令牌。** 在 Web UI Codec Server 设置中启用**传递访问令牌**。Web UI 在每个请求的 `Authorization` 头中包含用户用于登录 Temporal UI 的相同 JSON Web Token (JWT)。您的 Codec Server 根据 OpenID Connect (OIDC) 提供程序的 JSON Web Key Set (JWKS) 端点验证令牌签名。在 Temporal Cloud 上，根据 [Temporal Cloud JWKS 端点](https://login.tmprl.cloud/.well-known/jwks.json) 进行验证。在自托管 Temporal Service 上，令牌来自您为 Web UI [配置的身份验证提供程序](/references/web-ui-configuration#auth)。这种方法设置较少，但在 Temporal UI 和 Codec Server 之间重用相同的令牌。
+
+### 命名空间级授权
+
+身份验证识别调用者，但不确认调用者有权解码特定命名空间的 Payload。来自 Web UI 的每个请求都包含一个 `X-Namespace` 头，用于识别命名空间。要强制执行命名空间级访问控制，您的 Codec Server 必须额外检查经过身份验证的用户是否有权访问所请求的命名空间。无论您使用哪种身份验证方法，这都适用。
+
+### 密钥管理
+
+您可能还需要[密钥管理基础设施](/key-management)来在您的工作程序和 Codec Server 之间共享加密密钥。
+
+## SDK Codec Server 示例
+
+大多数 Temporal SDK 都提供示例 Codec Server 实现：
+
+- [Go](https://github.com/temporalio/samples-go/tree/main/codec-server)
+- [Java](https://github.com/temporalio/sdk-java/tree/master/temporal-remote-data-encoder)
+- [Python](https://github.com/temporalio/samples-python/blob/main/encryption/codec_server.py)
+- [TypeScript](https://github.com/temporalio/samples-typescript/blob/main/encryption/src/codec-server.ts)
+- [.NET](https://github.com/temporalio/samples-dotnet/blob/main/src/Encryption/CodecServer/Program.cs)

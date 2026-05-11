@@ -1,0 +1,442 @@
+---
+id: set-up-your-local-php
+title: Set up your local development with the PHP SDK
+sidebar_label: 快速入门
+slug: /develop/php/set-up-your-local-php
+keywords:
+  - set up
+  - getting started
+  - php sdk
+tags:
+  - PHP SDK
+  - setup
+  - getting started
+hide_table_of_contents: true
+description: Configure your local development environment to get started developing with Temporal
+---
+
+import { SetupSteps, SetupStep, CodeSnippet } from '@site/src/components/elements/SetupSteps';
+import { CallToAction } from '@site/src/components/elements/CallToAction';
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# 快速入门
+
+配置本地开发环境，开始使用 Temporal 进行开发。
+
+<SetupSteps>
+<SetupStep code={
+  <>
+    <CodeSnippet language="bash">
+    php -v
+    </CodeSnippet>
+  </>
+}>
+
+## 安装 PHP
+
+确保已安装 PHP。
+
+**如果尚未安装 PHP：** 访问[官网下载并安装](https://www.php.net/downloads.php)。
+
+### GRPC 扩展
+
+GRPC 扩展是与 RoadRunner 应用服务器配合工作所必需的。
+
+**如果尚未安装 `ext-grpc`：** 请访问官网[下载并安装](https://docs.cloud.google.com/php/docs/reference/help/grpc)。
+
+:::tip GRPC 安装提示
+
+在 macOS 上使用 Apple Silicon（M1/M2/M3/M4）和 PHP 8.3 时，`pecl install grpc` 可能会卡住或安装时间过长。
+如果发生这种情况，请尝试安装特定版本：
+
+```bash
+pecl install channel://pecl.php.net/grpc-1.78.0RC2
+```
+
+注意：您可以在 [pecl.php.net/package/grpc](https://pecl.php.net/package/grpc) 找到最新版本。
+
+:::
+
+</SetupStep>
+
+<SetupStep code={
+<>
+<CodeSnippet language="bash">
+mkdir temporal-hello-world
+</CodeSnippet>
+<CodeSnippet language="bash">
+cd temporal-hello-world
+</CodeSnippet>
+<CodeSnippet language="bash">
+composer init --name="myproject/quickstart" -n
+</CodeSnippet>
+</>
+}>
+
+## 创建项目
+
+现在您已安装 PHP，创建一个项目来管理依赖项并构建 Temporal 应用程序。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+<CodeSnippet language="bash">
+composer require temporal/sdk
+</CodeSnippet>
+<CodeSnippet language="json">
+{`{
+    "name": "myproject/quickstart",
+    "require": {
+        "temporal/sdk": "^2.16"
+    },
+    "autoload": {
+        "psr-4": {
+            "App\\\\": "src/"
+        }
+    }
+}`}
+</CodeSnippet>
+<CodeSnippet language="bash">
+composer dump-autoload
+</CodeSnippet>
+</>
+}>
+
+## 添加 Temporal PHP SDK 并配置自动加载
+
+安装 Temporal SDK，然后将 PSR-4 自动加载添加到您的 `composer.json`，以便 PHP 可以找到您的 Workflow 和 Activity 类。
+
+更新后，最终的 `composer.json` 应如上所示。更新后运行 `composer dump-autoload` 以重新生成自动加载器。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+  <Tabs>
+    <TabItem value="cli" label="CLI">
+      <p>使用以下命令下载 RoadRunner：</p>
+      <CodeSnippet language="bash">
+        ./vendor/bin/rr get
+      </CodeSnippet>
+      <p>当提示"Do you want create default '.rr.yaml' configuration file?"时，回答<strong>是</strong>。您将在下一步用正确的配置替换它。</p>
+    </TabItem>
+    <TabItem value="dload" label="DLoad">
+      <p>使用 Composer 安装 DLoad 包管理器</p>
+      <CodeSnippet language="bash">
+        composer require --dev internal/dload
+      </CodeSnippet>
+      <p>创建一个名为 `dload.xml` 的配置文件，内容如下：</p>
+      <CodeSnippet language="xml">
+        {`<?xml version="1.0"?>
+<dload xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:noNamespaceSchemaLocation="vendor/internal/dload/dload.xsd"
+       temp-dir="./runtime"
+>
+    <actions>
+        <download software="rr" version="^2025.1.6"/>
+    </actions>
+</dload>
+`}
+      </CodeSnippet>
+      <p>最后，下载 RoadRunner 二进制文件：</p>
+      <CodeSnippet language="bash">
+        ./vendor/bin/dload
+      </CodeSnippet>
+    </TabItem>
+  </Tabs>
+</>
+}>
+
+## 安装 RoadRunner 应用服务器
+
+安装 [RoadRunner 应用服务器](https://github.com/roadrunner-server/roadrunner)。它启动并管理运行 Temporal Worker 的 PHP 进程，并通过 gRPC 将它们连接到 Temporal Service。
+
+请参阅 [RoadRunner 安装说明](https://docs.roadrunner.dev/docs/general/install) 了解其他安装方法。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+<CodeSnippet language="yml">
+  {`version: "3"
+
+rpc: listen: tcp://127.0.0.1:6001
+
+server: command: "php worker.php"
+
+temporal: address: "127.0.0.1:7233"
+
+logs: level: info `}
+
+</CodeSnippet>
+</>
+}>
+
+创建一个名为 `.rr.yaml` 的简单配置文件，内容如下：
+
+</SetupStep>
+
+<SetupStep code={
+<>
+<Tabs>
+<TabItem value="macos" label="macOS" default>
+
+        <p>使用 Homebrew 安装 Temporal CLI：</p>
+        <CodeSnippet language="bash">
+        brew install temporal
+        </CodeSnippet>
+      </TabItem>
+
+      <TabItem value="windows" label="Windows">
+        <p>为您的架构下载 Temporal CLI 归档：</p>
+        <ul>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=windows&arch=amd64">Windows amd64</a></li>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=windows&arch=arm64">Windows arm64</a></li>
+        </ul>
+        <p>解压并将 <code>temporal.exe</code> 添加到您的 PATH。</p>
+      </TabItem>
+
+      <TabItem value="linux" label="Linux">
+        <p>为您的架构下载 Temporal CLI：</p>
+        <ul>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=linux&arch=amd64">Linux amd64</a></li>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=linux&arch=arm64">Linux arm64</a></li>
+        </ul>
+        <p>解压归档并将 <code>temporal</code> 二进制文件移动到 PATH 中，例如：</p>
+        <CodeSnippet language="bash">
+        sudo mv temporal /usr/local/bin
+        </CodeSnippet>
+      </TabItem>
+    </Tabs>
+
+</>
+}>
+
+## 安装 Temporal CLI 并启动开发服务器
+
+在本地机器上获取开发版 Temporal Service 最快的方法是使用 [Temporal CLI](https://docs.temporal.io/cli)。
+
+选择您的操作系统来安装 Temporal CLI：
+
+</SetupStep>
+
+<SetupStep code={
+<>
+  <p>在配置文件中再添加一个下载操作</p>
+  <CodeSnippet language="xml">
+    {`<download software="temporal" version="^1.5"/>`}
+  </CodeSnippet>
+  <p>最终配置文件应如下所示：</p>
+  <CodeSnippet language="xml">
+    {`<?xml version="1.0"?>
+<dload xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:noNamespaceSchemaLocation="vendor/internal/dload/dload.xsd"
+       temp-dir="./runtime"
+>
+    <actions>
+        <download software="rr" version="^2025.1.6"/>
+        <download software="temporal" version="^1.5"/>
+    </actions>
+</dload>
+`}
+  </CodeSnippet>
+</>
+}>
+
+### DLoad 包管理器
+
+考虑使用 DLoad 来将所有安装和更新过程委托给包管理器。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<p>安装后，打开一个新的终端。在后台保持运行：</p>
+<CodeSnippet language="bash">temporal server start-dev</CodeSnippet>
+
+<div className="port-info">
+<h4>更改 Web UI 端口</h4>
+<p>在某些示例或教程中，Temporal Web UI 可能在不同的端口上。要更改 Web UI 的端口，请在启动服务器时使用 <code>--ui-port</code> 选项：</p>
+<CodeSnippet language="bash">
+temporal server start-dev --ui-port 8080
+</CodeSnippet>
+<p>Temporal Web UI 现已可在 http://localhost:8080 访问。</p>
+</div>
+</>
+}>
+
+## 启动开发服务器
+
+安装 Temporal CLI 并将其添加到 PATH 后，打开一个新的终端窗口并运行以下命令。
+
+此命令启动本地 Temporal Service。它启动 Web UI，创建默认 Namespace，并使用内存数据库。
+
+Temporal Service 将在 localhost:7233 上可用。Temporal Web UI 将在 http://localhost:8233 提供服务。
+
+在您学习教程和其他项目时，请保持本地 Temporal Service 运行。您可以随时按 CTRL+C 停止 Temporal Service。
+
+安装完所有内容后，您就可以在本地机器上使用 Temporal 构建应用程序了。
+
+</SetupStep>
+</SetupSteps>
+## 运行 Hello World：测试您的安装
+
+现在让我们通过创建和运行一个包含 Workflow 和 Activity 的完整 Temporal 应用程序来验证您的设置是否正常工作。
+
+此测试将确认：
+
+- Temporal PHP SDK 已正确安装
+- 您的本地 Temporal Service 正在运行
+- 您可以成功创建和执行 Workflow 与 Activity
+- 组件之间的通信正常工作
+
+### 1. 创建 Activity
+
+创建 Activity 文件（`src/GreetingActivity.php`）：
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App;
+
+use Temporal\Activity\ActivityInterface;
+use Temporal\Activity\ActivityMethod;
+
+#[ActivityInterface]
+class GreetingActivity
+{
+    #[ActivityMethod]
+    public function greet(string $name): string
+    {
+        return "Hello, $name!";
+    }
+}
+```
+
+Activity 是一个执行单个、定义良好的操作的方法（无论是短期还是长期），通常涉及与外部世界的交互，例如发送电子邮件、发出网络请求、写入数据库或调用 API，这容易发生失败。如果 Activity 失败，Temporal 会根据您的配置自动重试。
+
+在 PHP 中，您可以将 Activity 定义为带有 `Temporal\Activity\ActivityInterface` 属性的类。
+
+在 workflow 类中使用的每个方法都应使用 `Temporal\Activity\ActivityMethod` 进行注解。
+
+### 2. 创建 Workflow
+
+创建 Workflow 文件（`src/SayHelloWorkflow.php`）：
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App;
+
+use Temporal\Activity\ActivityOptions;
+use Temporal\Workflow;
+use Temporal\Workflow\WorkflowInterface;
+use Temporal\Workflow\WorkflowMethod;
+
+#[WorkflowInterface]
+class SayHelloWorkflow
+{
+    #[WorkflowMethod]
+    public function sayHello(string $name)
+    {
+        $activity = Workflow::newActivityStub(
+            GreetingActivity::class,
+            ActivityOptions::new()
+                ->withStartToCloseTimeout(5),
+        );
+
+        return yield $activity->greet($name);
+    }
+}
+```
+
+### 3. 创建 Worker 文件
+
+创建 Worker 文件（`worker.php`，位于项目根目录下）：
+
+```php
+<?php
+declare(strict_types=1);
+
+use Temporal\WorkerFactory;
+
+ini_set('display_errors', 'stderr');
+require "vendor/autoload.php";
+
+$factory = WorkerFactory::create();
+
+$worker = $factory->newWorker();
+
+// 注册 Workflows
+$worker->registerWorkflowTypes(\App\SayHelloWorkflow::class);
+// 注册 Activities
+$worker->registerActivity(\App\GreetingActivity::class);
+
+$factory->run();
+```
+
+#### 运行 Worker
+
+之前，我们创建了一个执行 Workflow 和 Activity 任务的 Worker。
+
+现在，启动 RoadRunner 应用服务器来运行 Worker，方法是打开一个新的终端窗口并运行此命令：
+
+```bash
+./rr serve
+```
+
+Worker 从您配置它轮询的 Task Queue 中获取任务。一旦 Worker 从 Task Queue 中取出 Workflow 或 Activity 任务，它就会执行该任务。
+
+Worker 是 Temporal 应用程序的关键部分，因为它们实际上是执行 Workflow 和 Activity 中定义的任务的组件。有关 Worker 的更多信息，请参阅[理解 Temporal](/evaluate/understanding-temporal#workers) 和 [Worker 深入了解](/workers)。
+
+### 5. 执行 Workflow
+
+现在您的 Worker 正在运行，是时候启动 Workflow 执行了。
+
+最后一步将验证标记为 `client.php` 的文件是否一切正常。
+
+创建一个名为 `client.php` 的单独文件：
+
+```php
+<?php
+declare(strict_types=1);
+
+use Temporal\Client\GRPC\ServiceClient;
+use Temporal\Client\WorkflowClient;
+
+ini_set('display_errors', 'stderr');
+require "vendor/autoload.php";
+
+$client = new WorkflowClient(
+    ServiceClient::create('localhost:7233'),
+);
+
+$workflowStub = $client->newWorkflowStub(\App\SayHelloWorkflow::class);
+$result = $workflowStub->sayHello('Temporal');
+
+echo "Result: {$result}\n";
+```
+
+当您的 Worker 仍在运行时，打开一个新的终端并运行：
+
+```bash
+php client.php
+```
+
+### 验证成功
+
+如果一切正常，您应该看到：
+
+- Worker 处理 workflow 和 activity
+- 输出：`Result: Hello, Temporal!`
+- 在 [Temporal Web UI](http://localhost:8233) 中查看 Workflow 执行详情
+
+<CallToAction href="https://learn.temporal.io/getting_started/php/hello_world_in_php/">
+  <h3>下一步：运行您的第一个 Temporal 应用程序</h3>
+  <p>使用 Temporal PHP SDK 创建基本 Workflow 并运行它</p>
+</CallToAction>

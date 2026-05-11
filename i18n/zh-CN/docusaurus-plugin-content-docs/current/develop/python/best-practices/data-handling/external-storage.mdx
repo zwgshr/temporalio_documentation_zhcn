@@ -1,0 +1,211 @@
+---
+id: external-storage
+title: 外部存储 - Python SDK
+sidebar_label: 外部存储
+slug: /develop/python/data-handling/external-storage
+toc_max_heading_level: 3
+tags:
+  - Python SDK
+  - Temporal SDKs
+  - 数据转换器
+description: 在 Python SDK 中使用声明检查模式将大型有效负载卸载到外部存储。
+---
+
+:::info 发布、稳定性和依赖信息
+
+外部存储处于[预发布](/evaluate/development-production-features/release-stages#pre-release)阶段。API 和
+配置可能在稳定发布之前发生变化。加入 [#large-payloads Slack 频道](https://temporalio.slack.com/archives/C09VA2DE15Y) 提供反馈或寻求帮助。
+
+:::
+
+Temporal Service 默认强制执行每个有效负载 2 MB 的限制。此限制在自托管部署上是可配置的。当您的工作流或活动处理的数据大于限制时，您可以将有效负载卸载到外部存储（如 Amazon S3），并通过事件历史记录传递一个小引用令牌，而不是。本页向您展示如何使用 Amazon S3 设置外部存储以及如何实现自定义存储驱动程序。
+
+有关外部存储及其用例的概念概述，请参阅[外部存储](/external-storage)。
+
+## 使用 Amazon S3 存储和检索大型有效负载
+
+Python SDK 包含 S3 存储驱动程序。按以下步骤设置它：
+
+### 先决条件
+
+- 您拥有读写权限的 Amazon S3 存储桶。请参阅[生命周期管理](/external-storage#lifecycle)以确保您的有效负载在工作流整个生命周期内可用。
+- 安装 `aioboto3` 额外组件：`python -m pip install "temporalio[aioboto3]"`
+
+### 过程
+
+1. 使用 `aioboto3` 创建 S3 客户端并将其传递给 `S3StorageDriver`。驱动程序使用您的标准 AWS 凭证（环境变量、IAM 角色或 AWS 配置文件）：
+
+   <!--SNIPSTART python-s3-driver-create-->
+[features/snippets/external_storage/s3_setup/s3_driver_create.py](https://github.com/temporalio/features/blob/main/features/snippets/external_storage/s3_setup/s3_driver_create.py)
+```py
+session = aioboto3.Session(profile_name=AWS_PROFILE, region_name=AWS_REGION)
+async with session.client("s3") as s3_client:
+    driver = S3StorageDriver(
+        client=new_aioboto3_client(s3_client),
+        bucket="my-temporal-payloads",
+    )
+```
+   <!--SNIPEND-->
+
+2. 在您的 `DataConverter` 上配置驱动程序，并将转换器传递给您的 Client 和 Worker：
+
+   <!--SNIPSTART python-s3-external-storage-setup-->
+[features/snippets/external_storage/s3_setup/s3_external_storage_setup.py](https://github.com/temporalio/features/blob/main/features/snippets/external_storage/s3_setup/s3_external_storage_setup.py)
+```py
+data_converter = dataclasses.replace(
+    DataConverter.default,
+    external_storage=ExternalStorage(drivers=[driver]),
+)
+
+client_config = ClientConfig.load_client_connect_config()
+
+client = await Client.connect(**client_config, data_converter=data_converter)
+
+worker = Worker(
+    client,
+    task_queue="my-task-queue",
+    workflows=[],
+    activities=[],
+)
+```
+   <!--SNIPEND-->
+
+   默认情况下，大于 256 KiB 的有效负载被卸载到外部存储。您可以使用 `payload_size_threshold` 参数调整此设置，甚至将其设置为 0 以将所有有效负载外部化，而不管大小如何。请参阅[配置有效负载大小阈值](#configure-payload-size-threshold)以获取更多信息。
+
+   在 Worker 上运行的所有工作流和活动自动使用存储驱动程序，无需更改您的业务逻辑。驱动程序并发上传和下载有效负载，并在检索时验证有效负载完整性。
+
+## 实现自定义存储驱动程序
+
+如果您需要内置驱动程序允许以外的存储后端，可以实现自己的存储驱动程序。
+持久存储有效负载，以便它们在进程崩溃后仍然存在，并在工作流完成后仍可用于调试和审计。请参阅[生命周期管理](/external-storage#lifecycle)以了解保留要求。
+
+以下示例显示了一个使用本地磁盘作为后备存储的自定义驱动程序。此示例仅用于本地开发和测试。在生产中，使用所有 Worker 可访问的持久存储系统：
+
+<!--SNIPSTART python-custom-storage-driver-->
+[features/snippets/external_storage/custom_driver/custom_storage_driver.py](https://github.com/temporalio/features/blob/main/features/snippets/external_storage/custom_driver/custom_storage_driver.py)
+```py
+class LocalDiskStorageDriver(StorageDriver):
+    def __init__(self, store_dir: str = "/tmp/temporal-payload-store") -> None:
+        self._store_dir = store_dir
+
+    def name(self) -> str:
+        return "local-disk"
+
+    async def store(
+        self,
+        context: StorageDriverStoreContext,
+        payloads: Sequence[Payload],
+    ) -> list[StorageDriverClaim]:
+        os.makedirs(self._store_dir, exist_ok=True)
+
+        prefix = self._store_dir
+        target = context.target
+        if isinstance(target, StorageDriverWorkflowInfo) and target.id:
+            prefix = os.path.join(self._store_dir, target.namespace, target.id)
+            os.makedirs(prefix, exist_ok=True)
+
+        claims = []
+        for payload in payloads:
+            key = f"{uuid.uuid4()}.bin"
+            file_path = os.path.join(prefix, key)
+            with open(file_path, "wb") as f:
+                f.write(payload.SerializeToString())
+            claims.append(StorageDriverClaim(claim_data={"path": file_path}))
+        return claims
+
+    async def retrieve(
+        self,
+        context: StorageDriverRetrieveContext,
+        claims: Sequence[StorageDriverClaim],
+    ) -> list[Payload]:
+        payloads = []
+        for claim in claims:
+            file_path = claim.claim_data["path"]
+            with open(file_path, "rb") as f:
+                raw = f.read()
+            payload = Payload()
+            payload.ParseFromString(raw)
+            payloads.append(payload)
+        return payloads
+
+
+```
+<!--SNIPEND-->
+
+以下部分逐步介绍驱动程序实现的关键部分。
+
+### 1. 扩展 StorageDriver 类
+
+自定义驱动程序扩展 `StorageDriver` 抽象类并实现三个方法：
+
+- `name()` 返回一个唯一字符串，用于标识驱动程序。SDK 将此名称存储在声明检查引用中，以便它可以将检索请求路由到正确的驱动程序。更改名称后存储有效负载会破坏检索。
+- `store()` 接收有效负载列表并为每个有效负载返回一个 `StorageDriverClaim`。声明是一组字符串键值对，驱动程序用它来定位有效负载。
+- `retrieve()` 接收 `store()` 生成的声明并返回原始有效负载。
+
+### 2. 存储有效负载
+
+在 `store()` 中，将每个 Payload protobuf 消息转换为字节，使用 `payload.SerializeToString()` 并将字节写入您的存储系统。应用程序数据已经在到达驱动程序之前由 [Payload 转换器](/develop/python/data-handling/data-conversion)和 [Payload Codec](/develop/python/data-handling/data-encryption) 序列化。
+有关更多详细信息，请参阅[数据转换管道](/external-storage#data-pipeline)。
+
+为每个有效负载返回一个 `StorageDriverClaim`，其中包含足够的信息以便稍后检索。`context.target` 提供身份信息（命名空间、工作流 ID 或活动 ID），具体取决于操作。考虑将存储键结构化以包含此信息，以便您可以识别每个有效负载所属的工作流。在该范围内，内容可寻址键（如有效负载字节的 SHA-256 哈希）可以帮助对相同的有效负载进行重复数据删除。
+
+### 3. 检索有效负载
+
+在 `retrieve()` 中，使用声明数据下载字节，然后使用 `payload.ParseFromString(data)` 重建 Payload protobuf 消息。有效负载转换器在驱动程序返回有效负载后处理应用程序数据的反序列化。
+
+### 4. 配置数据转换器
+
+将 `ExternalStorage` 实例传递给您的 `DataConverter`，并在创建 Client 和 Worker 时使用该转换器。您也可以将驱动程序打包为[插件](/develop/plugins-guide)以便更轻松地在服务间重用：
+
+<!--SNIPSTART python-custom-driver-data-converter-->
+[features/snippets/external_storage/custom_driver/custom_driver_data_converter.py](https://github.com/temporalio/features/blob/main/features/snippets/external_storage/custom_driver/custom_driver_data_converter.py)
+```py
+data_converter = dataclasses.replace(
+    DataConverter.default,
+    external_storage=ExternalStorage(
+        drivers=[LocalDiskStorageDriver()],
+    ),
+)
+```
+<!--SNIPEND-->
+
+## 配置有效负载大小阈值
+
+您可以配置触发外部存储的有效负载大小阈值。默认情况下，大于 256 KiB 的有效负载被卸载到外部存储。您可以使用 `payload_size_threshold` 参数进行调整，或将其设置为 0 以将所有有效负载外部化，而不管大小如何。
+
+<!--SNIPSTART python-external-storage-threshold-->
+[features/snippets/external_storage/threshold/threshold_config.py](https://github.com/temporalio/features/blob/main/features/snippets/external_storage/threshold/threshold_config.py)
+```py
+data_converter = dataclasses.replace(
+    DataConverter.default,
+    external_storage=ExternalStorage(
+        drivers=[driver],
+        payload_size_threshold=0,
+    ),
+)
+```
+<!--SNIPEND-->
+
+## 使用多个存储驱动程序
+
+当您注册多个驱动程序时，必须提供 `driver_selector` 函数来选择每个驱动程序存储哪个有效负载。任何未选择存储的驱动程序仍然可用于检索，这在迁移存储后端时很有用。从选择器返回 `None` 以将特定有效负载保留在事件历史记录中的内联位置。
+
+多个驱动程序在以下场景中很有用：
+
+- 驱动程序迁移。您的 Worker 需要检索由使用与您首选不同的驱动程序的客户端创建的有效负载。注册两个驱动程序，并使用选择器始终为新有效负载选择您的首选驱动程序。旧驱动程序仍然可用于检索现有声明。
+- 多云存储。根据您的云环境将有效负载路由到不同的存储后端。例如，对在 AWS 上运行的 Worker 使用 S3，对在 Google Cloud 上运行的 Worker 使用 GCS。选择器根据运行时环境选择适当的驱动程序。
+
+以下示例注册了两个驱动程序，但始终选择 `preferred_driver` 来存储新有效负载。`legacy_driver` 仅被注册以便 Worker 可以检索先前使用它存储的有效负载：
+
+<!--SNIPSTART python-external-storage-multiple-drivers-->
+[features/snippets/external_storage/multiple_drivers/multiple_drivers.py](https://github.com/temporalio/features/blob/main/features/snippets/external_storage/multiple_drivers/multiple_drivers.py)
+```py
+preferred_driver = S3StorageDriver(client=s3_client, bucket="my-bucket")
+legacy_driver = LegacyStorageDriver()
+
+ExternalStorage(
+    drivers=[preferred_driver, legacy_driver],
+    driver_selector=lambda context, payload: preferred_driver,
+)
+```
+<!--SNIPEND-->

@@ -1,0 +1,118 @@
+---
+id: worker-versioning-legacy
+title: Worker 版本控制（旧版）- Java SDK
+description: 了解 Java SDK 中已过时的 Worker 版本控制 API。
+slug: /develop/java/worker-versioning-legacy
+toc_max_heading_level: 2
+keywords:
+  - deprecated
+  - java
+tags:
+  - Deprecated
+  - Java SDK
+---
+
+## 如何在 Java 中使用 Worker 版本控制（旧版） {#worker-versioning}
+
+:::caution
+
+本节介绍已弃用的 Worker 版本控制 API。请将您的注意力重定向到 [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)。
+
+有关更多信息，请参阅 [预发布 README](https://github.com/temporalio/temporal/blob/main/docs/worker-versioning.md)。
+
+:::
+Build ID 对应一个部署。如果您还没有，我们建议使用代码哈希（例如 Git SHA）与人类可读的时间戳组合。
+要使用 Worker 版本控制，您需要将 Build ID 传递给您的 Java Worker 并选择加入 Worker 版本控制。
+
+### 为您的 Worker 分配 Build ID 并选择加入 Worker 版本控制
+
+在完成此步骤之前，您应该了解分配规则。
+有关更多信息，请参阅 [Worker 版本控制预发布 README](https://github.com/temporalio/temporal/blob/main/docs/worker-versioning.md)。
+
+要为您的 worker 启用 Worker 版本控制，请分配 Build ID（可能来自环境变量）并将其开启。
+
+```java
+// ...
+WorkerOptions workerOptions = WorkerOptions.newBuilder()
+    .setBuildId(buildId)
+    .setUseBuildIdForVersioning(true)
+    // ...
+    .build();
+Worker w = workerFactory.newWorker("your_task_queue_name", workerOptions);
+// ...
+```
+
+:::warning
+
+重要的是，当您启动此 Worker 时，它不会接收任何任务，直到您设置分配规则。
+
+:::
+
+### 为 Activity、子 Workflow 和 Continue-as-New 指定版本
+
+:::caution
+
+Java 对此功能的支持正在建设中！
+
+:::
+
+默认情况下，如果 Activity、子 Workflow 和 Continue-as-New Workflow 也配置为在同一任务队列上运行，它们将在创建它们的 workflow 的构建版本上运行。
+当配置为在单独的任务队列上运行时，它们将默认使用当前的分配规则。
+
+如果您想覆盖此行为，可以通过 `ActivityOptions`、`ChildWorkflowOptions` 或 `ContinueAsNewOptions` 对象上的 `setVersioningIntent` 方法指定您的意图。
+
+例如，如果您希望 Activity 使用最新的分配规则而不是从其父级继承：
+
+```java
+// ...
+private final MyActivity activity =
+    Workflow.newActivityStub(
+        MyActivity.class,
+        ActivityOptions.newBuilder()
+          .setScheduleToCloseTimeout(Duration.ofSeconds(10))
+          .setVersioningIntent(VersioningIntent.VERSIONING_INTENT_USE_ASSIGNMENT_RULES)
+          // ...other options
+          .build()
+    );
+// ...
+```
+
+### 告诉任务队列关于您 Worker 的 Build ID（旧版）
+
+:::caution
+
+本节介绍已弃用的 Worker 版本控制 API。请将您的注意力重定向到 [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)。
+
+:::
+
+现在您可以使用 SDK（或 Temporal CLI）告诉任务队列关于您 Worker 的 Build ID。
+您可能希望将此作为 CI 部署过程的一部分。
+
+```java
+// ...
+workflowClient.updateWorkerBuildIdCompatability(
+    "your_task_queue_name", BuildIdOperation.newIdInNewDefaultSet("deadbeef"));
+```
+
+此代码将 `deadbeef` Build ID 添加到任务队列，作为新版本集中唯一的版本，并成为该队列的默认值。
+新 Workflow 将使用具有此 Build ID 的 Worker 执行，现有 Workflow 将继续由适当兼容的 Worker 处理。
+
+如果相反，您想将 Build ID 添加到现有兼容集中，您可以这样做：
+
+```java
+// ...
+workflowClient.updateWorkerBuildIdCompatability(
+    "your_task_queue_name", BuildIdOperation.newCompatibleVersion("deadbeef", "some-existing-build-id"));
+```
+
+此代码将 `deadbeef` 添加到包含 `some-existing-build-id` 的现有兼容集中，并将其标记为该集的新默认 Build ID。
+
+您还可以将现有 Build ID 提升为集内该集的默认值：
+
+```java
+// ...
+workflowClient.updateWorkerBuildIdCompatability(
+    "your_task_queue_name", BuildIdOperation.promoteBuildIdWithinSet("deadbeef"));
+```
+
+您还可以将整个集提升为队列的默认集。新 Workflow 将开始使用该集的默认值。

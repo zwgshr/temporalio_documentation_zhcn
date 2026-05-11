@@ -1,0 +1,77 @@
+---
+id: data-encryption
+title: 有效负载加密 - Python SDK
+sidebar_label: 有效负载加密
+slug: /develop/python/data-handling/data-encryption
+toc_max_heading_level: 2
+tags:
+  - 安全
+  - 加密
+  - 编解码器服务器
+  - Python SDK
+  - Temporal SDKs
+description: 在 Python SDK 中使用自定义 Payload Codec 加密发送到 Temporal Service 和从其接收的数据。
+---
+
+Payload Codec 在序列化后（由 Payload 转换器）和将数据发送到 Temporal Service 之前转换 `Payload` 字节。
+与 Payload 转换器不同，编解码器在工作流沙箱外运行，因此它们可以使用非确定性操作并调用外部服务。
+
+最常见的用例是加密：在有效负载到达 Temporal Service 之前对其进行加密，以便敏感数据永远不会以明文形式存储。
+
+## PayloadCodec 接口
+
+使用 `encode()` 和 `decode()` 方法实现 `PayloadCodec`。
+这些应该循环遍历工作流的所有有效负载，按顺序执行您的编组、压缩或加密步骤，并设置 `"encoding"` 元数据字段。
+
+在此示例中，`encode` 方法使用 Python 的 [cramjam](https://github.com/milesgranger/cramjam) 库通过 `snappy` 压缩来压缩有效负载。
+`decode()` 函数实现相反的 `encode()` 逻辑：
+
+```python
+import cramjam
+from temporalio.api.common.v1 import Payload
+from temporalio.converter import PayloadCodec
+
+class EncryptionCodec(PayloadCodec):
+    async def encode(self, payloads: Iterable[Payload]) -> List[Payload]:
+        return [
+            Payload(
+                metadata={
+                    "encoding": b"binary/snappy",
+                },
+                data=(bytes(cramjam.snappy.compress(p.SerializeToString()))),
+            )
+            for p in payloads
+        ]
+
+    async def decode(self, payloads: Iterable[Payload]) -> List[Payload]:
+        ret: List[Payload] = []
+        for p in payloads:
+            if p.metadata.get("encoding", b"").decode() != "binary/snappy":
+                ret.append(p)
+                continue
+            ret.append(Payload.FromString(bytes(cramjam.snappy.decompress(p.data))))
+        return ret
+```
+
+## 在数据转换器上配置编解码器
+
+在 `Client.connect()` 选项中添加 `data_converter` 参数，用您的 Payload Codec 覆盖默认转换器：
+
+```python
+from codec import EncryptionCodec
+
+client = await Client.connect(
+    "localhost:7233",
+    data_converter=dataclasses.replace(
+        temporalio.converter.default(), payload_codec=EncryptionCodec()
+    ),
+)
+```
+
+有关参考，请参阅[加密](https://github.com/temporalio/samples-python/tree/main/encryption)示例。
+
+## 编解码器服务器
+
+编解码器服务器是一个 HTTP 服务器，它远程运行您的 `PayloadCodec`，以便 Temporal Web UI 和 CLI 可以解码加密的有效负载以进行显示。
+
+有关更多信息，请参阅[编解码器服务器](/codec-server)。

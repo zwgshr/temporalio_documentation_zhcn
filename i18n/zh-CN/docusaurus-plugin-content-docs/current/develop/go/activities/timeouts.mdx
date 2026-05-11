@@ -1,0 +1,195 @@
+---
+id: timeouts
+title: 活动超时 - Go SDK
+sidebar_label: 超时
+description: 使用 Temporal Go SDK 优化工作流执行 - 高效设置活动超时和重试策略。
+toc_max_heading_level: 4
+keywords:
+  - Go
+  - failure detection
+  - timeouts
+  - error-handling
+tags:
+  - Activities
+  - Workflows
+  - Errors
+  - Failures
+  - Go SDK
+  - Temporal SDKs
+---
+
+## 如何设置活动超时 {#activity-timeouts}
+
+每个活动超时控制活动执行不同方面的最大持续时间。
+
+活动选项中提供以下超时：
+
+- **[调度到关闭超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout)：** 是允许整个 [活动执行](/activity-execution) 的最大时间。
+- **[开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)：** 是允许单个 [活动任务执行](/tasks#activity-task-execution) 的最大时间。
+- **[调度到开始超时](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout)：** 是从 [活动任务](/tasks#activity-task) 被调度到 [Worker](/workers#worker) 开始该活动任务所允许的最大时间。
+
+活动执行必须设置开始到关闭超时或调度到关闭超时之一。
+
+要在 Go 中设置活动超时，请从 `go.temporal.io/sdk/workflow` 包创建 `ActivityOptions` 实例，设置活动超时字段，然后使用 `WithActivityOptions()` API 将选项应用到 `workflow.Context` 实例。
+
+可用的超时：
+
+- `StartToCloseTimeout`
+- `ScheduleToClose`
+- `ScheduleToStartTimeout`
+
+```go
+activityoptions := workflow.ActivityOptions{
+  // 设置活动超时持续时间
+  ScheduleToCloseTimeout: 10 * time.Second,
+  // StartToCloseTimeout: 10 * time.Second,
+  // ScheduleToStartTimeout: 10 * time.Second,
+}
+ctx = workflow.WithActivityOptions(ctx, activityoptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```
+
+### 设置自定义活动重试策略 {#activity-retries}
+
+重试策略与超时协作，提供细粒度控制以优化执行体验。
+
+如果未提供自定义重试策略，活动执行会自动关联默认 [重试策略](/encyclopedia/retry-policies)。
+
+要设置 [RetryPolicy](/encyclopedia/retry-policies)，请从 `go.temporal.io/sdk/workflow` 包创建 `ActivityOptions` 实例，设置 `RetryPolicy` 字段，然后使用 `WithActivityOptions()` API 将选项应用到 `workflow.Context` 实例。
+
+- 类型：[`RetryPolicy`](https://pkg.go.dev/go.temporal.io/sdk/temporal#RetryPolicy)
+- 默认值：
+
+```go
+retrypolicy := &temporal.RetryPolicy{
+  InitialInterval:    time.Second,
+  BackoffCoefficient: 2.0,
+  MaximumInterval:    time.Second * 100, // 100 * InitialInterval
+  MaximumAttempts: 0, // 无限
+  NonRetryableErrorTypes: []string, // 空
+}
+```
+
+在此处提供重试策略是一种自定义，会覆盖单个字段默认值。
+
+```go
+retrypolicy := &temporal.RetryPolicy{
+  InitialInterval:    time.Second,
+  BackoffCoefficient: 2.0,
+  MaximumInterval:    time.Second * 100,
+}
+
+activityoptions := workflow.ActivityOptions{
+  RetryPolicy: retrypolicy,
+}
+ctx = workflow.WithActivityOptions(ctx, activityoptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```
+
+### 使用下次重试延迟覆盖重试间隔 {#next-retry-delay}
+
+您可以返回包含 `NextRetryDelay` 字段设置的 [应用程序失败](/references/failures#application-failure)。
+此值将替换并覆盖重试策略上的重试间隔。
+
+例如，如果您在活动中希望根据尝试次数设置间隔：
+
+```go
+attempt := activity.GetInfo(ctx).Attempt;
+
+return temporal.NewApplicationErrorWithOptions(fmt.Sprintf("Something bad happened on attempt %d", attempt), "NextDelay", temporal.ApplicationErrorOptions{
+  NextRetryDelay: 3 * time.Second * delay,
+})
+```
+
+## 活动心跳 {#activity-heartbeats}
+
+[活动心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat) 是正在执行活动的 [Worker 进程](/workers#worker-process) 向 [Temporal Service](/temporal-service) 发送的一个 ping。
+每次心跳都会通知 Temporal Service [活动执行](/activity-execution) 正在取得进展，并且 Worker 没有崩溃。
+如果 Temporal Service 在 [心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout) 时间内没有收到心跳，活动将被视为失败，另一个 [活动任务执行](/tasks#activity-task-execution) 可以根据重试策略被调度。
+
+心跳不一定总是发送到 Temporal Service——它们可能会被 Worker [限制](/encyclopedia/detecting-activity-failures#throttling)。
+
+活动取消在活动心跳时从 Temporal Service 传递到活动。不发送心跳的活动无法接收取消。
+心跳限制可能导致取消比预期更晚传递。
+
+心跳可以包含描述活动当前进度的 `details` 字段。
+如果活动被重试，活动可以访问上次发送到 Temporal Service 的心跳的 `details`。
+
+要在 Go 中的活动中进行 [心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat)，请使用 `RecordHeartbeat` API。
+
+```go
+import (
+    // ...
+    "go.temporal.io/sdk/workflow"
+    // ...
+)
+
+func YourActivityDefinition(ctx, YourActivityDefinitionParam) (YourActivityDefinitionResult, error) {
+    // ...
+    activity.RecordHeartbeat(ctx, details)
+    // ...
+}
+```
+
+当活动任务执行由于丢失心跳而超时时，上述 `details` 变量的最后一个值将在 `TimeoutError` 的 `details` 字段中返回，`TimeoutType` 设置为 `Heartbeat`。
+
+您也可以从外部源为活动发送心跳：
+
+```go
+// 客户端是一个重量级对象，应该在每个进程中创建一次。
+temporalClient, err := client.Dial(client.Options{})
+// 记录心跳。
+err := temporalClient.RecordActivityHeartbeat(ctx, taskToken, details)
+```
+
+`RecordActivityHeartbeat` 函数的参数是：
+
+- `taskToken`：在活动内部检索的 `ActivityInfo` struct 的二进制 `TaskToken` 字段的值。
+- `details`：包含进度信息的可序列化 payload。
+
+如果活动执行在失败前心跳了其进度，重试尝试将可以访问进度信息，以便活动执行可以从失败状态恢复。以下是如何实现此功能的示例：
+
+```go
+func SampleActivity(ctx context.Context, inputArg InputParams) error {
+    startIdx := inputArg.StartIndex
+    if activity.HasHeartbeatDetails(ctx) {
+        // 从完成的进度中恢复。
+        var finishedIndex int
+        if err := activity.GetHeartbeatDetails(ctx, &finishedIndex); err == nil {
+            startIdx = finishedIndex + 1 // 从下一个开始。
+        }
+    }
+
+    // 正常活动逻辑...
+    for i:=startIdx; i<inputArg.EndIdx; i++ {
+        // 处理项目 i 的代码...
+        activity.RecordHeartbeat(ctx, i) // 报告进度。
+    }
+}
+```
+
+### 设置心跳超时 {#heartbeat-timeout}
+
+[心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout) 与 [活动心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat) 结合使用。
+
+要设置 [心跳超时](/encyclopedia/detecting-activity-failures#heartbeat-timeout)，请从 `go.temporal.io/sdk/workflow` 包创建 `ActivityOptions` 实例，设置 `HeartbeatTimeout` 字段，然后使用 `WithActivityOptions()` API 将选项应用到 `workflow.Context` 实例。
+
+```go
+activityoptions := workflow.ActivityOptions{
+  HeartbeatTimeout: 10 * time.Second,
+}
+ctx = workflow.WithActivityOptions(ctx, activityoptions)
+var yourActivityResult YourActivityResult
+err = workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+if err != nil {
+  // ...
+}
+```

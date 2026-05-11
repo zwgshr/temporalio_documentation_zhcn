@@ -1,0 +1,379 @@
+---
+title: 生产前测试
+sidebar_label: 生产前测试
+description: 运行 Temporal 应用程序的团队的经验驱动测试实践，涵盖故障注入、负载测试和运营验证。
+toc_max_heading_level: 4
+keywords:
+  - testing
+  - pre-production
+  - load testing
+  - chaos engineering
+  - best practices
+tags:
+  - Best Practices
+  - Temporal Cloud
+---
+
+本指南收集了运行 Temporal 应用程序的团队的经验驱动测试实践。
+目标不仅仅是验证事物失败和恢复，而是建立对在现实条件下保持*恢复*、*正确性*、*一致性*和*可操作性*的信心。
+
+以下场景假设熟悉 Temporal 概念，如[命名空间](/namespaces)、[Worker](/workers)、[任务队列](/task-queue)、[历史分片](/temporal-service/temporal-server#history-shard)、[计时器](/workflow-execution/timers-delays)和[工作流重放](/workflow-execution#replay)。
+如果需要背景知识，请从[理解 Temporal](/evaluate/understanding-temporal#durable-execution)开始。
+
+在任何 Temporal Cloud 负载测试之前，我们建议联系您的 Temporal 客户团队和我们的开发者成功工程团队。
+
+## 指导原则
+
+在深入具体实验之前，请记住以下原则：
+
+- **故障是正常的**：Temporal 被设计为能够容忍故障和问题，但*您的应用程序逻辑*也必须如此。
+- **部分故障往往比完全故障更难处理**："大部分工作"的系统暴露最多缺陷。
+- **恢复路径与稳态一样值得测试**：分析与失败行为一样多地分析恢复应用程序行为。
+- **在破坏事物之前建立可观测性**：在注入故障之前确保指标、日志和可见性工具到位。
+- **测试是一个持续的过程**：测试永远不会完成。测试是一种实践。
+
+## Worker 测试
+
+**相关最佳实践**：[Worker 部署和性能](/best-practices/worker)、适当的超时、管理 Worker 关闭、幂等性
+
+- [Worker 关闭](/encyclopedia/workers/worker-shutdown)
+
+### 终止所有 Worker，然后重启它们
+
+**要测试的内容**
+
+突然终止处理任务队列的所有 Worker，然后重启它们。
+
+**为什么重要**
+
+- 验证至少一次执行语义。
+- 确保活动是幂等的，工作流重放干净。
+- 验证任务超时和重试，以及 Worker 可以完成业务流程。
+
+**如何运行**
+
+根据执行环境：
+
+- **Kubernetes**：将 pod 数量设置为零：
+  ```bash
+  kubectl scale deployment <deployment-name> --replicas=0 -n <namespace>
+  kubectl scale deployment <deployment-name> --replicas=3 -n <namespace>
+  ```
+- **Azure App Service**：
+  ```bash
+  az webapp restart --name <app-name> --resource-group <resource-group>
+  ```
+
+**观察事项**
+
+- 重复/不正确的活动结果
+- 工作流失败
+- 工作流积压增长和排出时间
+
+### 频繁 Worker 重启
+
+**要测试的内容**
+
+每隔几分钟定期重启固定或随机百分比（例如 20-30%）的 Worker fleet。
+
+**为什么重要**
+
+- 模拟 Worker 由于 Activities 中计算密集型逻辑导致的高 CPU 利用率和内存错误而重启的故障模式。
+- 确保 Temporal 使特定的粘性任务队列失效并将任务重新调度到相关的非粘性任务队列。
+
+**如何运行**
+
+- **Kubernetes**：构建一个使用 `kubectl` 在循环中随机删除 pod 的脚本。
+- **Chaos Mesh**：[模拟 pod 故障](https://chaos-mesh.org/docs/simulate-pod-chaos-on-kubernetes/)。
+- **App Services**：缩减然后增加。
+
+**观察事项**
+
+- 重放延迟
+- 工作流和活动完成率下降
+- 重复/不正确的活动结果
+- 工作流失败
+- 工作流积压增长和排出时间
+
+## 负载测试
+
+### 预负载测试设置：成功预期
+
+1. 使 SDK 指标可访问（不仅仅是 Cloud 指标）
+2. 理解并预测您应该从这些指标中看到的内容：
+   - 速率限制 (`temporal_cloud_v1_resource_exhausted_error_count`)
+   - 工作流失败 (`temporal_cloud_v1_workflow_failed_count`)
+   - 工作流执行时间 (`workflow_endtoend_latency`)
+   - 高 Cloud 延迟 (`temporal_cloud_v1_service_latency_p95`)
+   - [Worker 指标](/develop/worker-performance)（`workflow_task_schedule_to_start_latency` 和 `activity_schedule_to_start_latency`）
+3. 提前确定吞吐量需求。与您的客户团队合作，将其与命名空间容量匹配以避免速率限制。容量增加通过 Temporal 支持进行，可以为负载测试（短期）请求。
+4. 自动化负载测试的运行方式，以便您可以随意启动和停止。您将如何清除只是临时的 Workflow Executions？
+5. 对于这个测试，"成功"是什么样的？用业务术语具体说明指标和数字。
+
+### 验证下游负载容量
+
+**相关最佳实践**：幂等活动、有界重试、适当的超时和重试策略、了解达到限制时的行为
+
+**要测试的内容**
+
+- 通过启动许多工作流来安排大量操作和请求
+- 增加数量直到您开始使下游系统过载
+
+**为什么重要**
+
+验证 Temporal 应用程序和应用程序依赖项在高压下的行为。
+
+**如何运行**
+
+以超过吞吐量限制的速率启动工作流。示例：[temporal-ratelimit-tester-go](https://github.com/joshmsmith/temporal-ratelimit-tester-go)
+
+**观察事项**
+
+- 下游服务错误率（HTTP 5xx、数据库错误）
+- 下游服务延迟和饱和度指标增加
+- 活动失败率，具体分类为可重试和不可重试错误
+- 针对过载系统的活动重试和退避行为
+- 工作流积压增长和排出时间
+- 数据正确性和一致性（确保活动幂等性在压力下保持）
+- Worker CPU/内存利用率
+
+### 验证速率限制行为
+
+**相关最佳实践**：[管理命名空间容量限制](/best-practices/managing-aps-limits)、了解达到限制时的行为
+
+**要测试的内容**
+
+- 通过启动许多工作流来安排大量操作和请求
+- 增加数量直到您受到速率限制（触发指标 [`temporal_cloud_v0_resource_exhausted_error_count`](/cloud/metrics/reference#temporal_cloud_v0_resource_exhausted_error_count)）
+
+**为什么重要**
+
+验证云服务在高压下的行为："在 Temporal Cloud 中，速率限制的影响是增加延迟，而不是丢失工作。Worker 可能需要更长时间才能完成工作流。"
+
+**如何运行**
+
+1. （可选）降低测试命名空间的速率限制以使限制更容易达到
+2. 计算当前吞吐量下的当前 APS
+3. 计算超过限制所需的工作流吞吐量
+4. 使用 [temporal-ratelimit-tester-go](https://github.com/joshmsmith/temporal-ratelimit-tester-go) 以超过吞吐量限制的速率启动工作流
+
+**观察事项**
+
+- 速率受限时的 Worker 行为
+- 速率受限时的客户端行为
+- Temporal 请求和 long_request 失败率
+- 工作流成功率
+- 工作流延迟率
+
+## 故障转移和可用性
+
+**相关最佳实践**：为关键工作负载使用[高可用性功能](/cloud/high-availability)。
+
+- [高可用性监控](/cloud/high-availability/monitoring)
+
+### 测试区域故障转移
+
+**要测试的内容**
+
+为命名空间触发[高可用性](/cloud/high-availability)故障转移事件。
+
+**为什么重要**
+
+- 真正的中断是混乱的，很少孤立。
+- 确保您的运营手册和自动化具有弹性。
+- 验证 Worker 和命名空间故障转移行为。
+
+**如何运行**
+
+按照[手动故障转移文档](/cloud/high-availability/failovers#manual-failovers)执行手动故障转移。
+
+**观察事项**
+
+- 命名空间可用性
+- 客户端和 Worker 连接到故障转移区域
+- 工作流任务重新分配
+- 人机交互恢复步骤
+
+## 依赖项和下游测试
+
+### 破坏您的工作流所依赖的东西
+
+**要测试的内容**
+
+故意破坏或降级活动使用的下游依赖项：
+
+- 使数据库只读或不可用
+- 向外部 API 注入高延迟或错误率
+- 限制或暂停消息队列和事件流
+
+**为什么重要**
+
+- Temporal 保证工作流持久性，不保证依赖可用性。
+- 验证活动是可重试的、幂等的，并且正确设置了超时边界。
+- 确保工作流在依赖项损坏时继续取得进展，而不是活锁。
+
+**观察事项**
+
+- 活动重试和退避行为
+- 长时间运行活动的心跳有效性
+- 数据库连接耗尽和重试风暴
+- API 超时与活动超时
+- 故障是否作为信号、补偿或工作流级错误传播
+
+**此测试揭示的反模式**
+
+- 非幂等活动
+- 没有断路器的无限重试
+- 使用工作流逻辑"等待"损坏的依赖项
+
+## 部署和代码级测试
+
+### 使用版本控制部署工作流更改
+
+**相关最佳实践**：实施版本控制策略。
+
+- [工作流版本控制策略 - 开发者角落](https://community.temporal.io/t/workflow-versioning-strategies/6911)
+- [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)
+- [重放测试](/evaluate/development-production-features/testing-suite)
+
+**要测试的内容**
+
+- 部署会引入非确定性错误 (NDE) 但使用版本控制策略成功部署的工作流代码
+- 验证工作流成功并清除任务积压
+
+**为什么重要**
+
+- 计划外的 NDE 可能是痛苦的惊喜
+- 测试版本控制和补丁纪律以建立生产信心
+
+**观察事项**
+
+- 工作流任务失败原因
+- 版本控制和补丁模式的有效性
+
+### 部署导致 NDE 的版本，然后恢复
+
+**相关最佳实践**：实施版本控制策略。
+
+- [工作流版本控制策略 - 开发者角落](https://community.temporal.io/t/workflow-versioning-strategies/6911)
+- [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)
+- [重放测试](/evaluate/development-production-features/testing-suite)
+
+**要测试的内容**
+
+- 部署引入非确定性错误 (NDE) 的工作流代码
+- 尝试回滚到已知良好版本，或应用版本控制策略以成功应用新更改
+- 清除或恢复任务积压
+
+**为什么重要**
+
+- 计划外的 NDE 可能是痛苦的惊喜
+- 测试版本控制、补丁纪律和恢复工具
+
+**观察事项**
+
+- 工作流任务失败原因
+- 积压增长和排出时间
+- 版本控制和补丁模式的有效性
+
+## 网络级测试
+
+以下场景最相关（如果您的基础设施在 Worker 和 Temporal 服务之间引入网络边界（如防火墙、VPN 或网络策略），或者如果您需要在长时间断连期间验证应用程序行为）。
+
+**相关最佳实践**：幂等活动、有界重试、适当的超时
+
+- [活动超时](https://temporal.io/blog/activity-timeouts)
+- [幂等性和持久执行](https://temporal.io/blog/idempotency-and-durable-execution)
+
+### 移除与命名空间的网络连接
+
+**要测试的内容**
+
+暂时阻止 Worker 和命名空间 Temporal 服务之间的所有网络访问。
+
+**为什么重要**
+
+- 验证 Worker 重试行为、粘性任务队列行为、Worker 恢复性能、退避策略，以及在长时间断连下的工作流重放确定性。
+- 确保没有对"永远在线"连接的假设。
+
+**Temporal 故障模式被测试**
+
+- 工作流任务超时与重试
+- 活动重试语义
+- 长时间间隙后的重放正确性
+
+**如何运行**
+
+- **Kubernetes**：应用拒绝 Worker pod 到 Temporal API 的出口的 NetworkPolicy。
+- **[ToxiProxy](https://github.com/Shopify/toxiproxy)**：证明您的应用程序没有单点故障。
+- **Chaos Mesh / Litmus**：NetworkChaos 与完全数据包丢弃。
+- **本地测试**：使用 iptables 或防火墙规则阻止端口。
+
+**观察事项**
+
+- 工作流失败（重放、超时）
+- 工作流任务重试
+- 活动失败，分类（可重试 vs 不可重试）
+- 重连风暴期间的 Worker CPU 使用率
+
+## 可观测性清单
+
+在测试之前（和期间），确保以下方面的可见性：
+
+- 工作流任务和活动失败率
+- 吞吐量限制和使用
+- 工作流和活动端到端延迟
+- 任务延迟和积压深度
+- 工作流历史大小和事件计数
+- Worker CPU、内存和重启计数
+- gRPC 错误代码
+- 重试行为
+
+## 游戏日运行手册
+
+在计划的游戏日或真实事件模拟期间运行测试时使用此清单。
+
+### 开始之前
+
+- 确保人们知道您正在测试以及您正在尝试的场景
+  - 让支持您正在调用的 API 的团队知道您正在测试
+  - 联系 Temporal Cloud 支持和客户团队进行协调
+- SDK 和 Cloud 指标的仪表板
+  - 任务延迟、积压深度、工作流失败、活动失败
+- 警报已静音或适当路由
+- 可用的已知良好部署产物
+- 已验证的回滚和扩展控件
+
+### 测试期间
+
+- 一次引入*一个变量*
+- 记录每个实验的开始/停止时间
+- 捕获意外行为的屏幕截图或日志
+- 跟踪积压增长和排出率
+
+### 恢复验证
+
+- 工作流恢复而无需手动干预
+- 没有永久性工作流任务失败（除非有意）
+- 活动重试按预期行为
+- 积压以可预测的时间排出
+
+### 行动后审查
+
+- 识别不明确的警报或缺失的指标/警报
+- 更新重试、超时或版本控制策略
+- 记录意外和运营债务
+
+## 总结
+
+使用 Temporal 进行生产前测试不仅仅是证明持久性——而是证明*在压力下的可操作性*。
+您想在做之前进行练习并知道该怎么做，然后在生产中真正做的时候有信心。
+
+如果您的系统能够存活：
+
+- 连接问题
+- 重复故障转移
+- 大于预期的负载
+- 大量 Worker 流失
+
+……那么您可以相信它已为各种生产混乱做好准备。

@@ -1,0 +1,70 @@
+---
+id: defaults
+title: 自托管 Temporal Service 默认值
+sidebar_label: 可配置默认值
+description: 探索 Temporal 平台的默认值、限制和配置，包括 Workflow 执行、Activity、Worker 和 Payload 大小约束。了解错误和警告阈值。
+slug: /self-hosted-guide/defaults
+toc_max_heading_level: 4
+keywords:
+  - defaults
+  - limits
+  - self-hosting
+tags:
+  - Temporal Service
+  - Self-hosting
+---
+
+:::info 查找 Temporal Cloud 默认值？
+
+请参阅 [Temporal Cloud 默认值和限制页面](/cloud/limits)
+
+:::
+
+本页详细介绍了编码到 Temporal 平台中的许多可能产生错误和警告的默认值。
+错误是达到时失败的硬限制。
+警告是在服务器端产生警告日志的软限制。
+
+:::info
+
+这些限制可能专门适用于每个 Workflow 执行，与整个 Temporal Platform 或单个 Namespaces 无关。
+
+:::
+
+- **标识符：** 默认情况下，标识符（如 Workflow Id、Workflow Type 和 Task Queue 名称）的最大长度为 1000 个字符。
+  - 可以使用 `limit.maxIDLength` 动态配置变量进行配置，在 [此 SQL 示例](https://github.com/temporalio/samples-server/blob/main/compose/dynamicconfig/development-sql.yaml) 中设置为 255。
+  - 字符格式为 UTF-8。
+- **gRPC：** gRPC 对[每个接收到的消息](https://github.com/grpc/grpc/blob/v1.36.2/include/grpc/impl/codegen/grpc_types.h#L466)有 4 MB 限制。
+- **事件批处理大小：** `DefaultTransactionSizeLimit` 限制为 [4 MB](https://github.com/temporalio/temporal/pull/1363)。
+  这是允许持久化事件历史的最大事务大小。
+- **Payload 的 Blob 大小限制**（包括 Workflow 上下文以及每个 Workflow 和 Activity 参数和返回值；_[source](https://github.com/temporalio/temporal/blob/v1.7.0/service/frontend/service.go#L133-L134)_)：
+  - Temporal 在 256 KB 时警告：`Blob size exceeds limit.`
+  - Temporal 在 2 MB 时出错：`ErrBlobSizeExceedsLimit: Blob data size exceeds limit.`
+  - 请参阅[排除 blob 大小限制错误](/troubleshooting/blob-size-limit-error)。
+- **Workflow 执行更新限制**：
+  - 单个 Workflow 执行最多可以有 10 个进行中的更新和 2000 个历史总更新。
+- **历史总大小限制**（导致 Workflow 执行终止）：
+  - Temporal 在 10 MB 时警告：[历史大小超出警告限制](https://github.com/temporalio/temporal/blob/v1.7.0/service/history/workflowExecutionContext.go#L1238)。
+  - Temporal 在 50 MB 时出错：[历史大小超出错误限制](https://github.com/temporalio/temporal/blob/v1.7.0/service/history/workflowExecutionContext.go#L1204)。
+  - 可以使用 [HistorySizeLimitError 和 HistorySizeLimitWarn](https://github.com/temporalio/temporal/blob/v1.7.0/service/history/configs/config.go#L380-L381) 进行配置。
+- **历史总数限制**（导致 Workflow 执行终止）：
+  - Temporal 在 10,240 个事件后警告：[历史大小超出警告限制](https://github.com/temporalio/temporal/blob/v1.7.0/service/history/workflowExecutionContext.go#L1238)。
+  - Temporal 在 51,200 个事件后出错：[历史大小超出错误限制](https://github.com/temporalio/temporal/blob/v1.7.0/service/history/workflowExecutionContext.go#L1204)。
+  - 可以使用 [HistoryCountLimitError 和 HistoryCountLimitWarn](https://github.com/temporalio/temporal/blob/v1.7.0/service/history/configs/config.go#L382-L383) 进行配置。
+- **并发限制**
+  - 以下命令受到限制：
+    - `ScheduleActivityTask`
+    - `SignalExternalWorkflowExecution`
+    - `RequestCancelExternalWorkflowExecution`
+    - `StartChildWorkflowExecution`
+  - 如果并发待处理计数超过 2,000，这些将失败。
+    为获得最佳性能，请将并发操作限制为 500 或更少。
+    这会减少 Workflow 的事件历史大小并减少 Web UI 中的加载时间。
+  - 从 v1.21 开始，开源 Temporal Service 默认限制为 2,000 个待处理 Activities、子 Workflows、Signals 或 Workflow 取消请求，但您可以使用以下变量在动态配置中覆盖限制：
+    - `limit.numPendingActivities.error`
+    - `limit.numPendingSignals.error`
+    - `limit.numPendingCancelRequests.error`
+    - `limit.numPendingChildExecutions.error`
+  - 默认情况下，[批处理作业](/cli/batch) 限制为一次一个作业。
+- [自定义搜索属性限制](/search-attribute#custom-search-attribute-limits)
+
+有关动态配置键的详细信息，请参阅[动态配置参考](/references/dynamic-configuration)。

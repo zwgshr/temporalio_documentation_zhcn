@@ -1,0 +1,310 @@
+---
+id: event-history-typescript
+title: 使用 TypeScript SDK 进行事件历史演练
+description:
+  了解 Temporal 如何使用事件历史来在工作流失败（如 Worker 崩溃）时重建工作流的状态，以及如何使用重放将工作流的状态恢复到故障点。
+sidebar_label: TypeScript
+tags:
+  - Workflows
+  - Activities
+  - Workers
+  - Temporal SDKs
+  - Event History
+keywords:
+  - temporal application
+  - event history
+  - workflow design
+  - business logic activities
+  - temporal workers
+  - temporal SDK tutorial
+  - go sdk temporal guide
+  - java sdk temporal guide
+  - php sdk temporal guide
+  - python sdk temporal guide
+  - typescript sdk temporal guide
+  - learning temporal workflows
+  - developing with temporal
+  - temporal workflow execution
+  - temporal activity management
+  - worker process execution
+---
+
+import PhotoCarousel from '@site/src/components/elements/PhotoCarousel';
+
+为了理解工作流重放的工作原理，本页面将进行以下演练：
+
+1. [工作流代码如何映射到命令](#How-Workflow-Code-Maps-To-Commands)
+2. [工作流命令如何映射到事件](#How-Workflow-Commands-Map-To-Events)
+3. [历史重放如何提供持久执行](#How-History-Replay-Provides-Durable-Execution)
+4. [非确定性工作流示例](#Example-of-Non-Deterministic-Workflow)
+
+## 工作流代码如何映射到命令 {#How-Workflow-Code-Maps-To-Commands}
+
+本演练将介绍工作流代码如何映射为发送到 Temporal Service 的命令，让 Temporal Service 知道要做什么。
+
+<PhotoCarousel
+  images={[
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/code-commands/code-commands.001.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/code-commands/code-commands.002.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/code-commands/code-commands.009.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/code-commands/code-commands.015.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/code-commands/code-commands.016.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/code-commands/code-commands.018.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/code-commands/code-commands.019.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/code-commands/code-commands.020.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/code-commands/code-commands.021.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/code-commands/code-commands.022.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/code-commands/code-commands.023.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/code-commands/code-commands.024.jpeg',
+  ]}
+  captions={[
+    'NA',
+    '这是基本 Temporal 工作流定义的代码，完成了屏幕右侧描述的项目。',
+    '有些步骤是工作流内部的，不涉及与 Service 的交互。',
+    '另一方面，有些步骤确实涉及与 Temporal Service 的交互。例如，当代码请求执行活动时，它会生成一个命令来调度活动任务。另一个例子是当代码从工作流返回一个值时，Worker 通知 Temporal Service 工作流执行已完成。',
+    "代码演练现在开始。在这个工作流定义中，设置 Start-to-Close Timeout 和设置变量是内部步骤。也就是说，这些步骤不需要与 Temporal Service 进行任何交互。",
+    "Worker 然后到达一个需要与 Temporal Service 交互的语句。在这种情况下，它是执行活动的请求。这导致 Worker 向 Temporal Service 发出一条命令并提供所需的详细信息。例如，`ScheduleActivityTask` 命令包含诸如任务队列名称、活动类型和输入参数值等详细信息。即使活动可能需要数小时或数天才能完成，Worker 也不会使用资源。",
+    '在 `getDistance` 活动成功完成后，Worker 继续执行工作流代码。下一行（此处高亮显示）评估一个变量。根据结果，它可能会抛出异常，这会将命令发送到服务器以请求其使工作流执行失败。但是，此示例假定这是为附近客户的配送。执行将继续。',
+    '下一步也不涉及与 Service 的交互。',
+    'Worker 现在到达启动计时器的调用，这是另一个涉及与 Temporal Service 交互的语句。这导致 Worker 发出另一个命令，请求 Temporal Service 启动计时器。此命令中指定的详细信息之一是持续时间。此工作流的进一步执行将暂停 30 分钟，直到计时器触发。',
+    "计时器触发后，接下来高亮显示的几行创建并填充了一个对象，表示下一个活动的输入。虽然它与活动相关，但不涉及与 Service 的任何交互。",
+    '下一个语句涉及与 Temporal Service 的交互。它请求执行活动，因此 Worker 向 Temporal Service 发出另一条命令：`ScheduleActivityTask`。',
+    '最后，从工作流函数返回也会产生一条命令。它向 Temporal Service 发出 `CompleteWorkflowExecution` 命令，其中包含从函数返回的值。',
+  ]}
+/>
+
+## 工作流命令如何映射到事件 {#How-Workflow-Commands-Map-To-Events}
+
+发送到 Temporal Service 的命令然后被转换为事件，这些事件构建了事件历史。事件历史是工作流执行生命周期中发生的所有事件的详细日志，例如工作流任务或活动任务的执行。事件历史被持久化到 Temporal Service 使用的数据库中，因此它们是持久的，甚至可以在 Temporal Service 本身崩溃后幸存。
+
+这些事件用于在工作流执行失败时重建工作流执行的状态。
+
+<PhotoCarousel
+  images={[
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.001.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.002.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.003.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.004.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.005.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.006.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.007.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.008.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.009.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.010.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.011.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.012.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.013.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/commands-events/commands-events.014.jpeg',
+  ]}
+  captions={[
+    'NA',
+    '本演练将有一个正在运行的命令列表，右侧是相应的事件。',
+    "调用活动是工作流中导致命令发出的第一行代码。作为对该命令的响应，Temporal Service 创建一个活动任务，将其添加到任务队列，并向事件历史追加 `ActivityTaskScheduled` 事件。此事件以蓝色显示，表示它是命令的直接结果。",
+    '然后 Service 将此活动分派给可用的 Worker。',
+    'Service 将用任务响应轮询请求，Worker 将开始执行完成任务所需的代码。',
+    "`ActivityTaskStarted` 事件直到任务关闭时才写入事件历史，因为重试次数是 `ActivityTaskStarted` 事件的属性。一旦活动完成，Temporal Service 记录另一个事件来响应 Worker 接受任务：`ActivityTaskStarted`。此事件以粉色显示，表示它是命令的间接结果。顺便说一句，`Start-to-Close` Timeout 表示活动完成的时间量。",
+    "Worker 执行活动定义中的代码，当该函数返回结果时，Worker 向 Temporal Service 发送一条消息，通知它任务已完成。需要重申的是，这只是通知，不是命令，因为它不是请求 Temporal Service 做任何允许工作流执行继续的事情。作为对此通知的响应，Temporal Service 记录另一个事件：`ActivityTaskCompleted`。",
+    '下一个导致命令的语句是启动计时器的调用。它发出 `StartTimer` 命令。',
+    'Temporal Service 在 Service 中启动 30 分钟计时器后响应，在历史中记录 `TimerStarted` 事件。它是 `StartTimer` 命令的直接结果。',
+    '30 分钟后，计时器在 Temporal Service 上触发，然后它在历史中记录事件 `TimerFired`。工作流执行继续执行下一条语句，但这是内部步骤，意味着它不与 Temporal Service 交互。',
+    '然后 Worker 到达对 `sendBill` 活动的调用并发出另一条 `ScheduleActivityTask` 命令。Temporal Service 将活动任务添加到任务队列，并向事件历史记录 `ActivityTaskScheduled` 事件。',
+    '然后 Service 将此活动分派给 Worker。',
+    '然后 Worker 从任务队列中取出任务并开始处理。Temporal Service 向事件历史记录 `ActivityTaskStarted` 事件，表示任务已出队。',
+    '当活动返回时，任务完成，Worker 通知 Temporal Service。作为响应，Temporal Service 向事件历史记录 `ActivityTaskCompleted` 事件。执行将继续，直到工作流完成。下一节将有一个完整的演练。',
+  ]}
+/>
+
+## 历史重放如何提供持久执行 {#How-History-Replay-Provides-Durable-Execution}
+
+现在您已经了解了代码如何映射到命令，以及命令如何映射到事件，下一个演练将了解 Temporal 如何使用重放与事件一起提供持久执行并在发生故障时恢复工作流执行。
+
+此代码演练将首先逐步执行工作流执行，描述代码如何映射到命令和事件。然后会有 Worker 崩溃发生在中途，解释 Temporal 如何使用重放来恢复工作流执行的状态，最终导致完成执行与未崩溃的执行相同。
+
+<PhotoCarousel
+  images={[
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.001.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.002.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.003.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.004.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.005.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.006.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.007.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.008.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.009.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.011.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.012.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.013.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.015.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.016.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.018.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.019.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.020.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.021.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.022.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.026.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.027.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.028.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.029.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.031.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.032.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.035.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.036.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.039.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.040.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.042.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.043.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.044.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.045.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.047.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.048.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.049.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.050.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.051.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.053.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.054.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.057.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.058.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.059.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.061.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.062.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.063.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.064.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.067.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.068.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.069.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.070.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.071.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.073.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.074.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.075.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.076.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.077.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.079.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.080.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.081.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/history-replay/history-replay.082.jpeg',
+  ]}
+  captions={[
+    'NA',
+    '本演练从执行此工作流定义的请求开始，传入一些输入数据。在这种情况下，输入数据包含有关客户和订购的披萨的信息。',
+    "执行此工作流定义的请求导致 Temporal Service 将 `WorkflowExecutionStarted` 事件记录到事件历史中。这是任何工作流执行的第一个事件。图中未显示，但 `WorkflowExecutionStarted` 事件包含提供给此工作流执行的输入数据。",
+    '然后 Worker 将工作流任务添加到任务队列，并记录 `WorkflowTaskScheduled` 事件。',
+    '然后 Service 将此活动分派给 Worker。',
+    'Worker 接受任务。',
+    'Temporal Service 记录 `WorkflowTaskStarted` 事件。',
+    '然后 Worker 调用工作流代码并逐条语句运行其中的代码。',
+    '前几行代码不涉及与 Temporal Service 的任何交互。',
+    '但是，Worker 遇到执行活动的请求，因此 Worker 将完成当前的工作流任务。Service 将 `WorkflowTaskCompleted` 添加到事件历史。',
+    '然后 Worker 向 Temporal Service 进行单个 gRPC 调用——`RespondWorkflowTaskCompleted`——它发出工作流任务完成的信号，并在此调用中包含任何命令（如 `ScheduleActivityTask`），包含有关活动执行的所有详细信息。因此澄清一下，`WorkflowTaskCompleted` 和 `ActivityTaskScheduled` 从技术上讲是一次调用。',
+    '作为响应，Temporal Service 将活动任务加入队列，并向事件历史记录 `ActivityTaskScheduled` 事件。这以蓝色显示，表示它是命令的直接结果。',
+    '然后 Service 将此活动分派给可用的 Worker。',
+    "Worker 接受任务并开始处理 `getDistance` 活动中的代码。Temporal Service 向事件历史记录 `ActivityTaskStarted` 事件，表示 Worker 已启动活动任务。此事件在粉色框中，表示它是命令的间接结果。`ActivityTaskStarted` 事件直到任务关闭时才写入事件历史，因为重试次数是 `ActivityTaskStarted` 事件的属性。",
+    '当活动函数返回——结果为 15——Worker 通知 Service 活动执行已完成。',
+    'Temporal Service 记录 `ActivityTaskCompleted` 事件，其中包含活动的结果。',
+    '为了将活动任务结果 15 传递回工作流，Temporal Service 创建另一个包含此活动结果的工作流任务。`WorkflowTaskScheduled` 被追加到事件历史。',
+    '然后 Service 将此活动分派给可用的 Worker。',
+    'Worker 将任务出队并恢复工作流的执行。`WorkflowTaskStarted` 事件被追加到事件历史。然后 Worker 执行接下来的几行代码——评估距离、计算披萨的价格等。',
+    'Worker 到达启动计时器的请求。因此，它通知 Service 完成当前的工作流任务。',
+    'Worker 将完成当前的工作流任务，将 `WorkflowTaskCompleted` 添加到事件历史。此事件包含 `StartTimer` 命令。',
+    'Worker 向 Service 发出 `StartTimer` 命令，请求它将计时器设置为 30 分钟。Service 记录 `TimerStarted` 事件作为响应。',
+    '在计时器触发之前，工作流不会继续。',
+    '30 分钟后，计时器触发，Service 记录 `TimerFired` 事件。',
+    'Service 现在将新的工作流任务添加到队列中，以便将 `TimerFired` 事件传递到工作流，因此 `WorkflowTaskScheduled` 被添加到事件历史以推动工作流进度。',
+    'Worker 轮询任务，将其出队，并继续执行工作流代码。',
+    '但是，Worker 恰好在此处崩溃。Temporal 如何恢复工作流的状态？但首先，您如何知道 Worker 已崩溃？',
+    '一旦 Worker 接受了任务，预期它会在称为 Timeout 的预定义持续时间内完成该任务。此超时可用于识别 Worker 是否已关闭。这会导致工作流任务超时，默认值为 10 秒。',
+    '因此，如果 Worker 未在该时间内完成此工作流任务，Service 将调度一个新的工作流任务。',
+    "轮询 Worker 可能是由 Worker 池中运行的另一个 Worker 或通过重启崩溃的 Worker 创建的新 Worker 进程完成的。",
+    '在任何一种情况下，Worker 都需要此执行的当前事件历史，因此它向 Service 请求。',
+    'Service 提供事件历史。注意右侧列中的黑色水平线，表示 Worker 崩溃时历史中的最后一个事件。',
+    '然后 Worker 使用存储在 `WorkflowExecutionStarted` 事件中的相同输入开始代码的重新执行。请记住，因为工作流代码是确定性的，到目前为止遇到的所有变量的状态与崩溃前的状态相同。',
+    '当重放到达调度 `getDistance` 活动的调用时，它创建一个 `ScheduleActivityTask` 命令但不向 Temporal Service 发出它。相反，Worker 检查事件历史并找到与此活动相关的三个事件。',
+    '`ActivityTaskScheduled` 事件，包含此特定活动类型的详细信息，表明任务以前是由 Temporal Service 调度的。',
+    '`ActivityTaskStarted` 事件表明 Worker 将任务出队。',
+    '`ActivityTaskCompleted` 事件表明 Worker 成功完成了 `getDistance` 活动的任务，返回值为 15。Worker 现在知道活动已完成，不需要发出命令。',
+    "Worker 使用存储在 `ActivityTaskCompleted` 事件中的值 15，并将其分配给 `distance` 变量。需要强调的是，Worker 不是重新执行活动，而是使用存储在事件历史中的结果，因此在历史重放期间，活动的行为与原始执行没有任何不同。",
+    '重放继续重放代码。',
+    'NA',
+    '然后 Worker 到达启动计时器的请求。它创建一个命令 `StartTimer`。同样，Worker 不向 Service 发出命令。',
+    '相反，Worker 检查事件历史以查看计时器是否在之前的执行中启动和触发。事件历史表明计时器已启动，因为存在 `TimerStarted` 事件。',
+    '事件历史还表明计时器已触发，因为存在 `TimerFired` 事件。',
+    '此时，Worker 已到达崩溃发生的位置，重放代码已完全恢复了崩溃前工作流执行的状态。',
+    '例如，`distance` 变量是使用从上一次执行的事件历史中存储的值设置的。',
+    '因为重放使用与之前相同的输入数据，这也意味着条件语句评估为 `false`，与之前一样。',
+    '`totalPrice` 变量也与崩溃前具有相同的值。',
+    'Worker 现在已到达超出崩溃位置的语句，从事件历史不包含与此 `sendBill` 活动相关的任何事件可以看出。此工作流的进一步执行继续进行，仿佛崩溃从未发生过。',
+    '因为 Worker 遇到执行活动的请求，Worker 完成当前的工作流任务。',
+    'Worker 向 Service 发出命令，请求执行活动。',
+    'Worker 将活动任务添加到任务队列，将 `ActivityTaskScheduled` 添加到事件历史。Worker 轮询任务。',
+    'Worker 将任务出队，将 `ActivityTaskStarted` 添加到事件历史。',
+    '当活动返回结果时，Worker 通知 Service。',
+    'Worker 记录 `ActivityTaskCompleted` 事件，其中包含来自 `sendBill` 活动的结果。',
+    "但是，由于 Service 尚未收到表示工作流执行已完成或失败的消息，Service 会调度另一个工作流任务以继续执行。",
+    '然后 Service 将此活动分派给可用的 Worker。',
+    'Worker 接受任务。',
+    '当工作流完成时，Worker 通知 Service 当前的工作流任务已完成。',
+    'Service 记录 `WorkflowTaskCompleted` 事件以反映这一点。',
+    '由于 Worker 现在已成功完成工作流的执行，它向 Service 发出 `CompleteWorkflowExecution` 命令，其中包含工作流执行返回的结果。',
+    '然后 Service 将 `WorkflowExecutionCompleted` 记录为事件历史中的最后一个事件。工作流执行现在完成。',
+  ]}
+/>
+
+## 非确定性工作流示例 {#Example-of-Non-Deterministic-Workflow}
+
+已经介绍了重放，本节将解释为什么工作流需要是[确定性的](https://docs.temporal.io/workflow-definition#deterministic-constraints)才能使重放工作。
+
+如果给定相同输入，其工作流定义的每次执行都产生相同的命令序列，则工作流是确定性的。
+
+如[`历史重放如何提供持久执行`](#How-History-Replay-Provides-Durable-Execution)演练中所述，在发生故障时，Worker 请求事件历史来重放它。在重放期间，Worker 再次运行工作流代码以产生一组命令，然后将其与事件历史中的命令序列进行比较。当 Worker 基于事件历史预期的命令序列与重放期间实际产生的序列（由于非确定性）之间存在不匹配时，重放将无法继续。
+
+为了更好地理解为什么工作流需要是确定性的，查看违反它的工作流定义会很有帮助。在这种情况下，此代码将演练一个使用随机数生成器违反确定性约束的工作流定义。
+
+<PhotoCarousel
+  images={[
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.001.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.002.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.004.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.006.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.008.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.009.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.010.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.011.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.013.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.015.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.016.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.017.jpeg',
+    'https://learn.temporal.io/courses/temporal-102/typescript/event-history-walkthrough/nondeterministic-workflow/nondeterministic-workflow.018.jpeg',
+  ]}
+  captions={[
+    'NA',
+    '想象以下工作流定义正在执行。',
+    '随着工作流逐步执行，导致命令的第一行是对 `importSalesData` 活动的调用。Worker 向 Service 发出 `ScheduleActivityTask` 命令。在这种情况下，活动的执行成功，因此 Service 将三个事件记录到事件历史：`ActivityTaskScheduled`、`ActivityTaskStarted`、`ActivityTaskCompleted`。',
+    '现在，Worker 到达评估随机生成的数字值的条件语句。在此次执行中，随机数生成器恰好返回 84 的值。因为表达式评估为 `true`，执行继续下一行。',
+    '下一行是启动计时器的请求，因此 Worker 向 Service 发出命令——`StartTimer`——请求它启动计时器。',
+    'Service 启动计时器，记录事件——`TimerStarted`——然后在计时器触发时记录另一个事件——`TimerFired`。',
+    '现在想象 Worker 恰好在到达下一行时崩溃，因此另一个 Worker 接管，使用重放恢复当前状态，然后继续执行后续行的代码。',
+    '然后 Worker 请求事件历史来重放它。一旦 Worker 获得事件历史，Worker 确定恢复当前状态所需的预期命令序列。Worker 期望遇到 `ScheduleActivityTask` 和 `StartTimer` 命令。',
+    "当 Worker 在重放期间执行代码时，它到达第一个调用执行活动并创建一个 `ScheduleActivityTask` 命令。此命令与基于事件历史预期的命令匹配。它不仅是正确类型的命令，具有相同的详细信息，而且发生在预期命令序列中的正确位置。因此，重放继续。",
+    'Worker 现在到达带有随机数生成器的条件语句。这一次，随机数生成器恰好返回 14，因此条件表达式评估为 `false`，执行跳过下一行。',
+    'Worker 现在到达下一个命令，即请求执行 `runDailyReport` 活动，因此 Worker 创建另一个 `ScheduleActivityTask` 命令。',
+    '但是，这与它预期在此位置的事件历史中找到的命令不同。因为工作流在重放期间产生了与崩溃前产生的事件历史所预期的不同的命令序列，所以 Worker 无法恢复之前的状态。',
+    '由于非确定性错误，工作流执行无法重放。',
+  ]}
+/>
+
+请注意，默认情况下，非确定性失败不会导致工作流执行失败。非确定性失败被视为[工作流任务失败](https://docs.temporal.io/references/failures#workflow-task-failures)，被视为临时失败，意味着它会反复重试。用户也可以修复非确定性的来源，可能通过移除活动，然后重启 Worker。这意味着这种类型的失败可以自行恢复。您也可以使用称为版本控制的策略来解决此非确定性错误。请参阅[版本控制](https://docs.temporal.io/develop/typescript/workflows/versioning)了解更多。
+
+有关 Temporal 如何处理持久执行的更多信息，或以视频格式查看这些幻灯片并进行更多解释，请查看我们的免费自学课程：[Temporal 102](https://learn.temporal.io/courses/temporal_102/) 和[工作流版本控制](https://learn.temporal.io/courses/versioning/)。
+
+## Temporal 应用程序支持非确定性操作
+
+我们想强调的是，虽然您的工作流本身需要是确定性的，但您的应用程序本身不需要！
+
+请记住，几乎任何与外部世界交互的东西本质上都是非确定性的：
+
+- 调用 LLM API
+- 查询数据库
+- 读取或写入文件
+- 向外部服务发出 HTTP 请求
+
+**好消息**：您的 Temporal 应用程序绝对可以处理所有这些操作。虽然您的工作流必须是确定性的，但您的应用程序绝对可以处理任何类型的非确定性操作，包括上面列出的操作。这为您提供了两全其美的优势——工作流的防崩溃可靠性和活动的弹性（内置重试支持）。

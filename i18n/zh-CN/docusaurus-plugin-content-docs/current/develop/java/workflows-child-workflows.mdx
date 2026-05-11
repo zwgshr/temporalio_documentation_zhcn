@@ -1,0 +1,182 @@
+---
+id: child-workflows
+title: 子 Workflow - Java SDK
+sidebar_label: 子 Workflow
+toc_max_heading_level: 4
+keywords:
+  - child-workflows
+tags:
+  - Workflows
+  - Child Workflows
+  - Java SDK
+  - Temporal SDKs
+description: 使用 Java SDK 启动子 Workflow 执行并设置父关闭策略。管理子 Workflow 事件并确保成功执行。
+---
+
+本页展示如何执行以下操作：
+
+- [启动子 Workflow 执行](#start-child-workflow)
+- [设置父关闭策略](#parent-close-policy)
+
+## 启动子 Workflow 执行 {#start-child-workflow}
+
+[子 Workflow 执行](/child-workflows)是通过使用子 Workflow API 从另一个 Workflow 内部调度的 Workflow 执行。
+
+使用子 Workflow API 时，子 Workflow 相关事件（[StartChildWorkflowExecutionInitiated](/references/events#startchildworkflowexecutioninitiated)、[ChildWorkflowExecutionStarted](/references/events#childworkflowexecutionstarted)、[ChildWorkflowExecutionCompleted](/references/events#childworkflowexecutioncompleted) 等）会记录在 Workflow 执行事件历史记录中。
+
+始终阻止进度，直到 [ChildWorkflowExecutionStarted](/references/events#childworkflowexecutionstarted) 事件被记录到事件历史记录中，以确保子 Workflow 执行已启动。
+之后，可以使用子 Workflow 选项中设置的 _Abandon_ [父关闭策略](/parent-close-policy)放弃子 Workflow 执行。
+
+要确保子 Workflow 执行已启动，首先在子 Workflow future 实例上调用子 Workflow 执行方法，这会返回一个不同的 future。
+
+然后获取一个对象的值，该对象充当对最初未知结果的代理，这就是等待子 Workflow 执行生成之前的对象。
+
+### 异步子 Workflow
+
+对子 Workflow stub 的第一次调用必须始终是其带有 `@WorkflowMethod` 注解的 Workflow 方法。
+与 Activity 类似，调用子 Workflow 方法可以通过使用 `Async#function` 或 `Async#procedure` 同步或异步进行。
+同步调用会阻塞，直到子 Workflow 方法完成。
+异步调用返回一个 `Promise`，可用于等待子 Workflow 方法完成，如下例所示：
+
+```java
+GreetingChild child = Workflow.newChildWorkflowStub(GreetingChild.class);
+Promise<String> greeting = Async.function(child::composeGreeting, "Hello", name);
+// ...
+greeting.get()
+```
+
+要异步执行无类型子 Workflow，请在 `ChildWorkflowStub` 上调用 `executeAsync`，如下例所示。
+
+```java
+//...
+ChildWorkflowStub childUntyped =
+    Workflow.newUntypedChildWorkflowStub(
+        "GreetingChild", // your workflow type
+        ChildWorkflowOptions.newBuilder().setWorkflowId("childWorkflow").build());
+
+Promise<String> greeting =
+    childUntyped.executeAsync(String.class, String.class, "Hello", name);
+String result = greeting.get();
+//...
+```
+
+以下示例展示如何生成子 Workflow：
+
+- 从 Workflow 生成子 Workflow
+
+  ```java
+  // Child Workflow interface
+  @WorkflowInterface
+  public interface GreetingChild {
+  @WorkflowMethod
+  String composeGreeting(String greeting, String name);
+  }
+  // Child Workflow implementation not shown
+
+  // Parent Workflow implementation
+  public class GreetingWorkflowImpl implements GreetingWorkflow {
+
+  @Override
+  public String getGreeting(String name) {
+      GreetingChild child = Workflow.newChildWorkflowStub(GreetingChild.class);
+
+      // This is a blocking call that returns only after child has completed.
+      return child.composeGreeting("Hello", name );
+  }
+  }
+  ```
+
+- （使用相同类型）并行生成两个子 Workflow：
+
+  ```java
+  // Parent Workflow implementation
+  public class GreetingWorkflowImpl implements GreetingWorkflow {
+
+      @Override
+      public String getGreeting(String name) {
+
+          // Workflows are stateful, so a new stub must be created for each new child.
+          GreetingChild child1 = Workflow.newChildWorkflowStub(GreetingChild.class);
+          Promise<String> greeting1 = Async.function(child1::composeGreeting, "Hello", name);
+
+          // Both children will run concurrently.
+          GreetingChild child2 = Workflow.newChildWorkflowStub(GreetingChild.class);
+          Promise<String> greeting2 = Async.function(child2::composeGreeting, "Bye", name);
+
+          // Do something else here.
+          ...
+          return "First: " + greeting1.get() + ", second: " + greeting2.get();
+      }
+  }
+  ```
+
+- 从父 Workflow 向子 Workflow 发送 Signal：
+
+  ```java
+  // Child Workflow interface
+  @WorkflowInterface
+  public interface GreetingChild {
+      @WorkflowMethod
+      String composeGreeting(String greeting, String name);
+
+      @SignalMethod
+      void updateName(String name);
+  }
+
+  // Parent Workflow implementation
+  public class GreetingWorkflowImpl implements GreetingWorkflow {
+
+      @Override
+      public String getGreeting(String name) {
+          GreetingChild child = Workflow.newChildWorkflowStub(GreetingChild.class);
+          Promise<String> greeting = Async.function(child::composeGreeting, "Hello", name);
+          child.updateName("Temporal");
+          return greeting.get();
+      }
+  }
+  ```
+
+- 不支持从父 Workflow 代码内部向子 Workflow 发送 Query。但是，你可以使用 `WorkflowClient` 从 Activity 向子 Workflow 发送 Query。
+
+相关阅读：
+
+- [如何开发 Workflow 定义](/develop/java/workflows/basics)
+
+- Java Workflow 参考：[https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/package-summary.html](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/package-summary.html)
+
+## 父关闭策略 {#parent-close-policy}
+
+[父关闭策略](/parent-close-policy)决定当父 Workflow 变为关闭状态（已完成、失败或超时）时，子 Workflow 执行会发生什么。
+
+默认父关闭策略选项设置为终止子 Workflow 执行。
+
+使用 [`ChildWorkflowOptions.newBuilder().setParentClosePolicy`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/ChildWorkflowOptions.Builder.html) 在 `ChildWorkflowOptions` 实例上设置[父关闭策略](/parent-close-policy)。
+
+- 类型: `ChildWorkflowOptions.Builder`
+- 默认: `PARENT_CLOSE_POLICY_TERMINATE`
+
+```java
+ public void parentWorkflow() {
+     ChildWorkflowOptions options =
+        ChildWorkflowOptions.newBuilder()
+            .setParentClosePolicy(ParentClosePolicy.PARENT_CLOSE_POLICY_ABANDON)
+            .build();
+     MyChildWorkflow child = Workflow.newChildWorkflowStub(MyChildWorkflow.class, options);
+     Async.procedure(child::<workflowMethod>, <args>...);
+     Promise<WorkflowExecution> childExecution = Workflow.getWorkflowExecution(child);
+     // Wait for child to start
+     childExecution.get()
+}
+```
+
+在此示例中，我们：
+
+1. 创建子 Workflow stub 时将 `ChildWorkflowOptions.ParentClosePolicy` 设置为 `ABANDON`。
+2. 使用 `Async.function` 或 `Async.procedure` 异步启动子 Workflow 执行。
+3. 在子 stub 上调用 `Workflow.getWorkflowExecution(…)`。
+4. 等待 `getWorkflowExecution` 返回的 `Promise` 完成。
+   这表示子 Workflow 是否成功启动（或失败）。
+5. 异步完成父 Workflow 执行。
+
+步骤 3 和 4 是确保子 Workflow 执行在父关闭之前启动所必需的。
+如果父启动子 Workflow 执行然后立即完成，子 Workflow 将永远不会执行。

@@ -1,0 +1,58 @@
+---
+id: dynamic-workflow
+title: 动态 Workflow
+sidebar_label: 动态 Workflow
+description: 了解如何使用动态 Workflow 处理运行时未知的 Workflow 类型。
+tags:
+  -Workflows
+  -.NET
+---
+
+动态 Workflow 允许在编译时类型未知的情况下处理 Workflow 调用。当需要动态处理 Workflow 类型时非常有用。
+
+## 使用动态 Workflow {#using-dynamic-workflows}
+
+继承 `WorkflowDefinition` 并实现 `ExecuteAsync` 方法：
+
+```csharp
+using Temporalio.Workflows;
+
+public class DynamicWorkflow : WorkflowDefinition
+{
+    public override async Task<object?> ExecuteAsync(object?[] args)
+    {
+        // 动态处理参数
+        foreach (var arg in args)
+        {
+            Console.WriteLine($"Received: {arg}");
+        }
+        
+        return "Dynamic workflow completed";
+    }
+}
+```
+
+## 注册动态 Workflow {#registering-a-dynamic-workflow}
+
+```csharp
+worker.RegisterWorkflowAsync<DynamicWorkflow>();
+```
+
+## 使用场景 {#use-cases}
+
+动态 Workflow 适用于以下场景：
+
+- 需要动态路由到不同 Workflow 实现的网关服务
+- 插件系统需要支持运行时加载的 Workflow
+- 需要统一处理多种 Workflow 类型的中央协调服务
+
+## 注意事项 {#considerations}
+
+- 动态 Workflow 失去了编译时类型检查的优势
+- 应该谨慎使用，确保有适当的错误处理
+- 考虑使用 Workflow 拦截器进行日志记录和监控
+
+## 下一步 {#next-steps}
+
+- 了解 [Workflow 拦截器](/develop/dotnet/interceptors)
+- 学习 [错误处理](/develop/dotnet/errors)

@@ -1,0 +1,66 @@
+---
+id: data-conversion
+title: 负载转换 - Go SDK
+sidebar_label: 负载转换
+slug: /develop/go/data-handling/data-conversion
+toc_max_heading_level: 2
+tags:
+  - Data Converters
+  - Go SDK
+  - Temporal SDKs
+description: 使用 Go SDK 中的负载转换器自定义 Temporal 序列化应用程序对象的方式，包括复合数据转换器和自定义类型示例。
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+Temporal SDK 提供了一个默认负载转换器，可以进行自定义以将自定义数据类型转换为负载并在 Go SDK 中返回。
+
+编码负载转换器应用的顺序取决于给予数据转换器的顺序。
+您可以设置多个编码负载转换器来运行您的转换。
+当数据转换器收到要转换的值时，它会按顺序遍历每个负载转换器，直到处理该数据类型的转换器完成转换。
+
+负载转换器可以独立于负载编解码器进行自定义。
+Temporal 的转换器架构如下所示：
+
+<CaptionedImage
+    src="/img/info/converter-architecture.png"
+    title="Temporal 转换器架构"
+/>
+
+## 使用自定义负载转换器 {#custom-payload-converter}
+
+使用复合数据转换器应用自定义的、特定类型的负载转换器，顺序是指定的。
+定义新的复合数据转换器并不总是实现自定义数据处理所必需的。
+您可以使用自定义编解码器覆盖默认转换器，但对于复杂的工作流逻辑，可能需要复合数据转换器。
+
+`NewCompositeDataConverter` 从有序的类型特定负载转换器列表创建 `CompositeDataConverter` 的新实例。
+以下类型特定负载转换器在 Go SDK 中可用，按默认数据转换器应用它们的顺序列出：
+
+- `NewNilPayloadConverter()`
+- `NewByteSlicePayloadConverter()`
+- `NewProtoJSONPayloadConverter()`
+- `NewProtoPayloadConverter()`
+- `NewJSONPayloadConverter()`
+
+应用负载转换器的顺序很重要，因为在序列化时，数据转换器会按该特定顺序尝试负载转换器，直到负载转换器返回非 nil 负载。
+
+要设置您的自定义负载转换器，请使用 `NewCompositeDataConverter` 并将其设置为客户端选项中的数据转换器。
+
+- 要用自定义 `NewCompositeDataConverter` 替换默认数据转换器，请使用以下命令。
+
+  ```go
+  dataConverter := converter.NewCompositeDataConverter(YourCustomPayloadConverter())
+  ```
+
+- 要将您的自定义类型转换添加到默认数据转换器，请使用以下命令保留默认值，但将您的自定义转换器放在默认 JSON 回调之前。
+
+  ```go
+  dataConverter := converter.NewCompositeDataConverter(
+    converter.NewNilPayloadConverter(),
+    converter.NewByteSlicePayloadConverter(),
+    converter.NewProtoJSONPayloadConverter(),
+    converter.NewProtoPayloadConverter(),
+    YourCustomPayloadConverter(),
+    converter.NewJSONPayloadConverter(),
+  )
+  ```

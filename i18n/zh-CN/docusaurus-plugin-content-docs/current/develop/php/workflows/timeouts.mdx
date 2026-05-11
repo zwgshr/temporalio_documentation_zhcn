@@ -1,0 +1,73 @@
+---
+id: timeouts
+title: Workflow Timeouts - PHP SDK
+sidebar_label: 超时
+description: Optimize Workflow Execution with Temporal PHP SDK - Set Workflow Timeouts and Retry Policies efficiently.
+toc_max_heading_level: 4
+keywords:
+  - PHP
+  - failure detection
+  - timeouts
+tags:
+  - Activities
+  - Workflows
+  - Errors
+  - Failures
+  - PHP SDK
+  - Temporal SDKs
+---
+
+## Workflow 超时 {#workflow-timeouts}
+
+每个 Workflow 超时控制 Workflow 执行不同方面的最大持续时间。
+
+在我们继续之前，我们想指出，我们通常不建议设置 Workflow 超时，因为 Workflow 旨在长期运行且具有弹性。
+相反，设置超时可能会限制其处理意外延迟或长期运行的能力。
+如果您需要在 Workflow 内部在特定时间段后执行操作，我们建议使用 Timer。
+
+Workflow 超时在[启动 Workflow 执行](#workflow-timeouts)时设置。
+
+- **[Workflow 执行超时](/encyclopedia/detecting-workflow-failures#workflow-execution-timeout)** - 限制单个 Workflow 执行可以执行的最大时间。
+- **[Workflow Run 超时](/encyclopedia/detecting-workflow-failures#workflow-run-timeout)：** 限制单个 Workflow Run 可以持续的最大时间。
+- **[Workflow Task 超时](/encyclopedia/detecting-workflow-failures#workflow-task-timeout)：** 限制 Worker 执行 Workflow Task 的最大时间。
+
+在 Client 代码中创建 `WorkflowOptions` 实例并设置您的超时。
+
+可用的超时：
+
+- `withWorkflowExecutionTimeout()`
+- `withWorkflowRunTimeout()`
+- `withWorkflowTaskTimeout()`
+
+```php
+$workflow = $this->workflowClient->newWorkflowStub(
+    DynamicSleepWorkflowInterface::class,
+    WorkflowOptions::new()
+        ->withWorkflowId(DynamicSleepWorkflow::WORKFLOW_ID)
+        ->withWorkflowIdReusePolicy(WorkflowIdReusePolicy::WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE)
+        // 设置 Workflow 超时持续时间
+        ->withWorkflowExecutionTimeout(CarbonInterval::minutes(2))
+        // ->withWorkflowRunTimeout(CarbonInterval::minute(2))
+        // ->withWorkflowTaskTimeout(CarbonInterval::minute(2))
+);
+```
+
+### Workflow 重试 {#workflow-retries}
+
+重试策略可以与超时合作，提供细粒度控制来优化执行体验。
+
+使用[重试策略](/encyclopedia/retry-policies)在失败时重试 Workflow 执行。
+
+默认情况下，Workflow 执行不会重试，只有在某些情况下才应将重试策略与 Workflow 执行一起使用。
+
+可以通过 `RetryOptions` 实例配置重试策略。
+要为 Workflow 启用重试，您需要通过 `ChildWorkflowOptions` 为子 Workflow 或通过 `WorkflowOptions` 为顶级 Workflow 提供重试策略对象。
+
+```php
+$workflow = $this->workflowClient->newWorkflowStub(
+      CronWorkflowInterface::class,
+      WorkflowOptions::new()->withRetryOptions(
+        RetryOptions::new()->withInitialInterval(120)
+      )
+);
+```

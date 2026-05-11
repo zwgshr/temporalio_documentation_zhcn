@@ -1,0 +1,129 @@
+---
+id: use-cases-design-patterns
+title: Temporal 使用场景和设计模式
+description: 了解使用 Temporal 实现工作流的各种使用场景和架构设计模式。
+sidebar_label: 使用场景
+tags:
+  - use-cases
+  - design-patterns
+keywords:
+  - use cases
+  - design patterns
+  - workflows
+---
+
+本页概述了领先组织如何利用 Temporal 解决现实世界的问题、通用使用场景以及架构设计模式。
+
+## Temporal 在生产中的使用场景
+
+以下是 Temporal 在大型组织生产环境中最具影响力的一些示例。要查看更多示例，请参阅我们的 [Temporal 使用场景](https://temporal.io/in-use) 页面。
+
+### 交易
+
+涉及两个或多个相互影响或相互作用的一方或事物的动作或活动。例如：
+
+- [Stripe 的支付处理](https://temporal.io/resources/on-demand/stripe)
+- [Coinbase 的资金移动](https://temporal.io/in-use/coinbase)
+- [Box 的内容管理](https://temporal.io/resources/case-studies/box)
+
+### 业务流程
+
+以向客户交付服务或产品为最终目标的一系列任务。例如：
+
+- [Turo 的预订](https://temporal.io/replay/videos/temporal-adoption-and-integration-at-turo)
+- [马士基的订单/物流](https://temporal.io/replay/videos/building-a-time-machine-for-the-logistics-industry)
+- [AirBnb 的营销活动](https://medium.com/airbnb-engineering/journey-platform-a-low-code-tool-for-creating-interactive-user-workflows-9954f51fa3f8)
+- [Checkr 的人工介入](https://temporal.io/in-use/checkr)
+
+### 实体生命周期
+
+随时间累积状态的复杂长时运行流程。例如：
+
+- [ANZ 的抵押贷款承保申请](https://temporal.io/in-use/anz-story)
+- [Yum! Brands 的菜单版本控制](https://temporal.io/replay-2023/videos/synchronizing-concurrent-workflows)
+
+### 运营
+
+一种自动化方法，用于完成可重复的、平凡的任务。例如：
+
+- [DataDog 的基础设施服务](https://www.youtube.com/watch?v=Hz7ZZzafBoE)
+- [Netflix 的自定义 CI/CD](https://temporal.io/replay-2023/videos/actor-workflows-reliably-orchestrating-thousands-of-flink-clusters-at)
+
+### AI / ML 和数据工程
+
+AI 和 ML 开发者在系统编排方面面临挑战，例如管理复杂数据管道和跨 GPU 资源的作业协调。
+Temporal 的代码优先方法有助于更快地构建可靠服务，使其在 AI 公司中很受欢迎。例如：
+
+- [Descript 的视频处理编排](https://temporal.io/blog/ai-ml-and-data-engineering-workflows-with-temporal#descript)
+- [Neosync 的数据管道自动化](https://temporal.io/blog/ai-ml-and-data-engineering-workflows-with-temporal#neosync)
+
+### AI 代理
+
+AI 代理为 Temporal 带来了新的用例，例如长时间维护状态和在需要时实现无缝人工干预。
+Temporal 确保工具、LLM 和对话的持久执行，让您专注于业务逻辑而不是处理故障。例如：
+
+- [在 Lindy 创建可靠、可观测的代理](https://temporal.io/resources/case-studies/lindy-reliability-observability-ai-agents-temporal-cloud)
+- [Dust 的长时运行、持久代理](https://temporal.io/blog/how-dust-builds-agentic-ai-temporal)
+- [在 ZoomInfo 使用代理创建账户摘要](https://temporal.io/resources/on-demand/account-summaries-gen-ai)
+
+## 通用使用场景
+
+### 人工介入
+
+"人工介入"系统需要在某些步骤中进行人工交互，例如客户入职、表单或发票审批。
+这些是由生成事件的人类驱动的事件驱动系统，由于人类与系统其余部分之间的时序或不可靠连接，实现起来可能具有挑战性。
+它们可以使用 schedules 和 timers 来提示用户输入。
+
+**示例**：[使用 Go SDK 进行背景调查示例](https://learn.temporal.io/examples/go/background-checks/)。
+
+**代码示例**：[提示响应的候选人接受示例](https://learn.temporal.io/examples/go/background-checks/candidate-acceptance)
+
+### 多语言系统
+
+现代开发团队通常根据他们的专业知识和项目需求使用不同的编程语言。Temporal 通过内置的多语言功能支持这一点，允许团队继续使用他们喜欢的语言，同时一起工作。
+
+下面的示例展示了用不同语言编写的工作流执行如何相互发送消息。此示例展示了 Go、Java、PHP 和 TypeScript SDK。它还展示了如何正确传播错误，包括如何跨不同语言编写的工作流进行错误传播。
+
+**示例**：[多语言示例](https://github.com/temporalio/temporal-polyglot)。
+
+### 长时运行任务
+
+此使用场景与电子商务应用中的购物车工作流特别相关，您可以在不将状态管理在单独数据库中的情况下高效处理长时运行任务。
+它一次处理一条消息，确保每条消息只被处理一次。
+
+这种方法解决了长消息处理时间可能出现的问题，在其他系统中，这可能导致消费者故障转移（通常具有默认 5 分钟消息轮询超时）并可能导致多个消费者重复处理消息。
+Temporal 处理扩展任务持续时间的能力使其非常适合这种情况。
+[心跳功能](/encyclopedia/detecting-activity-failures#activity-heartbeat) 让您知道活动仍在工作，提供长时运行流程进度的可见性。
+
+**示例**：[电子商务示例](https://learn.temporal.io/tutorials/go/build-an-ecommerce-app/)。
+
+**代码示例**：[Temporal 电子商务](https://github.com/temporalio/temporal-ecommerce)
+
+## 设计模式
+
+### Saga
+
+Saga 模式是一种设计模式，用于通过将事务分解为一系列更小、可管理的子事务来管理和处理复杂工作流中的故障。
+如果工作流中的步骤失败， Saga 模式通过执行特定操作来撤销前面的步骤来补偿此故障。
+这确保了即使发生故障，系统也可以恢复到一致状态。
+
+**示例**：
+
+- [用 Python 构建旅行预订应用](https://learn.temporal.io/tutorials/python/trip-booking-app/)。
+- [使用 Temporal 简化 Saga 模式白皮书](https://pages.temporal.io/download-saga-pattern-made-easy)
+- [编排还是编排您的 saga，这就是问题所在](https://temporal.io/blog/to-choreograph-or-orchestrate-your-saga-that-is-the-question)
+- [Saga 网络研讨会](https://pages.temporal.io/on-demand-webinar-what-is-a-saga.html)
+
+### 状态机
+
+状态机是一种软件设计模式，用于根据状态变化来修改系统行为。
+虽然状态机在软件开发中广泛使用，但将它们应用于复杂业务流程可能是一项困难的工作。
+Temporal 通过提供结构化的工作流开发方法简化了状态机的复杂性，避免了状态机所需的大量状态管理代码。
+
+**示例**：[简化状态机白皮书](https://pages.temporal.io/download-state-machines-simplified.html)
+
+:::tip
+
+如果您对帮助您入门的代码感兴趣，请查看我们的 [Temporal 示例应用](https://learn.temporal.io/examples/)、[入门教程](https://learn.temporal.io/getting_started/)或[基于项目的教程](https://learn.temporal.io/tutorials/)。
+
+:::

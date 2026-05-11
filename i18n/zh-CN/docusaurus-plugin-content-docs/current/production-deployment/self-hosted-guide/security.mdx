@@ -1,0 +1,362 @@
+---
+id: security
+title: Temporal 平台安全功能
+sidebar_label: 安全
+description: 了解 Temporal 平台的全面安全功能，包括使用 TLS 和 mTLS 的安全网络通信、强身份验证、可自定义授权以及单点登录集成，以保护您的数据和操作。
+slug: /self-hosted-guide/security
+toc_max_heading_level: 4
+keywords:
+  - auth
+  - developer-guide
+  - guide-context
+  - java
+  - security
+  - term
+tags:
+  - Temporal Service
+  - Self-hosting
+  - Security
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+:::info 公司安全
+
+关于 Temporal Technologies 的一般安全习惯信息，请参阅我们的 [信任页面](https://trust.temporal.io)。
+
+:::
+
+:::info 云安全
+
+关于 Temporal Cloud 安全功能的信息，请参阅我们的 [云安全页面](/cloud/security)
+:::
+
+Temporal 平台在设计时考虑了安全性，有许多功能可用于保护平台本身和用户数据的安全。
+
+安全的 Temporal Server 会加密其网络通信，并为向其发出的 API 调用设置身份验证和授权协议。
+如果没有这些保护，您的服务器可能会被不需要的实体访问。
+
+本页记录的是 Temporal 内置的可选安全措施。
+但是，用户也可以选择使用反向代理设计自己的安全架构，或者在 VPC 环境中运行不安全的实例。
+
+### 服务器示例
+
+https://github.com/temporalio/samples-server 代码库提供了两个示例，将在下面进一步说明：
+
+- **TLS：** 了解如何配置传输层安全（TLS）以保护 Temporal Service 内部以及应用程序进程与 Temporal Service 之间的网络通信安全。
+- **Authorizer：** 了解如何注入一个底层 authorizer 组件，用于控制对所有 API 调用的访问。
+
+### 使用 mTLS 进行传输加密
+
+Temporal 支持 Mutual Transport Layer Security (mTLS)，用于加密 Temporal Service 各服务之间以及应用程序进程与 Temporal Service 之间的网络流量。
+mTLS 可使用自签名证书或正确颁发的证书。
+mTLS 在 Temporal 的 [TLS 配置](/references/configuration#tls) 中设置。
+配置包含两个部分，以便可以使用不同的证书集和设置来加密 Temporal Service 内部流量和外部流量：
+
+- `internode`：用于加密 Temporal Service 节点之间通信的配置。
+- `frontend`：用于加密 Frontend 公共端点的配置。
+
+可以使用 [WithConfig](/references/server-options#withconfig) 或 [WithConfigLoader](/references/server-options#withconfigloader) Server 选项传递自定义配置。
+
+有关更多详细信息，请参阅 [TLS 配置参考](/references/configuration#tls)。
+
+### 身份验证
+
+有几种身份验证协议可用于防止不需要的访问，例如服务器、客户端和用户的身份验证。
+
+### 服务器
+
+为防止欺骗和 [MITM 攻击](https://en.wikipedia.org/wiki/Man-in-the-middle_attack)，您可以在相应 mTLS 配置的 `client` 部分中指定 `serverName`。
+这使已建立的连接能够验证端点，确保向任何连接客户端提供的服务器证书在其 CN 属性中具有适当的服务器名称。
+它可用于 `internode` 和 `frontend` 端点。
+
+有关 mTLS 设置的更多指导，请参阅 [samples-server 代码库](https://github.com/temporalio/samples-server/tree/main/tls)，您也可以联系我们获取进一步指导。
+
+### 客户端连接
+
+要限制客户端对 Temporal Service 端点的网络访问，您可以将其限制为具有特定证书颁发机构（CA）颁发的证书的客户端。
+在 [mTLS 配置](/references/configuration#tls) 的 `internode` 和 `frontend` 部分的 `clientCAFiles`/`clientCAData` 和 `requireClientAuth` 属性中使用。
+
+### 用户
+
+要限制特定用户的访问，需要通过可扩展点和插件进行身份验证和授权，如下面 [授权](#authorization) 部分所述。
+
+#### 授权
+
+:::note
+关于 [`Authorizer`](#authorizer-plugin) 和 [`ClaimMapper`](#claim-mapper) 的信息已移至其他位置。
+:::
+
+Temporal 为实现 API 调用授权提供了两个插件接口：
+
+- [`ClaimMapper`](#claim-mapper)
+- [`Authorizer`](#authorizer-plugin)
+
+授权和声明映射逻辑是可自定义的，可用于各种用例和身份方案。
+提供这些后，Frontend 在执行请求的操作之前会调用这些接口的实现。
+
+请参阅 https://github.com/temporalio/samples-server/blob/main/extensibility/authorizer 获取示例实现。
+
+<CaptionedImage
+    src="/diagrams/frontend-authorization-order-of-operations.png"
+    title="前端授权操作顺序"
+/>
+
+### 单点登录集成
+
+Temporal 可以通过使用 `ClaimMapper` 和 `Authorizer` 插件与单点登录（SSO）体验集成。
+默认 JWT `ClaimMapper` 实现可以按原样使用，也可以作为自定义类似插件实现的基础。
+
+### Temporal UI
+
+要使用环境凭证在 Temporal UI 中启用 SSO 身份验证，需要使用特定的环境变量配置 UI 容器，定义您的身份提供商和 OAuth 设置。
+在 docker-compose.yaml 中，设置 `TEMPORAL_AUTH_ENABLED=true` 以激活身份验证。
+接下来，使用以下环境变量指定所需的 OAuth 凭证和端点：
+
+- `TEMPORAL_AUTH_CLIENT_ID`
+- `TEMPORAL_AUTH_CLIENT_SECRET`
+- `TEMPORAL_AUTH_PROVIDER_URL`
+- `TEMPORAL_AUTH_CALLBACK_URL`
+
+这些值对应于 OAuth 身份提供商（如 Google、Auth0、Okta）提供的客户端凭证和端点。
+正确配置后，Temporal UI 会将用户重定向到您的 SSO 登录页面，并在访问时强制进行身份验证。
+此方法不需要任何额外的配置文件，非常适合使用安全环境变量注入的容器化环境。
+
+```yaml
+temporal-ui:
+  container_name: temporal-ui
+  depends_on:
+    - temporal
+  environment:
+    - TEMPORAL_GRPC_ENDPOINT=temporal:7233
+    - TEMPORAL_ADDRESS=temporal:7233
+    - TEMPORAL_AUTH_ENABLED=true
+    - TEMPORAL_AUTH_PROVIDER_URL=https://example.com
+    - TEMPORAL_AUTH_CLIENT_ID=xxxxxxxxxxxxxx
+    - TEMPORAL_AUTH_CLIENT_SECRET=xxxxxxxxxxxxxx
+    - TEMPORAL_AUTH_CALLBACK_URL=https://your-domain/auth/sso/callback
+    - TEMPORAL_AUTH_SCOPES=openid profile email
+  image: temporalio/ui:latest
+  networks:
+    - temporal-network
+  ports:
+    - 8080:8080
+```
+
+有关配置的一般指导，请参阅 [Temporal UI README](https://github.com/temporalio/ui?tab=readme-ov-file#configuration)。
+有关使用 Docker 配置的更多详细信息，请参阅 [Temporal UI Config](https://github.com/temporalio/ui/blob/c95265ee6431fd0f6cf78ae06373885d66a8ee0c/server/docker/config-template.yaml)。
+
+## Temporal Service 插件 {#plugins}
+
+Temporal Service 支持一些可插拔组件。
+
+### 什么是 ClaimMapper 插件？ {#claim-mapper}
+
+Claim Mapper 组件是一个可插拔组件，用于从 JSON Web Token (JWT) 中提取 Claims。
+
+此过程通过 `GetClaims` 方法实现，该方法将调用者的 `AuthInfo` 结构转换为关于调用者在 Temporal 中角色的 `Claims`。
+
+`Role`（在 Temporal 内部）是一个位掩码，组合一个或多个角色常量。
+在以下示例中，角色被分配了允许调用者读取和写入信息的常量。
+
+```go
+role := authorization.RoleReader | authorization.RoleWriter
+```
+
+`GetClaims` 是可自定义的，可以使用 `temporal.WithClaimMapper` 服务器选项进行修改。
+Temporal 还为您的使用提供了默认 JWT `ClaimMapper`。
+
+一种典型方法是让 `ClaimMapper` 解释调用者 JWT 中的自定义 `Claims`，例如组成员资格，并将它们映射到用户的 Temporal 角色。
+调用者 mTLS 证书中的主题信息也可以作为确定角色的参数。
+
+#### `AuthInfo`
+
+`AuthInfo` 是一个结构，传递给 `GetClaims`。`AuthInfo` 包含从 gRPC 请求的 `authorization` 头中提取的授权令牌。
+
+`AuthInfo` 包含一个指向 `pkix.Name` 结构的指针。
+该结构包含调用者 mTLS 证书的 [x.509](https://www.ibm.com/docs/en/ibm-mq/7.5?topic=certificates-distinguished-names) 可分辨名称。
+
+#### `Claims`
+
+`Claims` 是一个结构，包含授予调用者的权限声明信息。
+
+`Authorizer` 假定调用者已通过适当身份验证，并在做出授权决策时信任 `Claims`。
+
+#### 默认 JWT ClaimMapper
+
+Temporal 提供了一个默认 JWT `ClaimMapper`，用于提取形成 Temporal `Claims` 所需的信息。
+此插件需要一个公钥来验证数字签名。
+
+要获取默认 JWT `ClaimMapper` 的实例，请调用 `NewDefaultJWTClaimMapper` 并提供以下信息：
+
+- 一个 `TokenKeyProvider` 实例
+- 一个 `config.Authorization` 指针
+- 一个日志记录器
+
+默认 `ClaimMapper` 的代码也可用于构建自定义 `ClaimMapper`。
+
+#### 令牌密钥提供程序
+
+`TokenKeyProvider` 从符合特定格式的指定颁发者 URI 获取公钥。
+默认 JWT `ClaimMapper` 使用此组件随时间获取和刷新公钥。
+
+Temporal 提供了一个 `defaultTokenKeyProvider`。
+该组件动态获取遵循 [JWKS 格式](https://tools.ietf.org/html/rfc7517) 的公钥。
+它支持 `RSA` 和 `ECDSA` 等格式。
+
+```go
+provider := authorization.NewDefaultTokenKeyProvider(cfg, logger)
+```
+
+:::note
+
+`KeySourceURIs` 是以 [JWKS 格式](https://tools.ietf.org/html/rfc7517) 返回令牌颁发者公钥的 HTTP 端点。
+`RefreshInterval` 定义刷新密钥的频率。
+例如，[Auth0](https://auth0.com/) 公开的端点如 `https://YOUR_DOMAIN/.well-known/jwks.json`。
+
+:::
+
+默认情况下，`permissionsClaimName` 值使用 "permissions" 命名。
+
+使用 `config.Config.Global.Authorization.JWTKeyProvider` 配置插件。
+
+#### JSON Web Token 格式
+
+默认 JWT `ClaimMapper` 期望授权令牌格式如下：
+
+```
+Bearer <token>
+```
+
+JWT 令牌中的权限声明应是一组单独权限声明的集合。
+每个单独权限声明格式如下：
+
+```
+<namespace> : <permission>
+```
+
+然后将这些权限转换为调用者的 Temporal 角色。
+可以是 Temporal 的四个值之一：
+
+- read
+- write
+- worker
+- admin
+
+同一 Namespace 的多个权限会被 `ClaimMapper` 覆盖。
+
+##### 默认 JWT ClaimMapper 的 payload 示例
+
+```
+{
+   "permissions":[
+      "temporal-system:read",
+      "namespace1:write"
+   ],
+   "aud":[
+      "audience"
+   ],
+   "exp":1630295722,
+   "iss":"Issuer"
+}
+```
+
+### 什么是 Authorizer 插件？ {#authorizer-plugin}
+
+`Authorizer` 插件包含一个 `Authorize` 方法，该方法对每个传入的 API 调用都会调用。
+`Authorize` 接收有关 API 调用的信息以及调用者的角色和权限声明。
+
+`Authorizer` 支持广泛的授权逻辑，包括调用目标、角色/权限声明以及系统可用的其他数据。
+
+#### 配置
+
+必须将以下参数传递给 `Authorizer`：
+
+- `context.Context`：调用的常规上下文。
+- `authorization.Claims`：关于分配给调用者角色的声明。其预期用途在本页前面的 [`Claims`](#claims) 部分中描述。
+- `authorization.CallTarget`：API 调用的目标。
+
+`Authorizer` 然后返回两个决策之一：
+
+- `DecisionDeny`：不调用请求的 API 调用，并向调用者返回错误。
+- `DecisionAllow`：调用请求的 API 调用。
+
+:::warning 安全警告
+
+如果您**没有**明确配置 `Authorizer`，Temporal 使用默认的 `noopAuthorizer`。此默认设置允许**每个** API 请求，
+无需身份验证或访问控制。任何可以访问 Temporal Server 的人都可以调用任何 API，包括敏感的行政操作。
+对于生产环境或可访问不受信任客户端的环境（如通过互联网），**这是不安全的**。
+
+**要保护您的 Temporal Server，必须配置带有相应 `ClaimMapper` 的 `Authorizer` 插件。** 否则，您的部署实际上向任何具有网络访问权限的人开放。
+
+:::
+
+使用 [`temporal.WithAuthorizer`](/references/server-options#withauthorizer) 服务器选项配置您的 `Authorizer`，并使用
+[`temporal.WithClaimMapper`](/references/server-options#withclaimmapper) 服务器选项配置您的 `ClaimMapper`。
+
+```go
+temporalServer, err := temporal.NewServer(
+	temporal.WithAuthorizer(newCustomAuthorizer()),
+	temporal.WithClaimMapper(func(cfg *config.Config) authorization.ClaimMapper {
+		return newCustomClaimMapper(cfg)
+	}),
+)
+```
+
+#### 如何授权 SDK API 调用 {#authorize-api-calls}
+
+启用身份验证后，您可以授权对 Frontend Service 发出的 API 调用。
+
+Temporal Server [期望](#authentication)在配置了 [请求授权](#authorization) 时，API 调用随附的 gRPC 头中包含一个 `authorization` gRPC 头（带有授权令牌）。
+
+授权令牌可以通过实现 `io.temporal.authorization.AuthorizationTokenSupplier` 接口提供给 Temporal Java SDK。
+该实现应用于创建 `io.temporal.authorization.AuthorizationGrpcMetadataProvider`，可以在 ServiceStub gRPC 拦截器列表中配置。
+
+每次 SDK gRPC 请求都会调用该实现，并且可以提供动态令牌。
+
+**JWT**
+
+可以传递的一种令牌类型是 JWT 令牌。
+Temporal Server 提供了 [默认的 JWT 身份验证实现](#default-jwt-claimmapper)。
+
+**示例**
+
+```java
+AuthorizationTokenSupplier tokenSupplier =
+  //your implementation of token supplier
+  () -> "Bearer <Base64 url-encoded value of the token for default JWT ClaimMapper>";
+WorkflowServiceStubsOptions serviceStubOptions =
+  WorkflowServiceStubsOptions.newBuilder()
+    //other service stub options
+    .addGrpcMetadataProvider(new AuthorizationGrpcMetadataProvider(tokenSupplier))
+    .build();
+WorkflowServiceStubs service = WorkflowServiceStubs.newServiceStubs(serviceStubOptions);
+WorkflowClient client = WorkflowClient.newInstance(service);
+```
+
+相关阅读：
+
+- [如何保护 Temporal Service](/security)
+
+## 数据转换器 {#data-converter}
+
+每个 Temporal SDK 都提供了一个 [数据转换器](/dataconversion)，可以使用自定义 [Payload Codec](/payload-codec) 进行自定义，以编码和保护您的数据。
+
+有关哪些数据可以被编码、如何保护数据以及使用加密时的注意事项的详细信息，请参阅 [数据加密](/production-deployment/data-encryption)。
+
+#### Codec Server
+
+您可以将 [Codec Server](/codec-server) 与您的自定义 Payload Codec 结合使用，通过远程端点在本地对 Web UI 和 CLI 中看到的数据进行解码。
+但是，在使用 Codec Server 之前，请确保考虑 [远程数据编码](/remote-data-encoding) 的所有安全影响。
+
+有关如何设置 Codec Server 的详细信息，请参阅 [Codec Server 设置](/production-deployment/data-encryption#codec-server-setup)。
+
+## 限制和保护访问的配置选项  
+
+Temporal 提供了广泛的配置选项来限制和控制哪些调用者可以访问您的服务，以及这些服务在不同环境中的行为方式。这些选项帮助您在自托管部署中实施更严格的安全边界并为生产用例调整行为。有关可用设置及其配置方法的更多详细信息，请参阅以下参考：
+
+- [集群和服务器配置](/references/configuration) — 服务器和服务的静态配置设置。  
+
+- [动态配置](/references/dynamic-configuration) — 用于调整和行为控制的运行时可更新设置。  
+
+- [客户端环境配置](/references/client-environment-configuration) — 用于配置 Temporal 客户端的环境变量设置。  

@@ -1,0 +1,57 @@
+---
+id: dataconversion
+title: Temporal 如何处理应用数据？
+sidebar_label: 数据转换
+description: 本指南探讨 Temporal 平台中的数据转换器（Data Converter），详细介绍它们如何处理工作流输入和输出的序列化和编码，确保数据的安全性和可管理性。
+slug: /dataconversion
+toc_max_heading_level: 4
+keywords:
+  - encryption
+  - explanation
+  - keys
+  - payloads
+  - secrets
+  - data-converters
+tags:
+  - Concepts
+  - Encryption
+  - Data Converters
+  - Security
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+本指南概述了在 Temporal 平台上使用数据转换器进行数据处理的相关内容。
+
+Temporal 中的数据转换器是 SDK 组件，负责处理进出 Temporal Service 的数据的序列化和编码。
+工作流输入和输出需要进行序列化和反序列化，才能作为 JSON 发送到 Temporal Service。
+
+<CaptionedImage
+    src="/diagrams/default-data-converter.svg"
+    title="Data Converter 对数据进行编码和解码"
+    />
+
+数据转换器在将数据发送到 Temporal Service（作为工作流输入）时以及从工作流返回（作为输出）时都会执行相应步骤。
+由于 Temporal 提供工作流输出的访问方式的实现是不对称的：
+
+- 数据编码在使用默认转换器或自定义数据转换器将输入传递给 Temporal Service 时自动执行。例如，纯文本输入通常被序列化为 JSON 对象。
+- 数据解码可能由您的应用程序逻辑在工作流或活动中根据需要执行，但解码后的工作流结果永远不会被持久化回 Temporal Service。相反，它们以编码形式存储在 Temporal Service 上，您需要在使用 [`temporal workflow show`](/cli/workflow#show) 或浏览 Web UI 查看输出时提供额外参数。
+
+每条数据（如单个参数或返回值）都被编码为一个 [Payload](/dataconversion#payload)，由二进制数据和键值元数据组成。
+
+详细信息请参阅 API 参考：
+
+- [Go](https://pkg.go.dev/go.temporal.io/sdk/converter#DataConverter)
+- [Java](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/common/converter/DataConverter.html)
+- [Python](https://python.temporal.io/temporalio.converter.DataConverter.html)
+- [TypeScript](https://typescript.temporal.io/api/interfaces/common.DataConverter)
+
+### 什么是 Payload？ {#payload}
+
+[Payload](https://api-docs.temporal.io/#temporal.api.common.v1.Payload) 表示二进制数据，如活动的输入和输出以及工作流的数据。
+Payload 还包含描述其数据类型或其他参数的元数据，供自定义编码器/转换器使用。
+
+当通过 SDK 处理时，[默认数据转换器](/default-custom-data-converters#default-data-converter) 将您的数据/值序列化为 Payload，然后再将其发送到 Temporal Server。
+默认数据转换器将支持的类型值处理为 Payload。您可以创建自定义 [Payload 转换器](/payload-converter) 来应用不同的转换步骤。
+
+您还可以对 Payload 应用自定义编解码器，如加密或压缩。

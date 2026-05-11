@@ -1,0 +1,215 @@
+---
+id: schedules
+title: 定时器 - .NET SDK
+sidebar_label: 定时器
+description: 使用 Temporal .NET SDK 管理和优化预定的 Workflow；安排、创建、补充、更新、删除、描述、列出、暂停、触发和使用启动延迟选项。
+keywords:
+  - sdk
+  - dotnet
+  - 定时器
+tags:
+  - Workflows
+  - .Net SDK
+  - Temporal SDKs
+  - 定时器
+---
+
+本页面展示如何执行以下操作：
+
+- [安排 Workflow](#schedule-a-workflow)
+- [创建预定的 Workflow](#create-a-workflow)
+- [补充预定的 Workflow](#backfill-a-scheduled-workflow)
+- [删除预定的 Workflow](#delete-a-scheduled-workflow)
+- [描述预定的 Workflow](#describe-a-scheduled-workflow)
+- [列出预定的 Workflow](#list-a-scheduled-workflow)
+- [暂停预定的 Workflow](#pause-a-scheduled-workflow)
+- [触发预定的 Workflow](#trigger-a-scheduled-workflow)
+- [更新预定的 Workflow](#update-a-scheduled-workflow)
+- [使用启动延迟](#start-delay)
+
+## 安排 Workflow {#schedule-a-workflow}
+
+安排 Workflow 是任何自动化流程的关键方面，特别是在处理时间敏感的任务时。通过安排 Workflow，您可以自动化重复任务、减少人工干预的需要，并确保业务流程的及时执行。
+
+使用以下任何操作来帮助安排 Workflow 执行并控制您的自动化流程。
+
+### 创建预定的 Workflow {#create-a-workflow}
+
+创建操作使您能够创建新的定时器。创建新定时器时，会生成一个唯一的定时器 ID，您可以使用它在其他定时器命令中引用该定时器。
+
+要在 .NET 中创建预定的 Workflow 执行，请在 Client 上使用 [CreateScheduleAsync](https://dotnet.temporal.io/api/Temporalio.Client.ITemporalClient.html#Temporalio_Client_ITemporalClient_CreateScheduleAsync_System_String_Temporalio_Client_Schedules_Schedule_Temporalio_Client_Schedules_ScheduleOptions_)
+方法。
+然后将定时器 ID 和定时器对象传递给该方法以创建预定的 Workflow 执行。
+将定时器的 `Action` 属性设置为 `ScheduleActionStartWorkflow` 的实例以安排 Workflow 执行。
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Client.Schedules;
+
+var client = await TemporalClient.ConnectAsync(new("localhost:7233"));
+
+var handle = await client.CreateScheduleAsync(
+    "my-schedule-id",
+    new(
+        Action: ScheduleActionStartWorkflow.Create(
+            (MyWorkflow wf) => wf.RunAsync(),
+            new(id: "my-workflow-id", taskQueue: "my-task-queue")),
+        Spec: new()
+        {
+            Intervals = new List<ScheduleIntervalSpec> { new(Every: TimeSpan.FromDays(5)) },
+        }));
+```
+
+:::tip 定时器自动删除
+
+一旦定时器完成了创建所有 Workflow 执行，Temporal Service 会将其删除，因为它不会再触发。
+Temporal Service 不保证此删除何时发生。
+
+:::
+
+### 补充预定的 Workflow {#backfill-a-scheduled-workflow}
+
+补充操作在其指定时间范围之前执行操作。当您需要执行错过或延迟的操作，或者想在预定时间之前测试 Workflow 时，此命令很有用。
+
+要在 .NET 中补充预定的 Workflow 执行，请在定时器句柄上使用 [BackfillAsync()](https://dotnet.temporal.io/api/Temporalio.Client.Schedules.ScheduleHandle.html#Temporalio_Client_Schedules_ScheduleHandle_BackfillAsync_System_Collections_Generic_IReadOnlyCollection_Temporalio_Client_Schedules_ScheduleBackfill__Temporalio_Client_RpcOptions_) 方法。
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Client.Schedules;
+
+var client = await TemporalClient.ConnectAsync(new("localhost:7233"));
+
+var handle = client.GetScheduleHandle("my-schedule-id");
+var now = DateTime.Now;
+await handle.BackfillAsync(new List<ScheduleBackfill>
+{
+    new(
+        StartAt: now - TimeSpan.FromDays(30),
+        EndAt: now - TimeSpan.FromDays(20),
+        Overlap: ScheduleOverlapPolicy.AllowAll),
+});
+```
+
+### 删除预定的 Workflow {#delete-a-scheduled-workflow}
+
+删除操作使您能够删除定时器。删除定时器不会影响该定时器启动的任何 Workflow。
+
+要在 .NET 中删除预定的 Workflow 执行，请在定时器句柄上使用 [DeleteAsync()](https://dotnet.temporal.io/api/Temporalio.Client.Schedules.ScheduleHandle.html#Temporalio_Client_Schedules_ScheduleHandle_DeleteAsync_Temporalio_Client_RpcOptions_) 方法。
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Client.Schedules;
+
+var client = await TemporalClient.ConnectAsync(new("localhost:7233"));
+
+var handle = client.GetScheduleHandle("my-schedule-id");
+await handle.DeleteAsync();
+```
+
+### 描述预定的 Workflow {#describe-a-scheduled-workflow}
+
+描述操作显示当前定时器配置，包括有关过去、当前和未来 Workflow 运行的信息。当您想获取定时器及其关联 Workflow 运行的详细视图时，此命令很有帮助。
+
+要在 .NET 中描述预定的 Workflow 执行，请在定时器句柄上使用 [DescribeAsync()](https://dotnet.temporal.io/api/Temporalio.Client.Schedules.ScheduleHandle.html#Temporalio_Client_Schedules_ScheduleHandle_DescribeAsync_Temporalio_Client_RpcOptions_) 方法。
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Client.Schedules;
+
+var client = await TemporalClient.ConnectAsync(new("localhost:7233"));
+
+var handle = client.GetScheduleHandle("my-schedule-id");
+var desc = await handle.DescribeAsync();
+Console.WriteLine("Schedule info: {0}", desc.Info);
+```
+
+### 列出预定的 Workflow {#list-a-scheduled-workflow}
+
+列出操作列出所有可用的定时器。当您想查看所有定时器及其各自定时器 ID 的列表时，此命令很有用。
+
+要列出所有定时器，请在 Client 上使用 [ListSchedulesAsync()](https://dotnet.temporal.io/api/Temporalio.Client.ITemporalClient.html#Temporalio_Client_ITemporalClient_ListSchedulesAsync_Temporalio_Client_Schedules_ScheduleListOptions_) 异步方法。
+这返回一个异步枚举器。
+如果添加或删除了定时器，它可能不会立即在列表中可用。
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Client.Schedules;
+
+var client = await TemporalClient.ConnectAsync(new("localhost:7233"));
+await foreach (var desc in client.ListSchedulesAsync())
+{
+    Console.WriteLine("Schedule info: {0}", desc.Info);
+}
+```
+
+### 暂停预定的 Workflow {#pause-a-scheduled-workflow}
+
+暂停操作使您能够暂停和取消暂停定时器。当您暂停定时器时，与该定时器关联的所有未来 Workflow 运行都会暂时停止。当您由于维护或任何其他原因要暂时停止 Workflow 时，此命令很有用。
+
+要在 .NET 中暂停预定的 Workflow 执行，请在定时器句柄上使用 [PauseAsync()](https://dotnet.temporal.io/api/Temporalio.Client.Schedules.ScheduleHandle.html#Temporalio_Client_Schedules_ScheduleHandle_PauseAsync_System_String_Temporalio_Client_RpcOptions_) 方法。
+您可以向 `PauseAsync()` 方法传递一个 note 以提供暂停定时器的原因。
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Client.Schedules;
+
+var client = await TemporalClient.ConnectAsync(new("localhost:7233"));
+
+var handle = client.GetScheduleHandle("my-schedule-id");
+await handle.PauseAsync("Pausing the schedule for now");
+```
+
+### 触发预定的 Workflow {#trigger-a-scheduled-workflow}
+
+触发操作使用给定定时器触发立即操作。默认情况下，此操作受定时器重叠策略的约束。当您想在预定时间之外执行 Workflow 时，此命令很有帮助。
+
+要在 .NET 中触发预定的 Workflow 执行，请在定时器句柄上使用 [TriggerAsync()](https://dotnet.temporal.io/api/Temporalio.Client.Schedules.ScheduleHandle.html#Temporalio_Client_Schedules_ScheduleHandle_TriggerAsync_Temporalio_Client_Schedules_ScheduleTriggerOptions_) 方法。
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Client.Schedules;
+
+var client = await TemporalClient.ConnectAsync(new("localhost:7233"));
+
+var handle = client.GetScheduleHandle("my-schedule-id");
+await handle.TriggerAsync();
+```
+
+### 更新预定的 Workflow {#update-a-scheduled-workflow}
+
+更新操作使您能够更新现有定时器。当您需要修改定时器的配置（如开始时间、结束时间或间隔）时，此命令很有用。
+
+要在 .NET 中更新预定的 Workflow 执行，请在定时器句柄上使用 [UpdateAsync()](https://dotnet.temporal.io/api/Temporalio.Client.Schedules.ScheduleHandle.html#Temporalio_Client_Schedules_ScheduleHandle_UpdateAsync_System_Func_Temporalio_Client_Schedules_ScheduleUpdateInput_Temporalio_Client_Schedules_ScheduleUpdate__Temporalio_Client_RpcOptions_) 方法。
+此方法接受一个回调，该回调提供当前定时器的输入。
+可以从该回调中创建并返回新的定时器以执行更新。
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Client.Schedules;
+
+var client = await TemporalClient.ConnectAsync(new("localhost:7233"));
+
+var handle = client.GetScheduleHandle("my-schedule-id");
+await handle.UpdateAsync(input =>
+{
+    var newAction =  ScheduleActionStartWorkflow.Create(
+        (MyWorkflow wf) => wf.RunAsync(),
+        new(id: "my-workflow-id", taskQueue: "my-task-queue"));
+    return new(input.Description.Schedule with { Action = newAction });
+});
+```
+
+## 使用启动延迟 {#start-delay}
+
+使用 `StartDelay` 安排 Workflow 执行在特定的未来时间点执行，而不是重复执行。
+
+在 Client 的 `StartWorkflowAsync()` 或 `ExecuteWorkflowAsync()` 方法中的 `WorkflowOptions` 上使用 `StartDelay` 选项。
+
+```csharp
+var handle = await client.StartWorkflowAsync(
+    (MyWorkflow wf) => wf.RunAsync(),
+    new(id: "my-workflow-id", taskQueue: "my-task-queue")
+    {
+        StartDelay = TimeSpan.FromHours(3),
+    });
+```

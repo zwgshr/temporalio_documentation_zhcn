@@ -1,0 +1,26 @@
+---
+id: index
+title: 无服务器 Workers - Go SDK
+sidebar_label: 无服务器 Workers
+description: 使用 Go SDK 编写在无服务器计算上运行的 Temporal Workers。
+slug: /develop/go/workers/serverless-workers
+toc_max_heading_level: 4
+keywords:
+  - serverless
+  - go sdk
+  - worker
+tags:
+  - Workers
+  - Go SDK
+  - Serverless
+---
+
+无服务器 Workers 在临时按需计算上运行，而不是长期进程。
+Temporal 在任务到达时调用 Worker，工作完成后 Worker 关闭。
+
+有关无服务器 Workers 工作原理的概述，请参阅无服务器 Workers。
+有关端到端部署指南，请参阅部署无服务器 Worker。
+
+## 支持的提供商
+
+- AWS Lambda - 使用 `lambdaworker` 包将 Worker 作为 Lambda 函数运行。涵盖设置、配置、Lambda 调整后的默认值、可观察性和调用生命周期。

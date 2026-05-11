@@ -1,0 +1,94 @@
+---
+id: run-worker-process
+title: 运行 Worker 进程
+sidebar_label: 运行 Worker 进程
+description: 了解如何启动和配置 Temporal .NET Worker 进程。
+tags:
+  -Workers
+  -.NET
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+本指南介绍如何启动和配置 Temporal .NET Worker 进程。
+
+## 创建 Worker {#creating-a-worker}
+
+使用 `TemporalWorker` 类创建 Worker：
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Worker;
+
+var worker = new TemporalWorker(
+    client,
+    new TemporalWorkerOptions(taskQueue: "my-task-queue"));
+```
+
+## 注册 Workflows 和 Activities {#registering-workflows-and-activities}
+
+### 注册 Workflow {#registering-a-workflow}
+
+```csharp
+worker.RegisterWorkflowAsync<MyWorkflow>();
+```
+
+### 注册 Activity {#registering-an-activity}
+
+```csharp
+worker.RegisterActivityAsync<MyActivities>();
+```
+
+## 启动 Worker {#starting-the-worker}
+
+使用 `RunAsync` 方法启动 Worker：
+
+```csharp
+await worker.RunAsync();
+```
+
+## 完整示例 {#complete-example}
+
+```csharp
+using Microsoft.Extensions.Logging;
+using Temporalio.Client;
+using Temporalio.Worker;
+
+var client = await TemporalClient.ConnectAsync(new()
+{
+    TargetHost = "localhost:7233",
+    LoggerFactory = LoggerFactory.Logge,
+});
+
+using var worker = new TemporalWorker(
+    client,
+    new TemporalWorkerOptions(taskQueue: "my-task-queue")
+    {
+        MaxConcurrentWorkflows = 10,
+        MaxConcurrentActivities = 100,
+    });
+
+worker.RegisterWorkflowAsync<MyWorkflow>();
+worker.RegisterActivityAsync<MyActivities>();
+
+await worker.RunAsync();
+```
+
+## Worker 选项 {#worker-options}
+
+`TemporalWorkerOptions` 提供多种配置选项：
+
+| 选项 | 描述 |
+|------|------|
+| `TaskQueue` | Worker 监听的任务队列名称 |
+| `MaxConcurrentWorkflows` | 最大并发 Workflow 数量 |
+| `MaxConcurrentActivities` | 最大并发 Activity 数量 |
+| `MaxCachedWorkflows` | 缓存的最大 Workflow 数量 |
+| `WorkflowInterceptorTypes` | Workflow 拦截器类型 |
+| `ActivityInterceptorTypes` | Activity 拦截器类型 |
+
+## 下一步 {#next-steps}
+
+- 了解 [Worker 部署最佳实践](/best-practices/worker)
+- 学习 [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)

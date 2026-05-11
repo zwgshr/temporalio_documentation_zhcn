@@ -1,0 +1,154 @@
+---
+id: checklist
+title: Temporal 平台生产就绪检查清单
+sidebar_label: 生产检查清单
+description: 通过扩展、指标、负载测试和有效的 Workflow 版本控制技术优化您的 Temporal Service。确保强大的性能并保护您的工作流。
+slug: /self-hosted-guide/production-checklist
+toc_max_heading_level: 4
+keywords:
+  - checklist
+  - how-to
+  - metrics
+  - production
+  - production-readiness
+  - scaling
+  - versioning
+tags:
+  - Temporal Service
+  - Self-hosting
+  - Durable Execution
+---
+
+本页描述了自托管 Temporal 的客户面临的常见挑战，并分享了缓解这些问题的建议。
+
+Temporal 的核心是持久性和可靠性。
+为确保这种持久性和可靠性，必须根据最佳实践部署 Temporal Service。
+
+本指南提供了一条路径来证明 Temporal 消费者可以对 Temporal Service 充满信心，并列出了您作为用户应该对服务执行的关键测试列表。
+
+## 自托管挑战领域
+
+解决几个潜在挑战需要大量的工程和持续努力：
+
+- 应对峰值或增长工作负载的可扩展性
+- 全球托管
+- 运行时间、可用性和可靠性
+- 管理和控制平面
+- 延迟，必须保持低且一致
+- [安全](/self-hosted-guide/security)
+- 维护和升级
+- 为服务用户提供专家支持
+- 成本管理
+
+这些组件中的每一个都是构建关键任务 Temporal Service 的重要部分。
+如果没有证明的架构持久性，Temporal 的[持久执行](https://temporal.io/how-it-works)模型的价值就会受到损害。
+
+## 可变或增长工作负载的可扩展性 {#scaling-and-metrics}
+
+工作负载可能是高度可变的，您可能会遇到持续的工作负载峰值。
+Temporal 建议将集群扩展到远高于平均吞吐量的水平。
+请参阅 [扩展 Temporal：基础](https://temporal.io/blog/scaling-temporal-the-basics) 了解该主题的介绍。
+
+Temporal 服务器吞吐量通常受为 Temporal Service 配置的[分片](/temporal-service/temporal-server#history-shard)数量限制。
+分片是 Temporal Service 中的一个单元，通过它可以扩展并发 Workflow 执行吞吐量。
+分片容量（通常是整体集群吞吐量）在集群构建时设置，该集群设置以后无法调整。
+如需添加更多分片，需要重建集群并迁移到新集群。
+
+您的 Temporal Service 的需求将根据您预期的生产工作负载而有很大差异。
+您需要运行自己的概念验证测试并观察关键指标以了解系统健康状况和扩展需求。
+
+**负载测试。** 您可以使用 [Omes 基准测试工具](https://github.com/temporalio/omes/)，了解我们如何[对 Temporal 进行压力测试](https://temporal.io/blog/temporal-deep-dive-stress-testing/)，或编写您自己的测试工具。
+
+服务器发出的所有指标都[列在 Temporal 的源代码中](https://github.com/temporalio/temporal/blob/main/common/metrics/defs.go)。
+也有可以从客户端配置的等效指标。
+从高层次来看，您需要跟踪这三类指标：
+
+- **服务指标**：对于服务处理器发出的每个请求，我们发出带有 `type`、`operation` 和 `namespace` 标签的 `service_requests`、`service_errors` 和 `service_latency` 指标。
+  这让您对服务使用情况有基本的可见性，并允许您查看跨服务、命名空间甚至操作请求速率。
+- **持久性指标**：服务器为每个持久性操作发出 `persistence_requests`、`persistence_errors` 和 `persistence_latency` 指标。
+  这些指标包含 `operation` 标签，以便您可以获取每个操作的请求速率、错误率或延迟。
+  这些在识别由数据库引起的问题时非常有用。
+- **Workflow 执行统计**：服务器还会在 Workflow 执行完成时发出计数器。
+  这些有助于获取有关 Workflow 执行完成的整体统计信息。
+  使用每种 Workflow 执行完成类型的 `workflow_success`、`workflow_failed`、`workflow_timeout`、`workflow_terminate` 和 `workflow_cancel` 计数器。
+  这些包含 `namespace` 标签。
+
+## 可用性
+
+高水平的可用性和可靠性（99.99%）是任务关键部署的要求。
+Temporal 建议在负载测试期间测试此可用性级别。
+我们还建议在执行服务器升级时验证此可靠性级别，以确保不会丢失服务可用性。
+
+Temporal Clusters 可以根据需要部署在尽可能多的区域以满足各种要求：
+
+- 数据驻留
+- 延迟
+- 安全/隔离
+  这可能会成倍增加实施和维护集群的工作量。
+
+[Temporal Cloud 在各个云提供商区域可用](/cloud/service-availability)。
+
+## 管理和控制平面
+
+Temporal 的成功会导致更大的 Temporal 部署。
+需求可以增加，可以从单个区域的一两个生产用例变为多个区域的许多用例。
+运行多个 Temporal Services 是复杂的工作，因为每个都需要自己的设置、调整和配置。
+
+需要以统一的方式监控和管理所有 Temporal Services 会导致运营管理痛苦。
+考虑在 Temporal 之上添加一层来管理多个 Temporal Services：控制平面。
+控制平面管理和引导数据流，决定数据包应发送到哪里。
+Temporal Service 数据平面可以简化操作并提高效率。
+由于 Temporal 不提供自己的开源数据平面，因此滚动自己的数据平面可能很复杂，需要努力才能添加。
+
+Temporal Cloud 正好提供这种支持。
+使用 Temporal Cloud，可以从单个视图管理所有区域中的所有 Namespaces。
+[Temporal Cloud](https://temporal.io/cloud) 还具有可以委托个别 Namespaces 职责的 RBAC 功能。
+
+自托管 Temporal 开箱即用不支持 RBAC 或审计日志。
+Temporal Cloud 提供 RBAC 和 SSO 支持、审计日志、数据加密、第三方渗透测试验证以及 SOC 2-Type II 和 HIPAA 合规性。
+
+## 维护和升级
+
+Temporal 建议保持最新状态，不要落后于服务器版本。
+
+Temporal Server 主动更新，发布频率可达每两周一次。
+Temporal 建议[顺序升级](/self-hosted-guide/upgrade-server)，不要跳过任何次要版本，尽管您可以跳过补丁版本。
+不保证对 Temporal Server 的支持，但即使是社区也难以支持非常旧的服务器，因此我们鼓励您保持最新。
+您必须创建和维护基础设施来托管和运行自托管 Temporal 安装，例如 Kubernetes，以及用于持久化的数据存储。
+
+服务器升级可能会对自托管 Temporal Service 可用性产生负面影响。
+Temporal 建议在升级过程中进行负载和可用性测试，以了解性能影响。
+
+Temporal Cloud 更新由 Temporal Cloud 团队管理；Cloud 升级是无缝的。
+
+## 专家支持
+
+Temporal 建议构建 Temporal 服务的客户平台团队在 Temporal 应用程序的生命周期和广度上获得深入经验。
+
+具体活动包括：
+
+- [Worker 调优](/develop/worker-performance)
+- [Worker 最佳实践](/workers)
+- 代码审查
+- 设计指导
+- 培训
+- 代码审查
+- 安全审查
+- [指标](/references/sdk-metrics) 和监控
+- 技术入职
+
+[Temporal 支持](/cloud/support) 提供上述所有方面的指导。
+
+## 成本管理
+
+运行关键任务、全球 Temporal Service 可能很昂贵。
+Temporal Server 是一个复杂的系统和扩展系统。
+Temporal 建议随着性能需求的发展进行性能测试和规划扩展。
+遵循我们的指导可能会使您的自托管 Temporal Server 安装过大，但这是处理不可预测的峰值工作负载所必需的。
+性能测试可以帮助您正确调整环境大小。
+运行关键任务 Temporal 作为服务需要多个 Temporal Clusters 以实现高可用性和全球覆盖。
+
+最佳实践是让熟悉 Temporal Service 架构的经过培训、经验丰富的管理员维护您的 Temporal 服务器并提供关键任务服务。
+人员配置、培训和技能开发可能是维护 Temporal Service 的重大成本。
+
+[Temporal Cloud](https://temporal.io/cloud) 可以显著降低设置和扩展的成本。

@@ -1,0 +1,55 @@
+---
+id: index
+title: Temporal Platform 生产部署
+sidebar_label: 生产部署
+description:
+  通过在您的基础设施上部署代码、使用 Temporal Cloud 作为全托管服务或自托管，轻松将您的持久化应用提升到生产环境。
+slug: /production-deployment
+toc_max_heading_level: 4
+keywords:
+  - 生产部署
+tags:
+  - Temporal Service
+  - 自托管
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+要将您的应用投入生产，您需要部署以下组件：
+
+- 您的应用代码，包括您的基础设施上的 Workflow、Activity 和 Worker，使用您现有的构建、测试和部署工具。
+
+- 一个生产级别的 Temporal Service，用于协调您的 Workflow 和 Activity 的执行。
+  - 您可以使用 Temporal Cloud（全托管平台），也可以自托管该服务。
+
+:::tip 是否需要生产级 Temporal Service？
+
+如果您仍在本地开发和测试应用，可能不需要生产级 Temporal Service。请使用 [Temporal CLI 开发服务器](/cli/server#start-dev) —— 一个无需外部依赖的单一二进制文件：
+
+`temporal server start-dev`
+
+这会在您的本地机器上启动一个完整的 Temporal Service，包含 Web UI。无论您计划在生产环境中使用 Temporal Cloud 还是自托管，我们都推荐使用它进行本地开发。请参阅 [Temporal CLI 服务器](/cli/server) 页面了解配置选项。
+
+:::
+
+## 使用 Temporal Cloud
+
+您可以让我们来处理 Temporal Service 的运营，专注于您的应用。请按照 [Temporal Cloud 指南](/cloud) 开始使用。
+
+<CaptionedImage
+  src="/diagrams/basic-platform-topology-cloud.svg"
+  title="将您的应用实例连接到 Temporal Cloud"
+/>
+
+## 运行自托管 Temporal Service
+
+或者，您可以运行自己的生产级 Temporal Service 来编排您的持久化应用。请按照 [自托管指南](/self-hosted-guide) 开始使用。
+
+<CaptionedImage
+  src="/diagrams/basic-platform-topology-self-hosted.svg"
+  title="将您的应用实例连接到您的自托管 Temporal Service"
+/>
+
+## Worker 部署
+
+无论您使用 Temporal Cloud 托管还是在您自己的平台上托管，您都可以控制 Worker 的运行位置和规模。我们提供关于 [Worker 部署](/production-deployment/worker-deployments) 的指导。

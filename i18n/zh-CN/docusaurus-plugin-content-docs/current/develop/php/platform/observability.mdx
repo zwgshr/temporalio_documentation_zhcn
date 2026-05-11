@@ -1,0 +1,202 @@
+---
+id: observability
+title: Observability - PHP SDK
+sidebar_label: 可观测性
+description: Explore the Temporal Developer's guide on observability to learn about Visibility APIs and Search Attributes, helping you manage Workflow Executions efficiently.
+toc_max_heading_level: 4
+keywords:
+  - guide-context
+  - php
+  - logging and metrics
+  - search attribute
+  - search attributes
+  - upsert search attributes
+  - workflow
+tags:
+  - Observability
+  - Search Attributes
+  - Workflows
+  - PHP SDK
+  - Temporal SDKs
+---
+
+Temporal Developer 指南的可观测性部分涵盖了许多查看 [Temporal Application](/temporal#temporal-application) 当前状态的方法——即查看由 [Temporal Platform](/temporal#temporal-platform) 跟踪的 [Workflow Executions](/workflow-execution) 以及任何指定 Workflow 执行的状态，无论是当前还是执行过程中的某个点。
+
+本节涵盖与查看应用程序状态相关的功能，包括：
+
+- [从 Workflow 记录日志](#logging)
+- [可见性](#visibility)
+
+## 从 Workflow 记录日志 {#logging}
+
+日志记录使您能够在代码执行期间记录关键信息。
+日志创建审计跟踪并捕获有关 Workflow 操作的信息。
+适当的日志级别取决于您的具体需求。
+在开发或故障排除期间，您可能使用 debug 甚至 trace。
+在生产中，您可能使用 info 或 warn 以避免过多的日志量。
+
+日志记录器支持以下日志级别：
+
+| 级别   | 用途                                                                                                       |
+| ------- | --------------------------------------------------------------------------------------------------------- |
+| `TRACE` | 最详细的日志级别，用于非常细粒度的信息。                               |
+| `DEBUG` | 详细信息，通常用于调试目的。                                            |
+| `INFO`  | 关于应用程序操作的一般信息。                                                    |
+| `WARN`  | 表示可能有害的情况或不影响应用程序工作的小问题。 |
+| `ERROR` | 表示可能仍允许应用程序继续运行的错误条件。                    |
+
+Temporal SDK 核心通常使用 `WARN` 作为其默认日志级别。
+
+要在 Workflow 代码中获取 PSR-3 兼容的日志记录器，请使用 [`Workflow::getLogger()`](https://php.temporal.io/classes/Temporal-Workflow.html#method_getLogger) 方法。
+
+```php
+use Temporal\Workflow;
+
+#[Workflow\WorkflowInterface]
+class MyWorkflow
+{
+    #[Workflow\WorkflowMethod]
+    public function execute(string $param): \Generator
+    {
+        Workflow::getLogger()->info('Workflow started', ['parameter' => $param]);
+
+        // 您的 workflow 实现
+
+        Workflow::getLogger()->info('Workflow completed');
+        return 'Done';
+    }
+}
+```
+
+Workflow 日志记录器自动使用当前 Task Queue 名称丰富日志上下文。
+
+除非将 [`enableLoggingInReplay`](https://php.temporal.io/classes/Temporal-Worker-WorkerOptions.html#method_withEnableLoggingInReplay) Worker 选项设置为 true，否则在重放模式下会省略日志。
+
+```php
+$factory = WorkerFactory::create();
+$worker = $factory->newWorker('your-task-queue', WorkerOptions::new()
+    ->withEnableLoggingInReplay(true)
+);
+```
+
+### 默认日志记录器
+
+默认情况下，PHP SDK 使用 [`StderrLogger`](https://php.temporal.io/classes/Temporal-Worker-Logger-StderrLogger.html)，将日志消息输出到标准错误流。
+这些消息由 RoadRunner 自动捕获并以其 INFO 级别合并到其日志系统中，确保在开发和生产环境中正确收集日志。
+有关 RoadRunner 日志记录功能的更多详细信息，请参阅 [RoadRunner 日志文档](https://docs.roadrunner.dev/docs/logging-and-observability/logger)。
+
+### 如何提供自定义日志记录器 {#custom-logger}
+
+创建 Worker 时，您可以设置自定义 PSR-3 兼容日志记录器：
+
+```php
+$myLogger = new MyLogger();
+
+$workerFactory = WorkerFactory::create(converter: $converter);
+$worker = $workerFactory->newWorker(
+    taskQueue: 'my-task-queue',
+    logger: $myLogger,
+);
+```
+
+## 可见性 API {#visibility}
+
+术语"可见性"在 Temporal Platform 中指的是使操作员能够查看 Temporal Service 中当前存在的 Workflow Executions 的子系统和 API。
+
+### 如何使用搜索属性 {#search-attributes}
+
+检索 Workflow 执行的典型方法是通过其 Workflow Id。
+
+但是，有时您希望基于另一个属性检索一个或多个 Workflow Executions。例如，假设您想获取在一定时间范围内失败的所有特定类型的 Workflow Executions，以便您可以使用相同的参数启动新的 Workflow Executions。
+
+您可以使用[搜索属性](/search-attribute)做到这一点。
+
+- [默认搜索属性](/search-attribute#default-search-attribute)如 `WorkflowType`、`StartTime` 和 `ExecutionStatus` 会自动添加到 Workflow Executions。
+- [自定义搜索属性](/search-attribute#custom-search-attribute)可以包含您自己的特定于域的数据（如 `customerId` 或 `numItems`）。
+
+使用自定义搜索属性的步骤：
+
+- 使用 `temporal operator search-attribute create` 或 Cloud UI 在 Temporal Service 中创建新的搜索属性。
+- 设置 Workflow 执行的搜索属性值：
+  - 在 Client 上，将其作为选项包含在启动执行时。
+  - 在 Workflow 中调用 `UpsertSearchAttributes`。
+- 读取搜索属性的值：
+  - 在 Client 上调用 `DescribeWorkflow`。
+  - 在 Workflow 中查看 `WorkflowInfo`。
+- 使用 [List Filter](/list-filter) 按搜索属性查询 Workflow Executions：
+  - [在 Temporal CLI 中](/cli/workflow#list)。
+  - 在代码中调用 `ListWorkflowExecutions`。
+
+以下是如何查询 Workflow Executions：
+
+使用 Client 上的 [listWorkflowExecutions()](https://php.temporal.io/classes/Temporal-Client-WorkflowClientInterface.html#method_listWorkflowExecutions) 方法并将 [List Filter](/list-filter) 作为参数传递以过滤列出的 Workflow。
+结果是一个可迭代的分页器，因此您可以使用 `foreach` 循环迭代结果。
+
+```php
+$paginator = $workflowClient->listWorkflowExecutions('WorkflowType="GreetingWorkflow"');
+
+foreach ($paginator as $info) {
+    echo "Workflow ID: {$info->execution->getID()}\n";
+}
+```
+
+### 如何设置自定义搜索属性 {#custom-search-attributes}
+
+在 Temporal Service 中创建自定义搜索属性后（使用 `temporal operator search-attribute create` 或 Cloud UI），您可以在启动 Workflow 时设置自定义搜索属性的值。
+
+要设置自定义搜索属性，请在 Workflow 存根上使用 `WorkflowOptions` 上的 `withTypedSearchAttributes` 方法。
+类型化搜索属性是 `TypedSearchAttributes` 集合。
+
+```php
+$keyDestinationTime = SearchAttributeKey::forDatetime('DestinationTime');
+$keyOrderId = SearchAttributeKey::forKeyword('OrderId');
+
+$workflow = $workflowClient->newWorkflowStub(
+    OrderWorkflowInterface::class,
+    WorkflowOptions::new()
+        ->withWorkflowExecutionTimeout('10 minutes')
+        ->withTypedSearchAttributes(
+            TypedSearchAttributes::empty()
+                ->withValue($keyOrderId, $orderid)
+                ->withValue($keyDestinationTime, new \DateTimeImmutable('2028-11-05T00:10:07Z'))
+        ),
+);
+```
+
+### 如何更新搜索属性 {#upsert-search-attributes}
+
+在 Workflow 代码中，您可以使用 [`upsertTypedSearchAttributes`](https://php.temporal.io/classes/Temporal-Workflow.html#method_upsertTypedSearchAttributes) 动态添加或更新搜索属性。
+此方法对于需要根据内部逻辑或外部事件更改其属性的 Workflow 特别有用。
+
+```php
+#[Workflow\UpdateMethod]
+public function postponeDestinationTime(\DateInterval $interval)
+{
+    // 获取 DestinationTime 属性的键
+    $keyDestinationTime = SearchAttributeKey::forDatetime('DestinationTime');
+
+    /** @var DateTimeImmutable $destinationTime */
+    $destinationTime = Workflow::getInfo()->typedSearchAttributes->get($keyDestinationTime);
+
+    Workflow::upsertTypedSearchAttributes(
+        $keyDestinationTime->valueSet($destinationTime->add($interval)),
+    );
+}
+```
+
+### 如何从 Workflow 中删除搜索属性 {#remove-search-attribute}
+
+要删除之前设置的搜索属性，请将其设置为空 Map。
+
+```php
+#[Workflow\UpdateMethod]
+public function unsetDestinationTime()
+{
+    // 获取 DestinationTime 属性的键
+    $keyDestinationTime = SearchAttributeKey::forDatetime('DestinationTime');
+
+    Workflow::upsertTypedSearchAttributes(
+        $keyDestinationTime->valueUnset(),
+    );
+}
+```

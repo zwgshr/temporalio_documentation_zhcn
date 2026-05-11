@@ -1,0 +1,222 @@
+{
+  "version.label": {
+    "message": "当前版本",
+    "description": "The label for version current"
+  },
+  "sidebar.documentation.category.Evaluate": {
+    "message": "评估",
+    "description": "The label for category 'Evaluate' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Features": {
+    "message": "功能",
+    "description": "The label for category 'Features' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Serverless Workers": {
+    "message": "无服务器 Worker",
+    "description": "The label for category 'Serverless Workers' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Product release stages": {
+    "message": "产品发布阶段",
+    "description": "The label for category 'Product release stages' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Temporal Cloud": {
+    "message": "Temporal Cloud",
+    "description": "The label for category 'Temporal Cloud' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Develop": {
+    "message": "开发指南",
+    "description": "The label for category 'Develop' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Go SDK": {
+    "message": "Go SDK",
+    "description": "The label for category 'Go SDK' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Workflows": {
+    "message": "工作流",
+    "description": "The label for category 'Workflows' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Activities": {
+    "message": "活动",
+    "description": "The label for category 'Activities' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Workers": {
+    "message": "Worker",
+    "description": "The label for category 'Workers' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Client": {
+    "message": "客户端",
+    "description": "The label for category 'Client' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Temporal Nexus": {
+    "message": "Temporal Nexus",
+    "description": "The label for category 'Temporal Nexus' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Platform": {
+    "message": "平台",
+    "description": "The label for category 'Platform' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Best practices": {
+    "message": "最佳实践",
+    "description": "The label for category 'Best practices' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Data handling": {
+    "message": "数据处理",
+    "description": "The label for category 'Data handling' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Java SDK": {
+    "message": "Java SDK",
+    "description": "The label for category 'Java SDK' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Nexus": {
+    "message": "Nexus",
+    "description": "The label for category 'Nexus' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Integrations": {
+    "message": "集成",
+    "description": "The label for category 'Integrations' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.PHP SDK": {
+    "message": "PHP SDK",
+    "description": "The label for category 'PHP SDK' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Python SDK": {
+    "message": "Python SDK",
+    "description": "The label for category 'Python SDK' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.TypeScript SDK": {
+    "message": "TypeScript SDK",
+    "description": "The label for category 'TypeScript SDK' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category..NET SDK": {
+    "message": ".NET SDK",
+    "description": "The label for category '.NET SDK' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Ruby SDK": {
+    "message": "Ruby SDK",
+    "description": "The label for category 'Ruby SDK' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Rust SDK": {
+    "message": "Rust SDK",
+    "description": "The label for category 'Rust SDK' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Get started with Cloud": {
+    "message": "开始使用 Cloud",
+    "description": "The label for category 'Get started with Cloud' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Account access": {
+    "message": "账户访问",
+    "description": "The label for category 'Account access' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Metrics": {
+    "message": "指标",
+    "description": "The label for category 'Metrics' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.OpenMetrics": {
+    "message": "OpenMetrics",
+    "description": "The label for category 'OpenMetrics' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.PromQL": {
+    "message": "PromQL",
+    "description": "The label for category 'PromQL' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Billing and Usage": {
+    "message": "计费与使用",
+    "description": "The label for category 'Billing and Usage' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Connectivity": {
+    "message": "连接",
+    "description": "The label for category 'Connectivity' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.High Availability": {
+    "message": "高可用",
+    "description": "The label for category 'High Availability' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Migrate": {
+    "message": "迁移",
+    "description": "The label for category 'Migrate' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Export": {
+    "message": "导出",
+    "description": "The label for category 'Export' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Audit Logging": {
+    "message": "审计日志",
+    "description": "The label for category 'Audit Logging' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.CLI (tcld)": {
+    "message": "CLI (tcld)",
+    "description": "The label for category 'CLI (tcld)' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Deploy to production": {
+    "message": "部署到生产环境",
+    "description": "The label for category 'Deploy to production' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Self-host": {
+    "message": "自托管",
+    "description": "The label for category 'Self-host' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Worker deployments": {
+    "message": "Worker 部署",
+    "description": "The label for category 'Worker deployments' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.CLI (temporal)": {
+    "message": "CLI (temporal)",
+    "description": "The label for category 'CLI (temporal)' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.References": {
+    "message": "参考文档",
+    "description": "The label for category 'References' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Troubleshooting": {
+    "message": "故障排除",
+    "description": "The label for category 'Troubleshooting' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Encyclopedia": {
+    "message": "百科全书",
+    "description": "The label for category 'Encyclopedia' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Workflow Execution": {
+    "message": "Workflow 执行",
+    "description": "The label for category 'Workflow Execution' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Detecting application failures": {
+    "message": "检测应用故障",
+    "description": "The label for category 'Detecting application failures' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Event History": {
+    "message": "事件历史",
+    "description": "The label for category 'Event History' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Workflow Message Passing": {
+    "message": "Workflow 消息传递",
+    "description": "The label for category 'Workflow Message Passing' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Child Workflows": {
+    "message": "子 Workflow",
+    "description": "The label for category 'Child Workflows' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Visibility": {
+    "message": "可见性",
+    "description": "The label for category 'Visibility' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Temporal Service": {
+    "message": "Temporal Service",
+    "description": "The label for category 'Temporal Service' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Namespaces": {
+    "message": "命名空间",
+    "description": "The label for category 'Namespaces' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Extensibility": {
+    "message": "可扩展性",
+    "description": "The label for category 'Extensibility' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.category.Data Conversion": {
+    "message": "数据转换",
+    "description": "The label for category 'Data Conversion' in sidebar 'documentation'"
+  },
+  "sidebar.documentation.link.Changelog": {
+    "message": "更新日志",
+    "description": "The label for link 'Changelog' in sidebar 'documentation', linking to 'https://temporal.io/change-log'"
+  }
+}

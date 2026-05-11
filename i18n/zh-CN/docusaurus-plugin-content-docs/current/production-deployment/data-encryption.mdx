@@ -1,0 +1,173 @@
+---
+id: data-encryption
+title: 数据加密
+sidebar_label: 数据加密
+description: 了解 Temporal 中的数据加密功能，包括静态加密、传输加密和客户端侧加密。
+toc_max_heading_level: 4
+keywords:
+  - security
+  - encryption
+  - mTLS
+  - temporal cloud security
+tags:
+  - Security
+  - Data Protection
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+Temporal Platform 提供了多层加密来保护您的数据。本指南介绍 Temporal Cloud 和自托管部署中的加密选项。
+
+## 加密概述 {#encryption-overview}
+
+Temporal 提供以下加密层：
+
+- **传输层加密 (TLS/mTLS)**：保护客户端与服务端之间的通信
+- **静态数据加密**：加密存储在 Temporal 服务中的数据
+- **客户端侧加密**：在发送到 Temporal 之前对数据进行加密
+
+## Temporal Cloud 加密 {#temporal-cloud-encryption}
+
+Temporal Cloud 为所有数据提供静态加密和传输加密。
+
+### 传输加密 (mTLS) {#transport-encryption-mtls}
+
+Temporal Cloud 使用 mutual TLS 来加密所有通信：
+
+- 所有 gRPC 连接使用 TLS 1.2+ 加密
+- 客户端证书用于双向身份验证
+- 证书由 Temporal Cloud 或您自己的 CA 签名
+
+### 静态数据加密 {#data-at-rest-encryption}
+
+Temporal Cloud 自动加密所有存储的数据：
+
+- Workflow History 事件
+- Payload 数据（输入、输出）
+- Search Attributes
+- Namespace 配置
+
+## 自托管部署加密 {#self-hosted-encryption}
+
+自托管 Temporal 部署需要手动配置加密。
+
+### 配置 mTLS {#configuring-mtls}
+
+在 `config/config.yaml` 中配置 TLS：
+
+```yaml
+grpc:
+  port: 7233
+  tls:
+    enabled: true
+    certFile: /path/to/server.crt
+    keyFile: /path/to/server.key
+    requireClientAuth: true
+```
+
+### 静态加密 {#static-encryption}
+
+Temporal 支持使用 AES-256-GCM 进行静态数据加密：
+
+```yaml
+clusterMetadata:
+  staticEncryption:
+    enabled: true
+    keyFile: /path/to/encryption.key
+```
+
+## 客户端侧加密 {#client-side-encryption}
+
+对于敏感数据，Temporal 提供了 Data Converter 框架来实现客户端侧加密。
+
+### 实现加密 Data Converter {#implementing-encryption-data-converter}
+
+```typescript
+import { DataConverter, Payload } from '@temporalio/client';
+import { defaultDataConverter } from '@temporalio/internal-non-test';
+
+class EncryptionDataConverter implements DataConverter {
+  constructor(
+    private readonly encrypt: (data: Uint8Array) => Promise<Uint8Array>,
+    private readonly decrypt: (data: Uint8Array) => Promise<Uint8Array>
+  ) {}
+
+  async toPayload(value: unknown): Promise<Payload | undefined> {
+    const defaultPayload = await defaultDataConverter.toPayload(value);
+    if (!defaultPayload) return undefined;
+    
+    const encryptedData = await this.encrypt(defaultPayload.data);
+    return {
+      ...defaultPayload,
+      data: encryptedData,
+      metadata: {
+        ...defaultPayload.metadata,
+        'encryption': btoa('AES-256-GCM'),
+      },
+    };
+  }
+
+  async fromPayload<T>(payload: Payload): Promise<T> {
+    if (payload.metadata?.['encryption']) {
+      const decryptedData = await this.decrypt(payload.data);
+      const decryptedPayload = { ...payload, data: decryptedData };
+      const { metadata, ...rest } = decryptedPayload;
+      return defaultDataConverter.fromPayload({ ...rest });
+    }
+    return defaultDataConverter.fromPayload(payload);
+  }
+}
+```
+
+## Codec Server {#codec-server}
+
+Codec Server 用于在 Web UI 中显示加密数据。
+
+### 部署 Codec Server {#deploying-codec-server}
+
+```typescript
+import { Server } from '@temporalio/server';
+import { CompressionCodec } from '@temporalio/core';
+import { Aes256GcmCodec } from './codec';
+
+const server = new Server({
+  port: 8080,
+  codecs: [new Aes256GcmCodec()],
+  // 配置其他选项
+});
+
+await server.run();
+```
+
+### 配置 Codec Server 端点 {#configuring-codec-server-endpoint}
+
+在 Temporal Cloud 或自托管配置中设置 codec endpoint：
+
+```yaml
+ui:
+  codecEndpoint: https://your-codec-server.example.com
+```
+
+## 安全最佳实践 {#security-best-practices}
+
+1. **使用 mTLS**：始终启用 mutual TLS
+2. **轮换证书**：定期轮换 TLS 证书
+3. **客户端加密**：对敏感数据使用客户端侧加密
+4. **密钥管理**：使用安全的密钥管理系统（如 AWS KMS、HashiCorp Vault）
+5. **审计日志**：启用并监控审计日志
+
+## 合规性 {#compliance}
+
+Temporal Cloud 支持多种合规性标准：
+
+- SOC 2 Type II
+- HIPAA
+- GDPR
+- ISO 27001
+
+## 下一步 {#next-steps}
+
+- 配置 [mTLS 连接](/production-deployment/self-hosted-guide/security)
+- 部署 [Codec Server](/codec-server)
+- 查看 [安全最佳实践](/best-practices/security-controls)

@@ -1,0 +1,453 @@
+---
+id: standalone-activities
+title: 独立 Activity - Python SDK
+sidebar_label: 独立 Activity
+toc_max_heading_level: 4
+keywords:
+  - standalone activity
+  - activity execution
+  - execute activity
+  - activity handle
+  - list activities
+  - count activities
+  - python sdk
+tags:
+  - Activities
+  - Temporal Client
+  - Python SDK
+  - Temporal SDKs
+description: 使用 Temporal Python SDK 无需 Workflow 即可独立执行 Activity。
+---
+
+:::tip 支持、稳定性及依赖信息
+
+Temporal Python SDK 对 [独立 Activity](/standalone-activity) 的支持处于 [公开预览阶段](/evaluate/development-production-features/release-stages#public-preview)。
+
+:::
+
+独立 Activity 是独立运行的 Activity，不受 Workflow 编排。
+您无需从 Workflow 内部启动 Activity，而是直接从 Temporal Client 启动独立 Activity。
+
+编写 Activity 并将其注册到 Worker 的方式与 [Workflow Activity](/develop/python/activities/basics) 相同。
+唯一的区别是您直接从 Temporal Client 执行独立 Activity。
+
+本页面涵盖以下内容：
+
+- [开始使用独立 Activity](#get-started)
+- [运行注册了 Activity 的 Worker](#run-worker)
+- [执行独立 Activity](#execute-activity)
+- [启动独立 Activity 而不等待结果](#start-activity)
+- [获取现有独立 Activity 的句柄](#get-activity-handle)
+- [等待独立 Activity 的结果](#get-activity-result)
+- [列出独立 Activity](#list-activities)
+- [统计独立 Activity](#count-activities)
+- [使用 Temporal Cloud 运行独立 Activity](#run-standalone-activities-temporal-cloud)
+
+:::note
+
+本文档使用 [hello_standalone_activity](https://github.com/temporalio/samples-python/tree/main/hello_standalone_activity) 示例中的源代码。
+
+:::
+
+## 开始使用独立 Activity {#get-started}
+
+前提条件：
+
+- **Python 3.9+**
+
+- **[uv](https://docs.astral.sh/uv/)** - Python 包管理器。安装方式：
+
+  ```bash
+  brew install uv
+  ```
+
+  或参阅 [uv 安装指南](https://docs.astral.sh/uv/getting-started/installation/) 获取其他平台安装方式。
+
+- **Temporal Python SDK**（v1.23.0 或更高版本）
+
+  ```bash
+  uv add temporalio
+  ```
+
+- **Temporal CLI** v1.7.0 或更高版本
+
+  使用 Homebrew 安装：
+
+  ```bash
+  brew install temporal
+  ```
+
+  或参阅 [Temporal CLI 安装指南](/cli#install) 获取其他平台安装方式。
+
+  验证安装：
+
+  ```bash
+  temporal --version
+  ```
+
+启动 Temporal 开发服务器：
+
+```bash
+temporal server start-dev
+```
+
+此命令自动启动带有 Web UI 的 Temporal 开发服务器，并创建 `default` Namespace。
+它使用内存数据库，因此不要将其用于实际用例。
+
+:::info Temporal Cloud
+
+本页所有代码示例使用
+[`ClientConfig.load_client_connect_config()`](https://python.temporal.io/temporalio.envconfig.ClientConfig.html)
+来配置 Temporal Client 连接。它响应[环境变量](/references/client-environment-configuration)和 [TOML 配置文件](/references/client-environment-configuration)，因此相同代码可以在本地开发服务器和 Temporal Cloud 上运行，无需更改。
+请参阅下面的[使用 Temporal Cloud 运行独立 Activity](#run-standalone-activities-temporal-cloud)。
+
+:::
+
+Temporal Server 现在可以在 `localhost:7233` 上接受客户端连接，Temporal Web UI 将在 [http://localhost:8233](http://localhost:8233) 上可访问。
+独立 Activity 可从页面左上方附近的导航栏项访问：
+
+<img src="/img/standalone-activities-ui-nav.png" alt="独立 Activity Web UI 导航栏项" height="336" />
+
+克隆 [samples-python](https://github.com/temporalio/samples-python) 仓库以跟随学习：
+
+```
+git clone https://github.com/temporalio/samples-python.git
+cd samples-python
+```
+
+示例项目的结构如下：
+
+```
+hello_standalone_activity/
+├── my_activity.py
+├── worker.py
+├── execute_activity.py
+├── start_activity.py
+├── list_activities.py
+└── count_activities.py
+```
+
+## 编写 Activity 函数 {#write-activity}
+
+Temporal Python SDK 中的 Activity 只是一个带有 `@activity.defn`
+装饰器的普通函数。它可以是 `async def`。编写独立 Activity 的方式与编写由 Workflow 编排的 Activity 完全相同。
+实际上，一个 Activity 既可以作为独立 Activity 执行，也可以作为 Workflow Activity 执行。
+
+[hello_standalone_activity/my_activity.py](https://github.com/temporalio/samples-python/blob/main/hello_standalone_activity/my_activity.py)
+
+```python
+# my_activity.py
+from dataclasses import dataclass
+
+from temporalio import activity
+
+
+@dataclass
+class ComposeGreetingInput:
+    greeting: str
+    name: str
+
+
+@activity.defn
+def compose_greeting(input: ComposeGreetingInput) -> str:
+    activity.logger.info("Running activity with parameter %s" % input)
+    return f"{input.greeting}, {input.name}!"
+```
+
+## 运行注册了 Activity 的 Worker {#run-worker}
+
+为独立 Activity 运行 Worker 与为 Workflow Activity 运行 Worker 相同——您创建一个 Worker，注册 Activity，然后运行 Worker。
+Worker 不需要知道 Activity 是从 Workflow 还是作为独立 Activity 调用的。
+有关 Worker 设置和配置选项的更多详细信息，请参阅[如何运行 Worker](/develop/python/workers/run-worker-process#run-a-dev-worker)。
+
+[hello_standalone_activity/worker.py](https://github.com/temporalio/samples-python/blob/main/hello_standalone_activity/worker.py)
+
+```python
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+
+from temporalio.client import Client
+from temporalio.envconfig import ClientConfig
+from temporalio.worker import Worker
+
+from hello_standalone_activity.my_activity import compose_greeting
+
+
+async def main():
+    connect_config = ClientConfig.load_client_connect_config()
+    connect_config.setdefault("target_host", "localhost:7233")
+    client = await Client.connect(**connect_config)
+    worker = Worker(
+        client,
+        task_queue="my-standalone-activity-task-queue",
+        activities=[compose_greeting],
+        activity_executor=ThreadPoolExecutor(5),
+    )
+    print("worker running...", end="", flush=True)
+    await worker.run()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+打开一个新的终端，导航到 `samples-python` 目录，并运行 Worker：
+
+```bash
+uv run hello_standalone_activity/worker.py
+```
+
+保持此终端运行——Worker 需要保持运行以处理 Activity。
+
+## 执行独立 Activity {#execute-activity}
+
+使用
+[`client.execute_activity()`](https://python.temporal.io/temporalio.client.Client.html#execute_activity)
+执行独立 Activity。
+从应用程序代码调用，而不是从 Workflow 定义内部调用。
+这会将您的独立 Activity 持久化地加入 Temporal Server 队列，等待在 Worker 上执行，然后获取结果。
+
+[hello_standalone_activity/execute_activity.py](https://github.com/temporalio/samples-python/blob/main/hello_standalone_activity/execute_activity.py)
+
+```python
+import asyncio
+from datetime import timedelta
+
+from temporalio.client import Client
+from temporalio.envconfig import ClientConfig
+
+from hello_standalone_activity.my_activity import ComposeGreetingInput, compose_greeting
+
+
+async def my_application():
+    connect_config = ClientConfig.load_client_connect_config()
+    connect_config.setdefault("target_host", "localhost:7233")
+    client = await Client.connect(**connect_config)
+
+    activity_result = await client.execute_activity(
+        compose_greeting,
+        args=[ComposeGreetingInput("Hello", "World")],
+        id="my-standalone-activity-id",
+        task_queue="my-standalone-activity-task-queue",
+        start_to_close_timeout=timedelta(seconds=10),
+    )
+    print(f"Activity result: {activity_result}")
+
+
+if __name__ == "__main__":
+    asyncio.run(my_application())
+```
+
+运行它：
+
+1. 确保 Temporal Server 正在运行（来自上面的[开始使用](#get-started)步骤）。
+2. 确保 Worker 正在运行（来自上面的[运行 Worker](#run-worker)步骤）。
+3. 打开一个新的终端，导航到 `samples-python` 目录，并运行：
+
+```bash
+uv run hello_standalone_activity/execute_activity.py
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity execute \
+  --type compose_greeting \
+  --activity-id my-standalone-activity-id \
+  --task-queue my-standalone-activity-task-queue \
+  --start-to-close-timeout 10s \
+  --input '{"greeting": "Hello", "name": "World"}'
+```
+
+## 启动独立 Activity 而不等待结果 {#start-activity}
+
+启动独立 Activity 意味着向 Temporal Server 发送请求以持久化地将您的 Activity 作业加入队列，而不等候它在 Worker 上执行。
+
+使用
+[`client.start_activity()`](https://python.temporal.io/temporalio.client.Client.html#start_activity)
+启动您的独立 Activity 并获取句柄：
+
+```python
+activity_handle = await client.start_activity(
+    compose_greeting,
+    args=[ComposeGreetingInput("Hello", "World")],
+    id="my-standalone-activity-id",
+    task_queue="my-standalone-activity-task-queue",
+    start_to_close_timeout=timedelta(seconds=10),
+)
+```
+
+在 Temporal Server 和 Worker 运行的情况下，在 `samples-python` 目录中打开一个新的终端并运行：
+
+```bash
+uv run hello_standalone_activity/start_activity.py
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity start \
+  --type compose_greeting \
+  --activity-id my-standalone-activity-id \
+  --task-queue my-standalone-activity-task-queue \
+  --start-to-close-timeout 10s \
+  --input '{"greeting": "Hello", "name": "World"}'
+```
+
+## 获取现有独立 Activity 的句柄 {#get-activity-handle}
+
+您也可以使用 `client.get_activity_handle()` 为先前启动的独立 Activity 创建句柄：
+
+```python
+activity_handle = client.get_activity_handle(
+    activity_id="my-standalone-activity-id",
+    run_id="the-run-id",
+)
+```
+
+现在您可以使用该句柄等待结果、描述、取消或终止 Activity。
+
+## 等待独立 Activity 的结果 {#get-activity-result}
+
+在底层，调用 `client.execute_activity()` 等同于调用
+[`client.start_activity()`](https://python.temporal.io/temporalio.client.Client.html#start_activity)
+将独立 Activity 持久化地加入队列，然后调用 `await activity_handle.result()`
+等待 Activity 执行并获取结果：
+
+```python
+activity_result = await activity_handle.result()
+```
+
+或使用 Temporal CLI 按 Activity ID 等待结果：
+
+```bash
+temporal activity result --activity-id my-standalone-activity-id
+```
+
+## 列出独立 Activity {#list-activities}
+
+使用
+[`client.list_activities()`](https://python.temporal.io/temporalio.client.Client.html#list_activities)
+列出与[列表过滤器](/list-filter)查询匹配的独立 Activity 执行。结果是一个异步迭代器，产生 ActivityExecution 条目。
+
+这些 API 仅返回独立 Activity 执行。运行在 Workflow 内部的 Activity 不包含在内。
+
+[hello_standalone_activity/list_activities.py](https://github.com/temporalio/samples-python/blob/main/hello_standalone_activity/list_activities.py)
+
+```python
+import asyncio
+
+from temporalio.client import Client
+from temporalio.envconfig import ClientConfig
+
+
+async def my_application():
+    connect_config = ClientConfig.load_client_connect_config()
+    connect_config.setdefault("target_host", "localhost:7233")
+    client = await Client.connect(**connect_config)
+
+    activities = client.list_activities(
+        query="TaskQueue = 'my-standalone-activity-task-queue'",
+    )
+
+    async for info in activities:
+        print(
+            f"ActivityID: {info.activity_id}, Type: {info.activity_type}, Status: {info.status}"
+        )
+
+
+if __name__ == "__main__":
+    asyncio.run(my_application())
+```
+
+运行它：
+
+```bash
+uv run hello_standalone_activity/list_activities.py
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity list
+```
+
+查询参数接受与 [Workflow 可视性](/visibility) 使用的相同的[列表过滤器](/list-filter)语法。
+例如，"ActivityType = 'MyActivity' AND Status = 'Running'"。
+
+## 统计独立 Activity {#count-activities}
+
+使用 [`client.count_activities()`](https://python.temporal.io/temporalio.client.Client.html#count_activities) 统计与[列表过滤器](/list-filter)查询匹配的独立 Activity 执行数量。
+这会返回执行（运行中、已完成、失败等）的总计数——而不是排队任务的数量。
+它的计数方式与统计 Workflow 执行相同。
+
+[hello_standalone_activity/count_activities.py](https://github.com/temporalio/samples-python/blob/main/hello_standalone_activity/count_activities.py)
+
+```python
+import asyncio
+
+from temporalio.client import Client
+from temporalio.envconfig import ClientConfig
+
+
+async def my_application():
+    connect_config = ClientConfig.load_client_connect_config()
+    connect_config.setdefault("target_host", "localhost:7233")
+    client = await Client.connect(**connect_config)
+
+    resp = await client.count_activities(
+        query="TaskQueue = 'my-standalone-activity-task-queue'",
+    )
+
+    print("Total activities:", resp.count)
+
+    for group in resp.groups:
+        print(f"Group {group.group_values}: {group.count}")
+
+
+if __name__ == "__main__":
+    asyncio.run(my_application())
+```
+
+运行它：
+
+```bash
+uv run hello_standalone_activity/count_activities.py
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity count
+```
+
+## 使用 Temporal Cloud 运行独立 Activity {#run-standalone-activities-temporal-cloud}
+
+本页的代码示例使用 `ClientConfig.load_client_connect_config()`，因此相同代码可以在 Temporal Cloud 上运行——只需通过环境变量或 TOML 配置文件配置连接。
+无需更改代码。
+
+有关连接到 Temporal Cloud 的分步指南，包括 Namespace 创建、证书生成和 Cloud UI 中的身份验证设置，请参阅
+[连接到 Temporal Cloud](/develop/python/client/temporal-client#connect-to-temporal-cloud)。
+
+### 使用 mTLS 连接
+
+使用 Temporal Cloud Namespace 设置中的值设置以下环境变量：
+
+```
+export TEMPORAL_ADDRESS=<your-namespace>.<your-account-id>.tmprl.cloud:7233
+export TEMPORAL_NAMESPACE=<your-namespace>.<your-account-id>
+export TEMPORAL_TLS_CLIENT_CERT_PATH='path/to/your/client.pem'
+export TEMPORAL_TLS_CLIENT_KEY_PATH='path/to/your/client.key'
+```
+
+### 使用 API 密钥连接
+
+使用 Temporal Cloud API 密钥设置中的值设置以下环境变量：
+
+```
+export TEMPORAL_ADDRESS=<region>.<cloud_provider>.api.temporal.io:7233
+export TEMPORAL_NAMESPACE=<your-namespace>.<your-account-id>
+export TEMPORAL_API_KEY=<your-api-key>
+```
+
+然后按前面部分所示运行 Worker 和启动器代码。

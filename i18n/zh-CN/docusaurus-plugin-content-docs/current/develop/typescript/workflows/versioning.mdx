@@ -1,0 +1,266 @@
+---
+id: versioning
+title: 版本控制 - TypeScript SDK
+sidebar_label: 版本控制
+description: 使用 TypeScript SDK 的版本控制功能管理 Workflow 代码变更。
+toc_max_heading_level: 3
+keywords:
+  - versioning
+  - patching
+  - workflow
+  - deterministic
+tags:
+  - Workflows
+  - Versioning
+  - TypeScript SDK
+---
+
+## 版本控制概述 {#overview}
+
+Temporal 保留了 Workflow 的完整 Event History。
+当您需要更新正在运行的工作流使用的代码时，您必须考虑 Event History 中已经记录的内容。
+在更新工作流代码时，您需要确保新代码能够正确处理旧的 Event History 中存在的所有可能的执行路径。
+
+有关完整的概念概述，请参阅[版本控制](/encyclopedia/versioning)。
+
+## 什么时候需要补丁？ {#when}
+
+在以下情况下，您可能需要补丁：
+
+- **更改 Activity 签名**：如果您更改活动参数，您需要确保新代码和旧代码可以相互通信。
+- **添加新的 Activity 逻辑**：如果您添加新的活动调用，您需要确保它在旧的历史事件下不会崩溃。
+- **修改工作流逻辑**：如果您更改工作流的决策逻辑，您需要确保它能正确处理基于旧事件历史的所有可能状态。
+
+## 使用补丁 API {#using-patches}
+
+Temporal TypeScript SDK 提供了两个补丁 API：
+
+1. **`patched`**：在部署时启用代码路径，并验证 Worker 已升级。
+2. **`unpatched`**：在部署时停用一个代码路径。
+
+### `patched` API {#patched}
+
+使用 `patched` 在 Workflow 中引入新的代码路径：
+
+```typescript
+import { patched } from '@temporalio/workflow';
+
+export const exampleSignal = wf.defineSignal<[string]>('example');
+
+export async function myWorkflow(): Promise<void> {
+  let count = 0;
+
+  wf.setHandler(exampleSignal, (input: string) => {
+    if (patched('my-change')) {
+      // 新代码路径：处理新格式
+      count = parseInt(input, 10);
+    } else {
+      // 旧代码路径：处理旧格式
+      count = input.length;
+    }
+  });
+
+  await wf.condition(() => count > 0);
+}
+```
+
+### `unpatched` API {#unpatched}
+
+使用 `unpatched` 在 Workflow 中停用一个旧的代码路径：
+
+```typescript
+import { patched, unpatched } from '@temporalio/workflow';
+
+export async function myWorkflow(): Promise<void> {
+  let data: any;
+
+  wf.setHandler('update', (input) => {
+    if (unpatched('legacy-format')) {
+      // 旧格式处理
+      data = parseLegacyFormat(input);
+    } else {
+      // 新格式处理
+      data = parseNewFormat(input);
+    }
+  });
+
+  // ...
+}
+```
+
+### 版本比较 {#version-comparison}
+
+`patched` 和 `unpatched` 都支持版本比较：
+
+```typescript
+import { patched, GreaterThanOrEqual } from '@temporalio/workflow';
+
+export async function myWorkflow(): Promise<void> {
+  wf.setHandler('process', (input) => {
+    // 仅在版本 >= '2.0.0' 时启用
+    if (patched('feature-v2', { minVersion: '2.0.0' })) {
+      return processV2(input);
+    }
+    return processV1(input);
+  });
+}
+```
+
+## 版本命名 {#version-naming}
+
+版本标识符应该是描述性的和稳定的：
+
+```typescript
+// ✅ 好的：描述性名称
+patched('handle-user-preferences-v2')
+patched('migration-to-new-auth')
+
+// ❌ 坏的：脆弱的名称
+patched('fix-123')
+patched('temp-patch')
+```
+
+## 迁移策略 {#migration-strategies}
+
+### 活动参数更改
+
+更改活动参数时，使用补丁来处理新旧参数格式：
+
+```typescript
+export const processOrder = wf.defineActivity<typeof processOrder>('processOrder');
+
+export async function orderWorkflow(orderId: string): Promise<void> {
+  let order = await queryOrder(orderId);
+
+  if (patched('order-status-field')) {
+    // 新格式：order 对象有 status 字段
+    if (order.status === 'pending') {
+      // ...
+    }
+  } else {
+    // 旧格式：检查其他字段
+    if (order.isPending) {
+      // ...
+    }
+  }
+}
+```
+
+### 添加新的活动调用
+
+添加新活动时，使用补丁确保它在旧历史下不会崩溃：
+
+```typescript
+export const legacyActivity = wf.defineActivity<typeof legacyActivity>('legacyActivity');
+export const newActivity = wf.defineActivity<typeof newActivity>('newActivity');
+
+export async function myWorkflow(): Promise<void> {
+  // 旧活动始终运行
+  await legacyActivity();
+
+  // 新活动仅在新版本中运行
+  if (patched('add-notification')) {
+    await newActivity();
+  }
+}
+```
+
+### 修改工作流逻辑
+
+更改工作流逻辑时，使用补丁来维持两个代码路径：
+
+```typescript
+export async function paymentWorkflow(paymentId: string): Promise<void> {
+  const payment = await getPayment(paymentId);
+
+  if (patched('new-pricing')) {
+    // 新定价逻辑
+    const discount = calculateNewDiscount(payment.amount);
+    await processPayment(paymentId, discount);
+  } else {
+    // 旧定价逻辑
+    await processPayment(paymentId, 0);
+  }
+}
+```
+
+## 处理缺失字段 {#handling-missing-fields}
+
+当工作流代码引用历史事件中可能不存在的新字段时，使用 `patched` 来提供后备行为：
+
+```typescript
+export async function userProfileWorkflow(userId: string): Promise<void> {
+  const profile = await fetchProfile(userId);
+
+  if (patched('add-preferences')) {
+    // 新版本：使用新的 preferences 字段
+    return {
+      name: profile.name,
+      preferences: profile.preferences ?? {},
+    };
+  } else {
+    // 旧版本：没有 preferences 字段
+    return {
+      name: profile.name,
+    };
+  }
+}
+```
+
+## 部署顺序 {#deployment-order}
+
+使用 `unpatched` 确保在部署过程中平滑过渡：
+
+1. **部署 v2 代码**：包含 `unpatched` 检查的代码处理旧版本客户端
+2. **验证**：确保所有旧版本客户端已升级
+3. **清理**：移除旧代码路径
+
+```typescript
+export async function myWorkflow(): Promise<void> {
+  if (unpatched('legacy-endpoint')) {
+    // v1 端点
+    await legacyEndpoint();
+  } else {
+    // v2 端点
+    await newEndpoint();
+  }
+}
+```
+
+## 最佳实践 {#best-practices}
+
+### 版本名称
+
+- 使用描述性名称描述功能或变更
+- 版本名称应该是稳定的——不要在补丁名称中使用随机 ID 或时间戳
+- 永远不要重用版本名称
+
+### 测试
+
+- 测试每个代码路径
+- 使用 `patched` 和 `unpatched` 验证回退行为
+- 确保迁移路径得到正确测试
+
+### 监控
+
+- 在补丁代码路径中记录关键决策点
+- 监控哪些版本正在使用中
+- 跟踪何时可以安全移除旧代码路径
+
+## 故障排除 {#troubleshooting}
+
+### 补丁未触发
+
+如果补丁代码路径未被触发：
+
+1. 确保 Worker 已升级到最新版本
+2. 检查补丁名称是否匹配
+3. 验证 `patched` 和 `unpatched` 调用正确配对
+
+### 版本冲突
+
+如果遇到版本冲突：
+
+1. 确保补丁名称在所有代码中保持一致
+2. 检查您没有在同一代码路径中重用版本名称
+3. 验证所有 Worker 都在运行兼容的代码版本

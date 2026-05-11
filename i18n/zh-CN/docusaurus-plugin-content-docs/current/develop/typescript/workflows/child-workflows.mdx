@@ -1,0 +1,124 @@
+---
+id: child-workflows
+title: 子 Workflow - TypeScript SDK
+sidebar_label: 子 Workflow
+slug: /develop/typescript/workflows/child-workflows
+toc_max_heading_level: 2
+keywords:
+  - child-workflows
+tags:
+  - Workflows
+  - Child Workflows
+  - TypeScript SDK
+  - Temporal SDKs
+description: 使用 Temporal 的子 Workflow API 启动和管理子 Workflow 执行，包括设置父关闭策略、处理事件和高级子 Workflow 选项。
+---
+
+## 如何启动子 Workflow 执行 {#child-workflows}
+
+[子 Workflow 执行](/child-workflows) 是使用子 Workflow API 从另一个 Workflow 内调度的 Workflow 执行。
+
+使用子 Workflow API 时，子 Workflow 相关的事件（如 [StartChildWorkflowExecutionInitiated](/references/events#startchildworkflowexecutioninitiated)、[ChildWorkflowExecutionStarted](/references/events#childworkflowexecutionstarted) 和 [ChildWorkflowExecutionCompleted](/references/events#childworkflowexecutioncompleted)）会记录在子 Workflow 执行的 Event History 中。
+
+始终阻止进度，直到 [ChildWorkflowExecutionStarted](/references/events#childworkflowexecutionstarted) 事件记录到 Event History 中，以确保子 Workflow 执行已启动。之后，可以使用在子 Workflow 选项中设置的 `Abandon` [父关闭策略](/parent-close-policy)放弃子 Workflow 执行。
+
+要确保子 Workflow 执行已启动，首先在子 Workflow future 实例上调用子 Workflow 执行方法，这会返回不同的 future。
+
+然后获取一个对象的值，该对象充当结果的代理，最初未知，这就是等待子 Workflow 执行生成之前的对象。
+
+要启动子 Workflow 执行并返回其 [句柄](https://typescript.temporal.io/api/interfaces/workflow.ChildWorkflowHandle/)，请使用 [startChild](https://typescript.temporal.io/api/namespaces/workflow/#startchild)。
+
+```ts
+import { startChild } from '@temporalio/workflow';
+
+export async function parentWorkflow(names: string[]) {
+  const childHandle = await startChild(childWorkflow, {
+    args: [name],
+    // workflowId, // 在这里添加有业务意义的 workflow id
+    // // 常规 workflow 选项适用，有两个附加项（显示默认值）：
+    // cancellationType: ChildWorkflowCancellationType.WAIT_CANCELLATION_COMPLETED,
+    // parentClosePolicy: ParentClosePolicy.PARENT_CLOSE_POLICY_TERMINATE
+  });
+  // 您可以在此处使用 childHandle 进行 signal 或获取结果
+  await childHandle.signal('anySignal');
+  const result = childHandle.result();
+  // 您可以在此处使用 childHandle 进行 signal、query、cancel、terminate 或获取结果
+}
+```
+
+要启动子 Workflow 执行并等待其完成，请使用 [executeChild](https://typescript.temporal.io/api/namespaces/workflow/#executechild)。
+
+默认情况下，子 Workflow 与父 Workflow 在同一个 Task Queue 上调度。
+
+<!--SNIPSTART typescript-child-workflow -->
+[child-workflows/src/workflows.ts](https://github.com/temporalio/samples-typescript/blob/main/child-workflows/src/workflows.ts)
+```ts
+import { executeChild } from '@temporalio/workflow';
+
+export async function parentWorkflow(...names: string[]): Promise<string> {
+  const responseArray = await Promise.all(
+    names.map((name) =>
+      executeChild(childWorkflow, {
+        args: [name],
+        // workflowId, // 在这里添加有业务意义的 workflow id
+        // // 常规 workflow 选项适用，有两个附加项（显示默认值）：
+        // cancellationType: ChildWorkflowCancellationType.WAIT_CANCELLATION_COMPLETED,
+        // parentClosePolicy: ParentClosePolicy.PARENT_CLOSE_POLICY_TERMINATE
+      }),
+    ),
+  );
+  return responseArray.join('\n');
+}
+```
+<!--SNIPEND-->
+
+要从 Workflow 内部控制任何正在运行的 Workflow，请使用 [getExternalWorkflowHandle(workflowId)](https://typescript.temporal.io/api/namespaces/workflow/#getexternalworkflowhandle)。
+
+```ts
+import { getExternalWorkflowHandle, workflowInfo } from '@temporalio/workflow';
+
+export async function terminateWorkflow() {
+  const { workflowId } = workflowInfo(); // 不需要 await
+  const handle = getExternalWorkflowHandle(workflowId); // 同步函数，不是 async
+  await handle.cancel();
+}
+```
+
+如果未明确设置子 Workflow 选项，它们会从父 Workflow 选项继承其值。
+两个高级选项是子 Workflow 独有的：
+
+- [cancellationType](https://typescript.temporal.io/api/enums/proto.coresdk.child_workflow.ChildWorkflowCancellationType): 控制取消子 Workflow 时何时抛出 `CanceledFailure` 异常。
+- `parentClosePolicy`: 在下一节中说明。
+
+如果您需要取消子 Workflow 执行，请使用 [取消作用域](/develop/typescript/workflows/cancellation-scopes)。
+子 Workflow 执行在其包含作用域被取消时自动取消。
+
+### 如何设置父关闭策略 {#parent-close-policy}
+
+[父关闭策略](/parent-close-policy) 决定如果父 Workflow 变为关闭状态（已完成、失败或超时），子 Workflow 执行会发生什么。
+
+默认父关闭策略选项设置为终止子 Workflow 执行。
+
+要指定子 Workflow 对父 Workflow 达到关闭状态的反应，请使用 [`parentClosePolicy`](https://typescript.temporal.io/api/interfaces/workflow.ChildWorkflowOptions#parentclosepolicy) 选项。
+
+<!--SNIPSTART typescript-child-workflow -->
+[child-workflows/src/workflows.ts](https://github.com/temporalio/samples-typescript/blob/main/child-workflows/src/workflows.ts)
+```ts
+import { executeChild } from '@temporalio/workflow';
+
+export async function parentWorkflow(...names: string[]): Promise<string> {
+  const responseArray = await Promise.all(
+    names.map((name) =>
+      executeChild(childWorkflow, {
+        args: [name],
+        // workflowId, // 在这里添加有业务意义的 workflow id
+        // // 常规 workflow 选项适用，有两个附加项（显示默认值）：
+        // cancellationType: ChildWorkflowCancellationType.WAIT_CANCELLATION_COMPLETED,
+        // parentClosePolicy: ParentClosePolicy.PARENT_CLOSE_POLICY_TERMINATE
+      }),
+    ),
+  );
+  return responseArray.join('\n');
+}
+```
+<!--SNIPEND-->

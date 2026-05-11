@@ -1,0 +1,66 @@
+---
+id: data-conversion
+title: 负载转换 - Go SDK
+sidebar_label: 负载转换
+slug: /develop/go/data-handling/data-conversion
+toc_max_heading_level: 2
+tags:
+  - Data Converters
+  - Go SDK
+  - Temporal SDKs
+description: 使用 Go SDK 中的负载转换器自定义 Temporal 序列化应用程序对象的方式，包括复合数据转换器和自定义类型示例。
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+Temporal SDK 提供默认的[负载转换器](/payload-converter)，可以自定义该转换器以将自定义数据类型转换为[负载](/dataconversion#payload) 和反向转换。
+
+编码负载转换器应用的顺序取决于赋予数据转换器的顺序。
+您可以设置多个编码负载转换器来运行您的转换。
+当数据转换器收到要转换的值时，它会按顺序遍历每个负载转换器，直到处理该数据类型的转换器完成转换。
+
+负载转换器可以独立于负载编解码器进行自定义。
+Temporal 的转换器架构如下：
+
+<CaptionedImage
+    src="/img/info/converter-architecture.png"
+    title="Temporal converter architecture"
+/>
+
+## 使用自定义负载转换器 {#custom-payload-converter}
+
+使用[复合数据转换器](https://pkg.go.dev/go.temporal.io/sdk/converter#CompositeDataConverter)以指定顺序应用自定义的、特定类型的负载转换器。
+定义新的复合数据转换器并不总是实现自定义数据处理所必需的。
+您可以使用自定义编解码器覆盖默认转换器，但对于复杂的 Workflow 逻辑，可能需要复合数据转换器。
+
+`NewCompositeDataConverter` 从有序的特定类型负载转换器列表创建 `CompositeDataConverter` 的新实例。
+以下特定类型的负载转换器在 Go SDK 中可用，按默认数据转换器应用它们的顺序列出：
+
+- [NewNilPayloadConverter()](https://pkg.go.dev/go.temporal.io/sdk/converter#NilPayloadConverter.ToString)
+- [NewByteSlicePayloadConverter()](https://pkg.go.dev/go.temporal.io/sdk/converter#ByteSlicePayloadConverter)
+- [NewProtoJSONPayloadConverter()](https://pkg.go.dev/go.temporal.io/sdk/converter#ProtoJSONPayloadConverter)
+- [NewProtoPayloadConverter()](https://pkg.go.dev/go.temporal.io/sdk/converter#ProtoPayloadConverter)
+- [NewJSONPayloadConverter()](https://pkg.go.dev/go.temporal.io/sdk/converter#JSONPayloadConverter)
+
+应用负载转换器的顺序很重要，因为在序列化时，数据转换器会按该特定顺序尝试负载转换器，直到负载转换器返回非 nil 负载。
+
+要设置您的自定义负载转换器，请使用 [`NewCompositeDataConverter`](https://pkg.go.dev/go.temporal.io/sdk/converter#NewCompositeDataConverter) 并在客户端选项中将其设置为数据转换器。
+
+- 要用自定义 `NewCompositeDataConverter` 替换默认数据转换器，请使用以下命令。
+
+  ```go
+  dataConverter := converter.NewCompositeDataConverter(YourCustomPayloadConverter())
+  ```
+
+- 要将您的自定义类型转换添加到默认数据转换器，请使用以下命令保持默认值，但将您的自定义转换器设置在默认 JSON 回退之前。
+
+  ```go
+  dataConverter := converter.NewCompositeDataConverter(
+    converter.NewNilPayloadConverter(),
+    converter.NewByteSlicePayloadConverter(),
+    converter.NewProtoJSONPayloadConverter(),
+    converter.NewProtoPayloadConverter(),
+    YourCustomPayloadConverter(),
+    converter.NewJSONPayloadConverter(),
+  )
+  ```

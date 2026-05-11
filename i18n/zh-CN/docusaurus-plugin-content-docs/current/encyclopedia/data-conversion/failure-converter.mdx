@@ -1,0 +1,51 @@
+---
+id: failure-converter
+title: Failure Converter
+sidebar_label: Failure Converter
+description: Failure Converter 将错误消息和调用堆栈转换为编码格式，以增强安全性和可观察性。
+slug: /failure-converter
+toc_max_heading_level: 4
+keywords:
+  - encryption
+  - explanation
+  - keys
+  - payloads
+  - secrets
+  - data-converters
+  - failure-converter
+tags:
+  - Concepts
+  - Encryption
+  - Data Converters
+  - Security
+---
+
+本页面讨论 [Failure Converter](#failure-converter)。
+
+## 什么是 Failure Converter？ {#failure-converter}
+
+与输入和输出一样，Temporal 还使用自己的默认转换器逻辑来处理工作流生成的错误。
+默认 Failure Converter 将错误消息和调用堆栈复制为纯文本，然后此文本输出可直接访问这些工作流执行的 `Message` 字段。
+
+对于您的应用程序来说，这可能是不希望的。在某些情况下，错误可能包含特权或敏感信息，您需要防止这些信息泄露或通过侧信道获取。
+默认情况下，错误消息和调用堆栈不作为支持编解码器的 Payload 编码；您必须明确启用对这些常见属性的编码。
+
+如果您的错误可能包含敏感信息，您可以通过配置默认 Failure Converter 使用您的编码来加密消息和调用堆栈。
+这会将您的 `message` 和 `stack_trace` 字段移到一个通过您的 codec 处理的 Payload 中。
+
+例如，使用 Temporal Go SDK，您可以通过在调用 `client.Dial()` 时向 `client.Options{}` 添加 `FailureConverter` 参数来实现。
+`FailureConverter` 应通过设置 `EncodeCommonAttributes: true` 来覆盖 `DefaultFailureConverterOptions{}`，如下所示：
+
+```go
+c, err := client.Dial(client.Options{
+	// Set DataConverter here to ensure that workflow inputs and results are
+	// encoded as required.
+	DataConverter: mycustom.DataConverter,
+	FailureConverter: temporal.NewDefaultFailureConverter(temporal.DefaultFailureConverterOptions{
+		EncodeCommonAttributes: true,
+	}),
+})
+```
+
+如果由于某种原因您需要为 Failure 指定不同的转换器逻辑，您可以用自定义方法替换 `NewDefaultFailureConverter`。
+例如，如果您同时处理高度敏感的数据并使用复杂的日志/可观察性实现，您可能需要为每个实现不同的加密方法。

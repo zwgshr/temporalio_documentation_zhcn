@@ -1,0 +1,586 @@
+---
+id: testing-suite
+title: Testing - TypeScript SDK
+sidebar_label: Testing
+description: Temporal 应用程序开发指南的测试部分涵盖了 Workflow 和集成测试的框架，包括端到端、集成、单元测试和时间跳跃功能。
+toc_max_heading_level: 4
+keywords:
+  - testing
+tags:
+  - Testing
+  - TypeScript SDK
+  - Temporal SDKs
+---
+
+Temporal 应用程序开发指南的测试部分描述了促进 Workflow 和集成测试的框架。
+
+在 Temporal 的上下文中，你可以创建以下类型的自动化测试：
+
+- **端到端：** 运行带有所有 Workflow 和 Activities 的 Temporal Server 和 Worker；从 Client 启动 Workflow 并与之交互。
+- **集成：** 介于端到端和单元测试之间的任何内容。
+  - 使用模拟的 Context 和其他 SDK 导入（以及通常的网络请求）运行 Activities。
+  - 使用模拟 Activities 运行 Worker，并使用 Client 启动 Workflow。
+  - 使用模拟的 SDK 导入运行 Workflow。
+- **单元：** 运行一段 Workflow 或 Activity 代码（函数或方法）并模拟它调用的任何代码。
+
+我们通常建议你将大部分测试编写为集成测试。
+
+由于测试服务器支持时间跳跃，因此将测试服务器用于端到端测试和带 Worker 的集成测试。
+
+## 测试框架 {#test-frameworks}
+
+某些 SDK 对流行的测试框架、运行器或库有支持或示例。
+
+TypeScript 有 [Jest](https://jestjs.io/) 和 [Mocha](https://mochajs.org/) 的示例测试。
+
+**Jest**
+
+- 最低 Jest 版本：`27.0.0`
+- [示例测试文件](https://github.com/temporalio/samples-typescript/blob/main/activities-examples/src/workflows.test.ts)
+- [`jest.config.js`](https://github.com/temporalio/samples-typescript/blob/main/activities-examples/jest.config.js)（必须使用 [`testEnvironment: 'node'`](https://jestjs.io/docs/configuration#testenvironment-string)；不支持 `testEnvironment: 'jsdom'`）
+
+**Mocha**
+
+- [示例测试文件](https://github.com/temporalio/samples-typescript/blob/main/activities-examples/src/mocha/workflows.test.ts)
+- 测试覆盖率库：[`@temporalio/nyc-test-coverage`](https://github.com/temporalio/sdk-typescript/tree/main/packages/nyc-test-coverage)
+
+## 测试 Activities {#test-activities}
+
+可以使用模拟 Activity 环境测试 Activity，该环境提供了一种模拟 Activity 上下文、监听 Heartbeats 和取消 Activity 的方法。
+这种行为允许你通过直接调用它来隔离测试 Activity，而无需创建 Worker 来运行 Activity。
+
+### 运行 Activity {#run-an-activity}
+
+如果 Activity 引用其上下文，则需要在隔离测试时模拟该上下文。
+
+首先，创建一个 [`MockActivityEnvironment`](https://typescript.temporal.io/api/classes/testing.MockActivityEnvironment)。
+构造函数接受一个可选的部分 Activity [`Info`](https://typescript.temporal.io/api/interfaces/activity.Info) 对象，以防测试需要任何信息字段。
+
+然后使用 [`MockActivityEnvironment.run()`](https://typescript.temporal.io/api/classes/testing.MockActivityEnvironment#run) 在 Activity [Context](https://typescript.temporal.io/api/classes/activity.Context) 中运行函数。
+
+```ts
+import { activityInfo } from '@temporalio/activity';
+import { MockActivityEnvironment } from '@temporalio/testing';
+import assert from 'assert';
+
+// A function that takes two numbers and returns a promise that resolves to the sum of the two numbers
+// and the current attempt.
+async function activityFoo(a: number, b: number): Promise<number> {
+  return a + b + activityInfo().attempt;
+}
+
+// Create a MockActivityEnvironment with attempt set to 2. Run the activityFoo
+// function with parameters 5 and 35. Assert that the result is 42.
+const env = new MockActivityEnvironment({ attempt: 2 });
+const result = await env.run(activityFoo, 5, 35);
+assert.equal(result, 42);
+```
+
+### 监听 Heartbeats {#listen-to-heartbeats}
+
+当 Activity 发送 Heartbeat 时，确保你可以在测试代码中看到 Heartbeats，以便你可以验证它们。
+
+[`MockActivityEnvironment`](https://typescript.temporal.io/api/classes/testing.MockActivityEnvironment) 是一个 [`EventEmitter`](https://nodejs.org/api/events.html#class-eventemitter)，发出 `heartbeat` 事件，你可以使用它来监听 Activity 发出的 Heartbeats。
+
+当 Activity 由 Worker 运行时，Heartbeats 被限制以避免使服务器过载。
+但是，`MockActivityEnvironment` 不会限制 Heartbeats。
+
+```ts
+import { heartbeat } from '@temporalio/activity';
+import assert from 'assert';
+
+async function activityFoo(): Promise<void> {
+  heartbeat(6);
+}
+
+const env = new MockActivityEnvironment();
+
+env.on('heartbeat', (d: unknown) => {
+  assert(d === 6);
+});
+
+await env.run(activityFoo);
+```
+
+### 取消 Activity {#cancel-an-activity}
+
+如果 Activity 应该对 Cancellation 做出反应，你可以通过取消它来测试它是否正确反应。
+
+[`MockActivityEnvironment`](https://typescript.temporal.io/api/classes/testing.MockActivityEnvironment) 暴露了一个 [`.cancel()`](https://typescript.temporal.io/api/classes/testing.MockActivityEnvironment#cancel) 方法来取消 Activity Context。
+
+```ts
+import { CancelledFailure, heatbeat, sleep } from '@temporalio/activity';
+import { MockActivityEnvironment } from '@temporalio/testing';
+import assert from 'assert';
+
+async function activityFoo(): Promise<void> {
+  heartbeat(6);
+  // @temporalio/activity's sleep() is Cancellation-aware, which means that on Cancellation,
+  // CancelledFailure will be thrown from it.
+  await sleep(100);
+}
+
+const env = new MockActivityEnvironment();
+
+env.on('heartbeat', (d: unknown) => {
+  assert(d === 6);
+});
+
+await assert.rejects(env.run(activityFoo), (err) => {
+  assert.ok(err instanceof CancelledFailure);
+});
+```
+
+## 测试 Workflows {#test-workflows}
+
+### 如何模拟 Activities {#mock-activities}
+
+在单元测试你的 Workflows 时模拟 Activity 调用。
+
+在用 Worker 进行 Workflows 的集成测试时，你可以向 Worker 提供模拟 Activity 实现来模拟 Activities。
+
+仅实现被测试的 Workflow 相关的 Activities。
+
+```ts
+import type * as activities from './activities';
+
+// Creating a mock object of the activities.
+const mockActivities: Partial<typeof activities> = {
+  makeHTTPRequest: async () => '99',
+};
+
+// Creating a worker with the mocked activities.
+const worker = await Worker.create({
+  activities: mockActivities,
+  // ...
+});
+```
+
+### 如何跳过时间 {#skip-time}
+
+一些长期运行的 Workflow 可以持续数月甚至数年。
+实现测试框架允许你的 Workflow 代码跳过时间，并在几秒钟内完成测试，而不是 Workflow 指定的时长。
+
+例如，如果你有一个休眠一天的 Workflow，或者一个 Activity 失败并带有很长的重试间隔，你不需要等待整个睡眠期来测试睡眠函数是否工作。
+相反，通过快进时间来测试睡眠后发生的逻辑，并以及时的方式完成测试。
+
+大多数 SDK 中包含的测试框架是 Temporal Server 的内存实现，支持时间跳跃。
+时间是 `TestWorkflowEnvironment` 实例的全局属性：跳过时间（自动或手动）适用于所有当前运行的测试。
+如果你需要对不同测试使用不同的时间行为，请按顺序运行测试或使用独立的测试服务器实例。
+例如，你可以并行运行所有带自动时间跳跃的测试，然后按顺序运行所有带手动时间跳跃的测试，然后并行运行所有不带时间跳跃的测试。
+
+#### 设置时间跳跃 {#setting-up}
+
+在你选择的 SDK 中设置时间跳跃测试框架。
+
+```bash
+npm install @temporalio/testing
+```
+
+`@temporalio/testing` 包下载测试服务器并导出 [`TestWorkflowEnvironment`](https://typescript.temporal.io/api/classes/testing.TestWorkflowEnvironment)，你用它来连接 Client 和 Worker 到测试服务器并与测试服务器交互。
+
+[`TestWorkflowEnvironment.createTimeSkipping`](https://typescript.temporal.io/api/classes/testing.TestWorkflowEnvironment#createtimeskipping) 启动测试服务器。
+典型的测试套件应该设置一个测试环境实例来在所有测试中重用（例如，在 [Jest](https://jestjs.io/) `beforeAll` 钩子或 [Mocha](https://mochajs.org/) `before()` 钩子中）。
+
+```typescript
+import { TestWorkflowEnvironment } from '@temporalio/testing';
+
+let testEnv: TestWorkflowEnvironment;
+
+// beforeAll and afterAll are injected by Jest
+beforeAll(async () => {
+  testEnv = await TestWorkflowEnvironment.createTimeSkipping();
+});
+
+afterAll(async () => {
+  await testEnv?.teardown();
+});
+```
+
+`TestWorkflowEnvironment` 有 [`client`](https://typescript.temporal.io/api/classes/testing.TestWorkflowEnvironment#client) 和 [`nativeConnection`](https://typescript.temporal.io/api/classes/testing.TestWorkflowEnvironment#nativeconnection) 用于创建 Workers：
+
+```typescript
+import { Worker } from '@temporalio/worker';
+import { v4 as uuid4 } from 'uuid';
+import { workflowFoo } from './workflows';
+
+test('workflowFoo', async () => {
+  const worker = await Worker.create({
+    connection: testEnv.nativeConnection,
+    taskQueue: 'test',
+    ...
+  });
+  const result = await worker.runUntil(
+    testEnv.client.workflow.execute(workflowFoo, {
+      workflowId: uuid4(),
+      taskQueue: 'test',
+    })
+  );
+  expect(result).toEqual('foo');
+});
+```
+
+此测试使用测试连接创建一个 Worker，运行 Worker 直到 Workflow 完成，然后对 Workflow 的结果进行断言。
+Workflow 使用 `testEnv.client.workflow` 执行，它连接到测试服务器。
+
+#### 自动跳过时间 {#automatic-method}
+
+你可以在你选择的 SDK 中自动跳过时间。
+启动一个根据需要跳过时间的测试服务器进程。
+例如，在时间跳跃模式下，Timer（包括 sleeps 和条件超时）会被快进，除非 Activities 正在运行。
+
+测试服务器以"正常"时间开始。
+当你使用 `TestWorkflowEnvironment.client.workflow.execute()` 或 `.result()` 时，测试服务器切换到"跳跃"时间模式，直到 Workflow 完成。
+在"跳跃"模式下，timer（`sleep()` 调用和 `condition()` 超时）会被快进，除非 Activities 正在运行。
+
+`workflows.ts`
+
+```ts
+import { sleep } from '@temporalio/workflow';
+
+export async function sleeperWorkflow() {
+  await sleep('1 day');
+}
+```
+
+`test.ts`
+
+```ts
+import { sleeperWorkflow } from './workflows';
+
+test('sleep completes almost immediately', async () => {
+  const worker = await Worker.create({
+    connection: testEnv.nativeConnection,
+    taskQueue: 'test',
+    workflowsPath: require.resolve('./workflows'),
+  });
+  // Does not wait an entire day
+  await worker.runUntil(
+    testEnv.client.workflow.execute(sleeperWorkflow, {
+      workflowId: uuid(),
+      taskQueue: 'test',
+    }),
+  );
+});
+```
+
+#### 手动跳过时间 {#manual-method}
+
+在你选择的 SDK 中手动跳过时间。
+
+你可以从测试代码中调用 `testEnv.sleep()` 来推进测试服务器的时间。
+这对于测试中间状态或无限期长期运行的 Workflow 很有用。
+但是，要使用 `testEnv.sleep()`，你需要通过使用 `.start()` 而不是 `.execute()` 启动 Workflow（而不是调用 `.result()`）来避免自动时间跳跃。
+
+`workflows.ts`
+
+```ts
+import { sleep } from '@temporalio/workflow';
+import { defineQuery, setHandler } from '@temporalio/workflow';
+
+export const daysQuery = defineQuery('days');
+
+export async function sleeperWorkflow() {
+  let numDays = 0;
+
+  setHandler(daysQuery, () => numDays);
+
+  for (let i = 0; i < 100; i++) {
+    await sleep('1 day');
+    numDays++;
+  }
+}
+```
+
+`test.ts`
+
+```ts
+test('sleeperWorkflow counts days correctly', async () => {
+  const worker = await Worker.create({
+    connection: testEnv.nativeConnection,
+    taskQueue: 'test',
+    workflowsPath: require.resolve('./workflows'),
+  });
+
+  // `start()` starts the test server in "normal" mode, not skipped time mode.
+  // If you don't advance time using `testEnv.sleep()`, then `sleeperWorkflow()`
+  // will run for days.
+  handle = await testEnv.client.workflow.start(sleeperWorkflow, {
+    workflowId: uuid4(),
+    taskQueue,
+  });
+
+  worker.run();
+
+  let numDays = await handle.query(daysQuery);
+  assert.equal(numDays, 0);
+
+  // Advance the test server's time by 25 hours
+  await testEnv.sleep('25 hours');
+  numDays = await handle.query(daysQuery);
+  assert.equal(numDays, 1);
+
+  await testEnv.sleep('25 hours');
+  numDays = await handle.query(daysQuery);
+  assert.equal(numDays, 2);
+});
+```
+
+#### 在 Activities 中跳过时间 {#skip-time-in-activities}
+
+在你选择的 SDK 中的 Activities 中跳过时间。
+
+从模拟 Activity 中调用 [`TestWorkflowEnvironment.sleep`](https://typescript.temporal.io/api/classes/testing.TestWorkflowEnvironment#sleep)。
+
+在以下测试中，`processOrderWorkflow` 在一天后向用户发送通知。
+`processOrder` 模拟 Activity 调用 `testEnv.sleep('2 days')`，在此期间 Workflow 发送电子邮件（通过调用 `sendNotificationEmail` Activity）。
+
+然后，在 Workflow 完成后，我们断言 `sendNotificationEmail` 被调用了。
+
+<details>
+<summary>
+Workflow 实现
+</summary>
+
+<!--SNIPSTART typescript-timer-reminder-workflow-->
+[timer-examples/src/workflows.ts](https://github.com/temporalio/samples-typescript/blob/main/timer-examples/src/workflows.ts)
+```ts
+export async function processOrderWorkflow({
+  orderProcessingMS,
+  sendDelayedEmailTimeoutMS,
+}: ProcessOrderOptions): Promise<string> {
+  let processing = true;
+  // Dynamically define the timeout based on given input
+  const { processOrder } = proxyActivities<ReturnType<typeof createActivities>>({
+    startToCloseTimeout: orderProcessingMS,
+  });
+
+  const processOrderPromise = processOrder().then(() => {
+    processing = false;
+  });
+
+  await Promise.race([processOrderPromise, sleep(sendDelayedEmailTimeoutMS)]);
+
+  if (processing) {
+    await sendNotificationEmail();
+
+    await processOrderPromise;
+  }
+
+  return 'Order completed!';
+}
+```
+<!--SNIPEND-->
+
+</details>
+
+<!--SNIPSTART typescript-timer-reminder-test-->
+[timer-examples/src/test/workflows.test.ts](https://github.com/temporalio/samples-typescript/blob/main/timer-examples/src/test/workflows.test.ts)
+```ts
+it('sends reminder email if processOrder does not complete in time', async () => {
+  // This test doesn't actually take days to complete: the TestWorkflowEnvironment starts the
+  // Test Server, which automatically skips time when there are no running Activities.
+  let emailSent = false;
+  const mockActivities: ReturnType<typeof createActivities> = {
+    async processOrder() {
+      // Test server switches to "normal" time while an Activity is executing.
+      // Call `env.sleep` to skip ahead 2 days, by which time sendNotificationEmail
+      // should have been called.
+      await env.sleep('2 days');
+    },
+    async sendNotificationEmail() {
+      emailSent = true;
+    },
+  };
+  const worker = await Worker.create({
+    connection: env.nativeConnection,
+    taskQueue: 'test',
+    workflowsPath: require.resolve('../workflows'),
+    activities: mockActivities,
+  });
+  await worker.runUntil(
+    env.client.workflow.execute(processOrderWorkflow, {
+      workflowId: uuid(),
+      taskQueue: 'test',
+      args: [{ orderProcessingMS: ms('3 days'), sendDelayedEmailTimeoutMS: ms('1 day') }],
+    }),
+  );
+  assert.ok(emailSent);
+});
+```
+<!--SNIPEND-->
+
+### 在 Workflow 上下文中测试函数 {#workflow-context}
+
+对于要在 Workflow 上下文中运行的函数或方法（可以在那里获取当前 Workflow 信息，或者在 TypeScript 或 Python 的情况下运行在沙箱中），需要由 Worker 像运行 Workflow 一样运行它。
+
+:::note
+
+本节适用于 Python 和 TypeScript。
+在 Python 中，我们只允许测试 Workflow，而不是通用的 Workflow 相关代码。
+
+:::
+
+要测试你的 Workflow 代码中不是 Workflow 的函数，请将其导出所在的文件放入 [WorkerOptions.workflowsPath](https://typescript.temporal.io/api/interfaces/worker.WorkerOptions#workflowspath)。
+然后像运行 Workflow 一样执行该函数：
+
+`workflows/file-with-workflow-function-to-test.ts`
+
+```ts
+import { sleep } from '@temporalio/workflow';
+
+export async function functionToTest(): Promise<number> {
+  await sleep('1 day');
+  return 42;
+}
+```
+
+`test.ts`
+
+```ts
+const worker = await Worker.create({
+  connection: testEnv.nativeConnection,
+  workflowsPath: require.resolve(
+    './workflows/file-with-workflow-function-to-test',
+  ),
+});
+
+const result = await worker.runUntil(
+  testEnv.client.workflow.execute(functionToTest, workflowOptions),
+);
+
+assert.equal(result, 42);
+```
+
+如果 `functionToTest` 启动一个 Child Workflow，该 Workflow 必须从同一文件导出（以便 Worker 知道它）：
+
+```ts
+import { sleep } from '@temporalio/workflow';
+import { someWorkflowToRunAsChild } from './some-workflow';
+
+export { someWorkflowToRunAsChild };
+
+export async function functionToTest(): Promise<number> {
+  const result = await wf.executeChild(someWorkflowToRunAsChild);
+  return result + 42;
+}
+```
+
+### 在 Workflow 中使用 Assert {#assert-in-workflow}
+
+`assert` 语句是向 Workflow 上下文插入调试断言的一种方便方法。
+
+`assert` 方法在 Python 和 TypeScript 中可用。
+
+Node.js [`assert`](https://nodejs.org/api/assert.html) 模块包含在 Workflow 捆绑包中。
+
+默认情况下，失败的 `assert` 语句会抛出 `AssertionError`，这会导致 [Workflow Task](/tasks#workflow-task) 失败并无限期重试。
+
+要防止此行为，请使用 `@temporalio/testing` 中的 [`workflowInterceptorModules`](https://typescript.temporal.io/api/namespaces/testing/#workflowinterceptormodules)。
+这些拦截器捕获 `AssertionError` 并将其转换为 `ApplicationFailure`，导致整个 Workflow 执行失败（而不仅仅是 Workflow Task）。
+
+`workflows/file-with-workflow-function-to-test.ts`
+
+```ts
+import assert from 'assert';
+
+export async function functionToTest() {
+  assert.ok(false);
+}
+```
+
+`test.ts`
+
+```ts
+import {
+  TestWorkflowEnvironment,
+  workflowInterceptorModules,
+} from '@temporalio/testing';
+
+const worker = await Worker.create({
+  connection: testEnv.nativeConnection,
+  interceptors: {
+    workflowModules: workflowInterceptorModules,
+  },
+  workflowsPath: require.resolve(
+    './workflows/file-with-workflow-function-to-test',
+  ),
+});
+
+await worker.runUntil(
+  testEnv.client.workflow.execute(functionToTest, workflowOptions), // throws WorkflowFailedError
+);
+```
+
+## 如何重放 Workflow 执行 {#replay}
+
+重放重新创建 Workflow 执行的精确状态。
+你可以从其事件历史记录的开头重放 Workflow。
+
+重放仅在 [Workflow 定义](/workflow-definition) 与提供的历史记录从确定性角度兼容时才会成功。
+
+在测试对 Workflow 定义的更改时，我们建议将以下内容作为 CI 检查的一部分：
+
+1. 确定 Worker 代码下测试将针对哪些 Workflow 类型或 Task Queue（或两者）。
+2. 使用 SDK 客户端或通过 Temporal CLI 从每个 Task Queue 下载一组代表性开放和封闭 Workflow 的事件历史记录。
+3. 通过重放运行事件历史记录。
+4. 如果重放期间遇到任何错误，则 CI 失败。
+
+以下是获取和重放事件历史记录的示例：
+
+要重放单个事件历史记录，请使用 [worker.runReplayHistory](https://typescript.temporal.io/api/classes/worker.Worker#runreplayhistory)。
+
+当重放事件历史记录并检测到非确定性时（即 Workflow 代码与历史记录不兼容），会抛出 [DeterminismViolationError](https://typescript.temporal.io/api/classes/workflow.DeterminismViolationError)。
+如果由于任何其他原因重放失败，则抛出 [ReplayError](https://typescript.temporal.io/api/classes/worker.ReplayError)。
+
+在以下示例中，单个事件历史记录从磁盘上的 JSON 文件加载（从 [Web UI](/web-ui) 或 [Temporal CLI](/cli/workflow#show) 获取）：
+
+```ts
+const filePath = './history_file.json';
+const history = await JSON.parse(fs.promises.readFile(filePath, 'utf8'));
+await Worker.runReplayHistory(
+  {
+    workflowsPath: require.resolve('./your/workflows'),
+  },
+  history,
+);
+```
+
+或者，我们可以使用 Client 以编程方式下载事件历史记录：
+
+```ts
+const connection = await Connection.connect({ address });
+const client = new Client({ connection, namespace: 'your-namespace' });
+const handle = client.workflow.getHandle('your-workflow-id');
+const history = await handle.fetchHistory();
+await Worker.runReplayHistory(
+  {
+    workflowsPath: require.resolve('./your/workflows'),
+  },
+  history,
+);
+```
+
+为了确信对 Workflow 的更改可以安全部署，我们建议你从相关 Task Queue 获取事件历史记录并批量重放它们。
+你可以结合使用 [Client.workflow.list()](https://typescript.temporal.io/api/classes/client.WorkflowClient#list) 和 [worker.runReplayHistories()](https://typescript.temporal.io/api/classes/worker.Worker#runreplayhistories) API 来实现。
+
+在以下示例中（从服务器 1.18 起，需要启用 [Advanced Visibility](/visibility#advanced-visibility)），事件历史记录从服务器下载，然后通过传入客户端和一组 Workflow 执行来重放。
+异步迭代器返回的[结果](https://typescript.temporal.io/api/interfaces/worker.ReplayResult)包含有关 Workflow 执行的信息以及重放期间是否发生错误。
+
+```ts
+const executions = client.workflow.list({
+  query: 'TaskQueue=foo and StartTime > "2022-01-01T12:00:00"',
+});
+const histories = executions.intoHistories();
+const results = Worker.runReplayHistories(
+  {
+    workflowsPath: require.resolve('./your/workflows'),
+  },
+  histories,
+);
+for await (const result of results) {
+  if (result.error) {
+    console.error('Replay failed', result);
+  }
+}
+```

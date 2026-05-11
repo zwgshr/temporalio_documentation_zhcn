@@ -1,0 +1,28 @@
+---
+id: visibility
+title: 可见性
+sidebar_label: 可见性
+description: 在 Temporal Platform 中，"可见性"一词指的是子系统和 API，使运营商能够查看、筛选和搜索当前存在于 Temporal Service 中的工作流执行。
+slug: /temporal-service/visibility
+toc_max_heading_level: 4
+keywords:
+  - visibility
+tags:
+  - Concepts
+  - Temporal Service
+---
+
+本页讨论[可见性](#visibility)。
+
+## 什么是可见性？{#visibility}
+
+在 Temporal Platform 中，[可见性](/visibility)一词指的是子系统和 API，使运营商能够查看、筛选和搜索当前存在于 Temporal Service 中的工作流执行。
+
+Temporal Service 中的[可见性存储](/self-hosted-guide/visibility)存储持久化的工作流执行事件历史数据，并作为[持久化存储](/temporal-service/persistence)的一部分设置，以启用对存在于 Temporal Service 上的工作流执行进行列表和筛选详情。
+
+- [如何设置可见性存储](/self-hosted-guide/visibility)
+
+使用 Temporal Server v1.21，您可以设置[双重可见性](/dual-visibility)以将可见性存储从一个数据库迁移到另一个数据库。
+
+从 Temporal Server v1.21 起将对单独的标准和高级可见性设置进行弃用。
+检查[支持的数据库](/self-hosted-guide/visibility)以获取更新。

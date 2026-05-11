@@ -1,0 +1,394 @@
+---
+id: spring-ai
+title: Spring AI integration - Java SDK
+sidebar_label: Spring AI
+slug: /develop/java/integrations/spring-ai
+toc_max_heading_level: 2
+keywords:
+  - ai
+  - agents
+  - spring ai
+  - java
+  - integrations
+tags:
+  - Spring AI
+  - Java SDK
+  - Temporal SDKs
+  - Integrations
+  - AI Frameworks
+description: 使用 Temporal Spring AI 集成在 Java 中构建持久化 AI Agent。
+---
+
+[Spring AI](https://docs.spring.io/spring-ai/reference/) 是一个用于 Java 应用程序的 Agent 框架——聊天客户端、工具调用、向量存储、嵌入和 MCP 服务器，都通过 Spring Boot 连接。
+
+[Temporal Spring AI 集成](https://central.sonatype.com/artifact/io.temporal/temporal-spring-ai) 使 Spring AI Agent 持久化：模型调用通过记录在 Workflow 历史中的 Temporal Activity 运行，工具根据其类型分派，使每种类型在 Workflow 执行中到达正确的位置——Activity stub 和 Nexus stub 作为持久化操作，`@SideEffectTool` 类包装在 `Workflow.sideEffect` 中，普通工具直接在 Workflow 代码中运行。Agent 在失败时重试并确定性地重放，而无需更改您编写 Spring AI 代码的方式。
+
+该集成基于 Temporal Java SDK 的[插件系统](/develop/plugins-guide)构建，作为 `io.temporal:temporal-spring-ai` 模块与现有的 [Spring Boot 集成](/develop/java/integrations/spring-boot-integration)一起分发。
+
+:::info
+Spring AI 集成处于公开预览阶段。有关更多信息，请参阅 [Temporal 产品发布阶段指南](/evaluate/development-production-features/release-stages)。
+:::
+
+## 前置条件
+
+集成需要您的应用程序 classpath 上具有以下所有依赖项。如果其中任何依赖项缺失或低于所列最低版本，插件不会自动配置：
+
+| 依赖项 | 最低版本 |
+| ----------------- | --------------- |
+| Java | 17 |
+| Spring Boot | 3.x |
+| Spring AI | 1.1.0 |
+| Temporal Java SDK | 1.35.0 |
+
+您还需要 [`temporal-spring-boot-starter`](/develop/java/integrations/spring-boot-integration) 和一个 Spring AI 模型启动器（例如 `spring-ai-starter-model-openai`）——`temporal-spring-ai` 本身不会拉取模型提供者。
+
+## 添加依赖项
+
+将 `temporal-spring-ai` 与 `temporal-spring-boot-starter` 和一个 Spring AI 模型启动器一起添加（例如 `spring-ai-starter-model-openai`）。
+
+**[Apache Maven](https://maven.apache.org/):**
+
+```xml
+<dependency>
+    <groupId>io.temporal</groupId>
+    <artifactId>temporal-spring-ai</artifactId>
+    <version>${temporal-sdk.version}</version>
+</dependency>
+```
+
+**[Gradle Groovy DSL](https://gradle.org/):**
+
+```groovy
+implementation "io.temporal:temporal-spring-ai:${temporalSdkVersion}"
+```
+
+当 `temporal-spring-ai` 在 classpath 上时，`SpringAiPlugin` 会自动向 Spring Boot 集成创建的所有 Temporal Worker 注册 `ChatModelActivity`。当依赖项存在时，可选的 Activity 会自动配置：
+
+| 功能 | 依赖项 | 注册的 Activity |
+| ------------ | --------------- | ------------------------ |
+| 向量存储 | `spring-ai-rag` | `VectorStoreActivity` |
+| 嵌入 | `spring-ai-rag` | `EmbeddingModelActivity` |
+| MCP | `spring-ai-mcp` | `McpClientActivity` |
+
+## 从 Workflow 调用聊天模型
+
+在 Workflow 中将 `ActivityChatModel` 作为 Spring AI `ChatModel` 使用。每次调用都通过 Temporal Activity 发送，因此模型响应是持久的，并按照您的 Activity 选项进行重试。
+
+将 `ActivityChatModel` 包装在 `TemporalChatClient` 中以构建提示并注册工具：
+
+<!--SNIPSTART samples-java-spring-ai-chat-workflow-init-->
+[springai/basic/src/main/java/io/temporal/samples/springai/chat/ChatWorkflowImpl.java](https://github.com/temporalio/samples-java/blob/main/springai/basic/src/main/java/io/temporal/samples/springai/chat/ChatWorkflowImpl.java)
+```java
+@WorkflowInit
+public ChatWorkflowImpl(String systemPrompt) {
+  // Build an activity-backed chat model. The factory creates the activity stub
+  // internally and registers per-call Summaries on the Temporal UI.
+  ActivityChatModel activityChatModel = ActivityChatModel.forDefault();
+
+  // Create an activity stub for weather tools - these execute as durable activities
+  WeatherActivity weatherTool =
+      Workflow.newActivityStub(
+          WeatherActivity.class,
+          ActivityOptions.newBuilder()
+              .setStartToCloseTimeout(Duration.ofSeconds(30))
+              .setRetryOptions(RetryOptions.newBuilder().setMaximumAttempts(3).build())
+              .build());
+
+  // Create deterministic tools - these execute directly in the workflow
+  StringTools stringTools = new StringTools();
+
+  // Create side-effect tools - these are wrapped in Workflow.sideEffect()
+  // The result is recorded in history, making replay deterministic
+  TimestampTools timestampTools = new TimestampTools();
+
+  // Create chat memory - uses in-memory storage that gets rebuilt on replay
+  ChatMemory chatMemory =
+      MessageWindowChatMemory.builder()
+          .chatMemoryRepository(new InMemoryChatMemoryRepository())
+          .maxMessages(20)
+          .build();
+
+  // Build a TemporalChatClient with tools and memory
+  // - Activity stubs (weatherTool) become durable AI tools
+  // - plain workflow tool classes (stringTools) execute directly in workflow
+  // - @SideEffectTool classes (timestampTools) are wrapped in sideEffect()
+  // - PromptChatMemoryAdvisor maintains conversation history
+  this.chatClient =
+      TemporalChatClient.builder(activityChatModel)
+          .defaultSystem(systemPrompt)
+          .defaultTools(weatherTool, stringTools, timestampTools)
+          .defaultAdvisors(PromptChatMemoryAdvisor.builder(chatMemory).build())
+          .build();
+}
+
+```
+<!--SNIPEND-->
+
+`ActivityChatModel.forDefault()` 解析为默认的 Spring AI `ChatModel` bean。要在多模型应用程序中定位特定模型，请将其 bean 名称传递给 `ActivityChatModel.forModel("openai")`。
+
+:::note
+目前不支持流式响应。
+:::
+
+## 注册工具
+
+在 Spring AI 中，[工具](https://docs.spring.io/spring-ai/reference/api/tools.html) 是模型可以选择调用以获取数据或采取行动的方法——您通过注册它们（通常通过 `ChatClient.defaultTools(...)` 或按提示的 `tools(...)`）使它们对聊天客户端可用。聊天客户端向模型公布这些方法，模型决定调用哪个（如果有的话），框架运行选定的方u5b57并将结果反馈到对话中。
+
+Temporal 集成通过检查您注册的每个工具的类型并将其分派到适当的 Temporal 原语来扩展此功能，因此您可以在同一聊天客户端中混合持久化和 Workflow 内的工具。当工具是持久化的时，集成会为您处理 Temporal 确定性，而在非持久化时由您控制。
+
+### Activity stub
+
+用 `@ActivityInterface` 和 Spring AI `@Tool` 方法注释的接口会被自动检测并作为 Temporal Activity 执行。将此用于需要重试和超时的外部调用。
+
+<!--SNIPSTART samples-java-spring-ai-activity-tool-->
+[springai/basic/src/main/java/io/temporal/samples/springai/chat/WeatherActivity.java](https://github.com/temporalio/samples-java/blob/main/springai/basic/src/main/java/io/temporal/samples/springai/chat/WeatherActivity.java)
+```java
+@ActivityInterface
+public interface WeatherActivity {
+
+  /**
+   * Gets the current weather for a city.
+   *
+   * <p>The {@code @Tool} annotation makes this method available to the AI model, while the
+   * {@code @ActivityInterface} ensures it executes as a Temporal activity.
+   *
+   * @param city the name of the city
+   * @return a description of the current weather
+   */
+  @Tool(
+      description =
+          "Get the current weather for a city. Returns temperature, conditions, and humidity.")
+  @ActivityMethod
+  String getWeather(
+      @ToolParam(description = "The name of the city (e.g., 'Seattle', 'New York'") String city);
+
+  /**
+   * Gets the weather forecast for a city.
+   *
+   * @param city the name of the city
+   * @param days the number of days to forecast (1-7)
+   * @return the weather forecast
+   */
+  @Tool(description = "Get the weather forecast for a city for the specified number of days.")
+  @ActivityMethod
+  String getForecast(
+      @ToolParam(description = "The name of the city") String city,
+      @ToolParam(description = "Number of days to forecast (1-7)") int days);
+}
+```
+<!--SNIPEND-->
+
+### Nexus 服务 stub
+
+带有 `@Tool` 方法的 Nexus 服务 stub 会被自动检测并作为 [Nexus 操作](/develop/java/nexus) 调用，支持跨 Namespace 工具调用。
+
+### `@SideEffectTool`
+
+用 `@SideEffectTool` 注释的类中的每个 `@Tool` 方法都包装在 `Workflow.sideEffect()` 中。结果在首次执行时记录在历史中，之后从历史中重放。将此用于廉价、非确定性的操作，如时间戳或 UUID。
+
+<!--SNIPSTART samples-java-spring-ai-side-effect-tool-->
+[springai/basic/src/main/java/io/temporal/samples/springai/chat/TimestampTools.java](https://github.com/temporalio/samples-java/blob/main/springai/basic/src/main/java/io/temporal/samples/springai/chat/TimestampTools.java)
+```java
+@SideEffectTool
+public class TimestampTools {
+
+  private static final DateTimeFormatter FORMATTER =
+      DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z").withZone(ZoneId.systemDefault());
+
+  /**
+   * Gets the current date and time.
+   *
+   * <p>This is non-deterministic (returns different values each time), but wrapped in sideEffect()
+   * it becomes safe for workflow replay.
+   *
+   * @return the current date and time as a formatted string
+   */
+  @Tool(description = "Get the current date and time")
+  public String getCurrentDateTime() {
+    return FORMATTER.format(Instant.now());
+  }
+
+  /**
+   * Gets the current Unix timestamp in milliseconds.
+   *
+   * @return the current time in milliseconds since epoch
+   */
+  @Tool(description = "Get the current Unix timestamp in milliseconds")
+  public long getCurrentTimestamp() {
+    return System.currentTimeMillis();
+  }
+
+  /**
+   * Generates a random UUID.
+   *
+   * @return a new random UUID string
+   */
+  @Tool(description = "Generate a random UUID")
+  public String generateUuid() {
+    return UUID.randomUUID().toString();
+  }
+
+  /**
+   * Gets the current date and time in a specific timezone.
+   *
+   * @param timezone the timezone ID (e.g., "America/New_York", "UTC", "Europe/London")
+   * @return the current date and time in the specified timezone
+   */
+  @Tool(description = "Get the current date and time in a specific timezone")
+  public String getDateTimeInTimezone(
+      @ToolParam(description = "Timezone ID (e.g., 'America/New_York', 'UTC', 'Europe/London'")
+          String timezone) {
+    try {
+      ZoneId zoneId = ZoneId.of(timezone);
+      DateTimeFormatter formatter =
+          DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z").withZone(zoneId);
+      return formatter.format(Instant.now());
+    } catch (Exception e) {
+      return "Invalid timezone: " + timezone + ". Use formats like 'America/New_York' or 'UTC'.";
+    }
+  }
+}
+```
+<!--SNIPEND-->
+
+### 普通工具
+
+任何带有 `@Tool` 方法但不是 Activity stub、Nexus stub 或 `@SideEffectTool` 的类直接在 Workflow 线程上运行。将此用于固有确定性的工具（如更新内存中 Agent 状态），或根据需要编排持久化原语，例如调用多个 Activity、子 Workflow、等待条件或其他 Temporal 持久化原语。
+
+<!--SNIPSTART samples-java-spring-ai-plain-tool-->
+[springai/basic/src/main/java/io/temporal/samples/springai/chat/StringTools.java](https://github.com/temporalio/samples-java/blob/main/springai/basic/src/main/java/io/temporal/samples/springai/chat/StringTools.java)
+```java
+public class StringTools {
+
+  @Tool(description = "Reverse a string, returning the characters in opposite order")
+  public String reverse(@ToolParam(description = "The string to reverse") String input) {
+    if (input == null) {
+      return null;
+    }
+    return new StringBuilder(input).reverse().toString();
+  }
+
+  @Tool(description = "Count the number of words in a text")
+  public int countWords(@ToolParam(description = "The text to count words in") String text) {
+    if (text == null || text.isBlank()) {
+      return 0;
+    }
+    return text.trim().split("\\s+").length;
+  }
+
+  @Tool(description = "Convert text to all uppercase letters")
+  public String toUpperCase(@ToolParam(description = "The text to convert") String text) {
+    if (text == null) {
+      return null;
+    }
+    return text.toUpperCase(java.util.Locale.ROOT);
+  }
+
+  @Tool(description = "Convert text to all lowercase letters")
+  public String toLowerCase(@ToolParam(description = "The text to convert") String text) {
+    if (text == null) {
+      return null;
+    }
+    return text.toLowerCase(java.util.Locale.ROOT);
+  }
+
+  @Tool(description = "Check if a string is a palindrome (reads the same forwards and backwards)")
+  public boolean isPalindrome(@ToolParam(description = "The text to check") String text) {
+    if (text == null) {
+      return false;
+    }
+    String normalized = text.toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", "");
+    String reversed = new StringBuilder(normalized).reverse().toString();
+    return normalized.equals(reversed);
+  }
+}
+```
+<!--SNIPEND-->
+
+## Activity 选项和重试行为
+
+`ActivityChatModel.forDefault()` 和 `forModel(name)` 使用合理的默认值构建聊天 Activity stub：2 分钟的开始到结束超时、3 次重试，以及 `org.springframework.ai.retry.NonTransientAiException` 和 `java.lang.IllegalArgumentException` 被分类为不可重试，因此错误的 API 密钥或无效提示会快速失败。
+
+当需要更精细的控制时，直接传递 `ActivityOptions`——特定的 Task Queue、[心跳](/develop/java/activities/execution#heartbeattimeout)、[优先级](/develop/task-queue-priority-fairness)或自定义 `RetryOptions`：
+
+```java
+ActivityChatModel chatModel = ActivityChatModel.forDefault(
+        ActivityOptions.newBuilder(ActivityChatModel.defaultActivityOptions())
+                .setTaskQueue("chat-heavy")
+                .build());
+```
+
+对于配置驱动的每模型覆盖，声明一个 `ChatModelActivityOptions` bean。插件在 `forDefault()` 或 `forModel(name)` 在 Workflow 中运行时咨询它。使用特殊键 `ChatModelTypes.DEFAULT_MODEL_NAME`（字面量 `"default"`）作为全局后备，适用于任何未明确列出的模型——包括第三方启动器贡献的模型：
+
+<!--SNIPSTART samples-java-spring-ai-per-model-options-->
+[springai/multimodel/src/main/java/io/temporal/samples/springai/multimodel/ChatModelConfig.java](https://github.com/temporalio/samples-java/blob/main/springai/multimodel/src/main/java/io/temporal/samples/springai/multimodel/ChatModelConfig.java)
+```java
+@Bean
+public ChatModelActivityOptions chatModelActivityOptions() {
+  return new ChatModelActivityOptions(
+      Map.of(
+          "anthropicChatModel",
+          ActivityOptions.newBuilder(ActivityChatModel.defaultActivityOptions())
+              .setStartToCloseTimeout(Duration.ofMinutes(5))
+              .setScheduleToCloseTimeout(Duration.ofMinutes(15))
+              .build()));
+}
+```
+<!--SNIPEND-->
+
+既不匹配注册的 `ChatModel` bean 也不等于 `"default"` 的键会导致插件构造失败，因此拼写错误会在启动时而不是首次调用时显现。
+
+`ActivityMcpClient.create()` 和 `create(ActivityOptions)` 以相同的方式处理 MCP 工具调用，默认超时为 30 秒。
+
+## 提供商特定的聊天选项
+
+提供商特定的 `ChatOptions` 子类——例如，`AnthropicChatOptions` 启用扩展思考，或 `OpenAiChatOptions` 设置 `reasoning_effort`——不变地通过 Activity 边界传递。通过 `ChatClient.defaultOptions(...)` 附加它们，插件在调用底层模型之前在 Activity 端重新应用它们：
+
+<!--SNIPSTART samples-java-spring-ai-provider-options-->
+[springai/multimodel/src/main/java/io/temporal/samples/springai/multimodel/MultiModelWorkflowImpl.java](https://github.com/temporalio/samples-java/blob/main/springai/multimodel/src/main/java/io/temporal/samples/springai/multimodel/MultiModelWorkflowImpl.java)
+```java
+AnthropicChatOptions thinkingOptions =
+    AnthropicChatOptions.builder()
+        .thinking(AnthropicApi.ThinkingType.ENABLED, 1024)
+        .temperature(1.0)
+        .maxTokens(4096)
+        .build();
+chatClients.put(
+    "think",
+    TemporalChatClient.builder(anthropicModel)
+        .defaultSystem(
+            "You are a helpful assistant powered by Anthropic with extended thinking. "
+                + "Use the thinking budget to reason carefully, then give a crisp answer "
+                + "that reflects the reasoning you did.")
+        .defaultOptions(thinkingOptions)
+        .build());
+```
+<!--SNIPEND-->
+
+传递通过依赖于 `ChatOptions` 子类覆盖 `copy()` 以返回其自身类型——Spring AI 附带的每个提供商类都是如此。
+
+## 消息中的媒体
+
+在将图像、音频或其他二进制内容附加到聊天消息时，首选基于 URI 的媒体。原始 `byte[]` 媒体会被序列化到每个聊天 Activity 的输入和结果有效载荷中，最终位于 Temporal Workflow 历史事件内部。服务器端历史事件有固定的 2 MiB 大小限制；为了给消息、工具定义和选项留出空间，插件对内联字节强制执行 **1 MiB 默认上限**，并以指向 URI 替代方案的非可重试 `ApplicationFailure` 快速失败。
+
+通过在 Worker 启动前设置系统属性 `io.temporal.springai.maxMediaBytes` 可覆盖此上限（正整数；`0` 禁用检查）。对于大于小缩略图的任何内容，将字节路由到 Activity 中的二进制存储，只将 URL 传递到对话中。
+
+## 使用向量存储、嵌入和 MCP
+
+当相应的 Spring AI 模块在 classpath 上时，集成会为向量存储、嵌入和 MCP 工具调用注册 Activity。将匹配的 Spring AI 类型注入到您的 Activity 或 Workflow 中，并像在任何 Spring AI 应用程序中一样使用它们——每个操作都通过 Temporal Activity 执行。
+
+您也可以显式注册这些插件，而不依赖自动配置：
+
+```java
+new VectorStorePlugin(vectorStore);
+new EmbeddingModelPlugin(embeddingModel);
+new McpPlugin();
+```
+
+`ActivityMcpClient` 包装了一个 Spring AI MCP 客户端，使远程 MCP 工具调用成为持久化 Activity 执行。
+
+## 资源
+
+- [`temporal-spring-ai` README](https://github.com/temporalio/sdk-java/blob/master/temporal-spring-ai/README.md) — 模块的完整参考
+- [Spring Boot 集成](/develop/java/integrations/spring-boot-integration) — 必需的配套模块
+- [插件系统](/develop/plugins-guide) — 集成如何向 Worker 和 Client 注册

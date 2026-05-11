@@ -1,0 +1,834 @@
+---
+id: message-passing
+title: 消息传递 - .NET SDK
+sidebar_label: 消息传递
+description: 使用 Temporal .NET SDK 进行查询、信号和更新开发。
+toc_max_heading_level: 3
+keywords:
+  - temporal dotnet signals
+  - 从 client 发送信号
+  - 从 workflow 发送信号
+  - 带启动的信号
+  - workflow 查询
+  - 发送查询
+  - workflow 更新
+  - 动态 workflow
+  - 动态 activity
+  - 动态信号
+  - 动态查询
+tags:
+  - .Net SDK
+  - Temporal SDKs
+---
+
+Workflow 可以像接收消息的有状态 Web 服务一样运行：查询、信号和更新。
+Workflow 实现通过可以响应传入消息并返回值的处理程序方法定义这些端点。
+Temporal Client 使用消息来读取 Workflow 状态和控制执行。
+有关此主题的概述，请参阅 [Workflow 消息传递](/encyclopedia/workflow-message-passing)。
+本页面介绍 Temporal .NET SDK 的这些功能。
+
+## 编写消息处理程序 {#writing-message-handlers}
+
+:::info
+以下代码是一个[工作解决方案](https://github.com/temporalio/samples-dotnet/tree/main/src/MessagePassing)的一部分。
+:::
+
+编写消息处理程序时遵循以下指南：
+
+- 消息处理程序在 Workflow 类上定义为方法，使用三个属性之一：[`WorkflowQueryAttribute`](https://dotnet.temporal.io/api/Temporalio.Workflows.WorkflowQueryAttribute.html)、[`WorkflowSignalAttribute`](https://dotnet.temporal.io/api/Temporalio.Workflows.WorkflowSignalAttribute.html) 和 [`WorkflowUpdateAttribute`](https://dotnet.temporal.io/api/Temporalio.Workflows.WorkflowUpdateAttribute.html)。
+- 处理程序和主 Workflow 函数的参数和返回值必须是[可序列化的](/dataconversion)。
+- 首选数据类而不是多个输入参数。数据类参数允许您添加字段而无需更改调用签名。请注意，如果新字段没有默认值，使用默认数据转换器进行序列化和反序列化可能会失败。
+
+### 查询处理程序 {#queries}
+
+[查询](/sending-messages#sending-queries)是一种从 Workflow 执行中检索状态的同步操作。
+定义为方法：
+
+```csharp
+[Workflow]
+public class GreetingWorkflow
+{
+    public enum Language
+    {
+        Chinese,
+        English,
+        French,
+        Spanish,
+        Portuguese,
+    }
+
+    public record GetLanguagesInput(bool IncludeUnsupported);
+
+    // ...
+
+    [WorkflowQuery]
+    public IList<Language> GetLanguages(GetLanguagesInput input) =>
+        Enum.GetValues<Language>().
+            Where(language => input.IncludeUnsupported || Greetings.ContainsKey(language)).
+            ToList();
+
+    // ...
+```
+
+或作为属性 getter：
+
+```csharp
+[Workflow]
+public class GreetingWorkflow
+{
+    public enum Language
+    {
+        Chinese,
+        English,
+        French,
+        Spanish,
+        Portuguese,
+    }
+
+    // ...
+
+    [WorkflowQuery]
+    public Language CurrentLanguage { get; private set; } = Language.English;
+
+    // ...
+```
+
+- 查询属性可以接受参数。
+  请参阅 API 参考文档：[`WorkflowQueryAttribute`](https://dotnet.temporal.io/api/Temporalio.Workflows.WorkflowQueryAttribute.html)。
+- 查询处理程序不得修改 Workflow 状态。
+- 您不能在查询处理程序中执行异步阻塞操作，例如执行 Activity。
+
+### 信号处理程序 {#signals}
+
+[信号](/sending-messages#sending-signals)是一个异步消息，发送到正在运行的 Workflow 执行以更改其状态并控制其流程：
+
+```csharp
+[Workflow]
+public class GreetingWorkflow
+{
+    public record ApproveInput(string Name);
+
+    // ...
+
+    [WorkflowSignal]
+    public async Task ApproveAsync(ApproveInput input)
+    {
+        approvedForRelease = true;
+        approverName = input.Name;
+    }
+
+    // ...
+```
+
+- 信号属性可以接受参数。
+  请参阅 API 文档：[`WorkflowSignalAttribute`](https://dotnet.temporal.io/api/Temporalio.Workflows.WorkflowSignalAttribute.html)。
+
+- 处理程序不应返回值。
+  响应从服务器立即发送，不等待 Workflow 处理信号。
+
+- 信号（和更新）处理程序可以是异步和阻塞的。
+  这允许您使用 Activity、子 Workflow、持久 [`Workflow.DelayAsync`](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html?#Temporalio_Workflows_Workflow_DelayAsync_System_Int32_System_Nullable_System_Threading_CancellationToken__) 计时器、[`Workflow.WaitConditionAsync`](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html?#Temporalio_Workflows_Workflow_WaitConditionAsync_System_Func_System_Boolean__System_Int32_System_Nullable_System_Threading_CancellationToken__) 条件等。
+  有关安全使用异步信号和更新处理程序的指南，请参阅[异步处理程序](#async-handlers)和 [Workflow 消息传递](/encyclopedia/workflow-message-passing)。
+
+### 更新处理程序和验证器 {#updates}
+
+[更新](/sending-messages#sending-updates)是一个可跟踪的同步请求，发送到正在运行的 Workflow 执行。
+它可以更改 Workflow 状态、控制其流程并返回结果。
+发送方必须等待 Worker 接受或拒绝更新。
+发送方可以进一步等待接收返回值或在出现问题时接收异常：
+
+```csharp
+[Workflow]
+public class GreetingWorkflow
+{
+    public enum Language
+    {
+        Chinese,
+        English,
+        French,
+        Spanish,
+        Portuguese,
+    }
+
+    // ...
+
+    [WorkflowUpdateValidator(nameof(SetCurrentLanguageAsync))]
+    public void ValidateLanguage(Language language)
+    {
+        if (!Greetings.ContainsKey(language))
+        {
+            throw new ApplicationFailureException($"{language} is not supported");
+        }
+    }
+
+    [WorkflowUpdate]
+    public async Task<Language> SetCurrentLanguageAsync(Language language)
+    {
+        var previousLanguage = CurrentLanguage;
+        CurrentLanguage = language;
+        return previousLanguage;
+    }
+
+    // ...
+```
+
+- 更新属性可以接受参数（如 `Name`、`Dynamic` 和 `UnfinishedPolicy`），如 API 参考文档中 [`WorkflowUpdateAttribute`](https://dotnet.temporal.io/api/Temporalio.Workflows.WorkflowUpdateAttribute.html) 所述。
+
+- 关于验证器：
+  - 使用验证器在更新写入历史之前拒绝更新。
+    验证器始终是可选的。
+    如果您不需要拒绝更新，可以跳过它们。
+  - 使用 [`WorkflowUpdateValidatorAttribute`](https://dotnet.temporal.io/api/Temporalio.Workflows.WorkflowUpdateValidatorAttribute.html) 属性定义更新验证器。
+    在声明验证器时使用 Name 参数将其连接到其更新。
+    验证器必须是 `void` 类型并接受与处理程序相同的参数类型。
+
+- 通过验证器接受和拒绝更新：
+  - 要拒绝更新，请在验证器中抛出任何类型的异常。
+  - 没有验证器时，更新总是被接受。
+- 验证器和事件历史：
+  - `WorkflowExecutionUpdateAccepted` 事件被写入历史，无论接受是自动的还是程序化的。
+  - 当验证器引发错误时，更新被拒绝，更新不会运行，并且 `WorkflowExecutionUpdateAccepted` _不会_ 被添加到事件历史中。
+    调用者收到"更新失败"错误。
+
+- 使用 [`Workflow.CurrentUpdateInfo`](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html#Temporalio_Workflows_Workflow_CurrentUpdateInfo) 获取有关当前更新的信息。
+  这包括更新 ID，在使用 Continue-As-New 进行去重时很有用：请参阅[确保您的消息仅被处理一次](/handling-messages#exactly-once-message-processing)。
+- 更新（和信号）处理程序可以是异步和阻塞的。
+  这允许您使用 Activity、子 Workflow、持久 [`Workflow.DelayAsync`](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html?#Temporalio_Workflows_Workflow_DelayAsync_System_Int32_System_Nullable_System_Threading_CancellationToken__) 计时器、[`Workflow.WaitConditionAsync`](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html?#Temporalio_Workflows_Workflow_WaitConditionAsync_System_Func_System_Boolean__System_Int32_System_Nullable_System_Threading_CancellationToken__) 条件等。
+  有关安全使用异步更新和信号处理程序的指南，请参阅[异步处理程序](#async-handlers)和 [Workflow 消息传递](/encyclopedia/workflow-message-passing)。
+
+## 发送消息 {#send-messages}
+
+要发送查询、信号或更新，您可以在 [`WorkflowHandle`](https://dotnet.temporal.io/api/Temporalio.Client.WorkflowHandle.html) 对象上调用方法。
+要获取 WorkflowStub，您可以：
+
+- 使用 [`TemporalClient.StartWorkflowAsync`](https://dotnet.temporal.io/api/Temporalio.Client.TemporalClient.html#Temporalio_Client_TemporalClient_StartWorkflowAsync_System_String_System_Collections_Generic_IReadOnlyCollection_System_Object__Temporalio_Client_WorkflowOptions_) 启动 Workflow 并返回其句柄。
+- 使用 [`TemporalClient.GetWorkflowHandle`](https://dotnet.temporal.io/api/Temporalio.Client.TemporalClient.html#Temporalio_Client_TemporalClient_GetWorkflowHandle_System_String_System_String_System_String_) 方法通过其 Workflow Id 检索 Workflow 句柄。
+
+例如：
+
+```csharp
+var client = await TemporalClient.ConnectAsync(new("localhost:7233"));
+var workflowHandle = await client.StartWorkflowAsync(
+    (GreetingWorkflow wf) => wf.RunAsync(),
+    new(id: "message-passing-workflow-id", taskQueue: "message-passing-sample"));
+```
+
+要检查发送消息时所需的参数类型——以及查询和更新的返回类型——请参阅 Workflow 定义中的相应处理程序方法。
+
+:::warning 使用 Continue-as-New 和更新
+
+- Temporal _不支持_更新处理程序中的 Continue-as-New 功能。
+- 在使用 Continue-as-New 之前，完成所有处理程序。
+- 从您的主 Workflow 定义方法中使用 Continue-as-New，就像您完成或失败 Workflow 执行一样。
+
+:::
+
+### 发送查询 {#send-query}
+
+使用 [`WorkflowHandle.QueryAsync`](https://dotnet.temporal.io/api/Temporalio.Client.WorkflowHandle.html#Temporalio_Client_WorkflowHandle_QueryAsync__1_System_String_System_Collections_Generic_IReadOnlyCollection_System_Object__Temporalio_Client_WorkflowQueryOptions_) 调用查询方法：
+
+```csharp
+var supportedLanguages = await workflowHandle.QueryAsync(wf => wf.GetLanguages(new(false)));
+```
+
+- 发送查询不会向 Workflow 的事件历史添加事件。
+
+- 您可以在命名空间的 Workflow 保留期内向已关闭的 Workflow 执行发送查询。
+  这包括已完成的、失败的或超时的 Workflow。
+  查询已终止的 Workflow 并不安全，因此不受支持。
+
+- Worker 必须在线并轮询任务队列以处理查询。
+
+### 发送信号 {#send-signal}
+
+您可以从 Temporal Client 或从另一个 Workflow 执行向 Workflow 执行发送信号。
+但是，您只能向尚未关闭的 Workflow 执行发送信号。
+
+#### 从 Client 发送信号 {#send-signal-from-client}
+
+使用 [`WorkflowHandle.SignalAsync`](https://dotnet.temporal.io/api/Temporalio.Client.WorkflowHandle.html#Temporalio_Client_WorkflowHandle_SignalAsync_System_String_System_Collections_Generic_IReadOnlyCollection_System_Object__Temporalio_Client_WorkflowSignalOptions_) 从 Client 代码发送信号：
+
+```csharp
+await workflowHandle.SignalAsync(wf => wf.ApproveAsync(new("MyUser")));
+```
+
+- 调用在服务器接受信号时返回；它_不_等待信号传送到 Workflow 执行。
+
+- [WorkflowExecutionSignaled](/references/events#workflowexecutionsignaled) 事件出现在 Workflow 的事件历史中。
+
+#### 从 Workflow 发送信号 {#send-signal-from-workflow}
+
+Workflow 可以向另一个 Workflow 发送信号，称为_外部信号_。
+在这种情况下，您需要获取外部 Workflow 的 Workflow 句柄。
+使用 `Workflow.GetExternalWorkflowHandle`，传入正在运行的 Workflow Id，以获取类型化 Workflow 句柄：
+
+```csharp
+// ...
+
+[Workflow]
+public class WorkflowB
+{
+    [WorkflowRun]
+    public async Task RunAsync()
+    {
+        var handle = Workflow.GetExternalWorkflowHandle<WorkflowA>("workflow-a");
+        await handle.SignalAsync(wf => wf.YourSignalAsync("signal argument"));
+    }
+
+    // ...
+```
+
+当发送外部信号时：
+
+- [SignalExternalWorkflowExecutionInitiated](/references/events#signalexternalworkflowexecutioninitiated) 事件出现在发送者的事件历史中。
+- [WorkflowExecutionSignaled](/references/events#workflowexecutionsignaled) 事件出现在接收者的事件历史中。
+
+#### 带启动的信号 {#signal-with-start}
+
+Signal-With-Start 允许 Client 向 Workflow 执行发送信号，如果该执行未运行，则启动执行。
+如果有一个使用给定 Workflow Id 运行的 Workflow，它将被发信号。
+如果没有，将启动一个新的 Workflow 并立即发信号。
+要使用 Signal-With-Start，请使用 lambda 表达式调用 `SignalWithStart`：
+
+```csharp
+var client = await TemporalClient.ConnectAsync(new("localhost:7233"));
+var options = new WorkflowOptions(id: "your-signal-with-start-workflow", taskQueue: "signal-tq");
+options.SignalWithStart((GreetingWorkflow wf) => wf.SubmitGreetingAsync("User Signal with Start"));
+await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync(), options);
+```
+
+### 发送更新 {#send-update-from-client}
+
+更新是一个同步的阻塞调用，可以更改 Workflow 状态、控制其流程并返回结果。
+
+发送更新的 Client 必须等待服务器将更新传送到 Worker。
+Worker 必须可用且响应迅速。
+如果您需要在服务器收到请求后立即获得响应，请改用信号。
+您不能直接从另一个 Workflow 向另一个 Workflow 发送更新。如果您需要跨 Workflow 发送更新（如子 Workflow），请使用 Activity。
+
+- 当 Worker 确认更新通过验证时，`WorkflowExecutionUpdateAccepted` 被添加到事件历史中。
+- 当 Worker 确认更新已完成时，`WorkflowExecutionUpdateCompleted` 被添加到事件历史中。
+
+要向 Workflow 执行发送更新，您可以：
+
+- 调用 `ExecuteUpdateAsync` 从 Client 获取更新并等待更新完成。
+  此代码获取更新结果：
+
+  ```csharp
+  var previousLanguage = await workflowHandle.ExecuteUpdateAsync(
+    wf => wf.SetCurrentLanguageAsync(GreetingWorkflow.Language.Chinese));
+  ```
+
+2. 使用 `StartUpdateAsync` 在更新被接受后立即接收句柄。
+     它返回一个 `UpdateHandle`
+
+  - 稍后使用此 `UpdateHandle` 获取您的结果。
+  - 异步更新处理程序通常执行长时间运行的异步 Activity。
+  - `StartUpdateAsync` 只等待直到 Worker 已接受或拒绝更新，而不是等到所有异步操作完成。
+
+  例如：
+
+  ```csharp
+  // 等待更新被接受
+  var updateHandle = await workflowHandle.StartUpdateAsync(
+      wf => wf.SetGreetingAsync(new HelloWorldInput("World")),
+      new(waitForStage: WorkflowUpdateStage.Accepted));
+  // 等待更新完成
+  var updateResult = await updateHandle.GetResultAsync();
+  ```
+
+  有关详细信息，请参阅"异步处理程序"部分。
+
+#### 带启动的更新 {#update-with-start}
+
+:::tip
+
+对于开源服务器用户，建议使用 Temporal Server 版本 [Temporal Server 版本 1.28](https://github.com/temporalio/temporal/releases/tag/v1.28.0)。
+
+:::
+
+[带启动的更新](/sending-messages#update-with-start)允许您[发送更新](/develop/dotnet/workflows/message-passing#send-update-from-client)来检查是否存在具有该 ID 的已运行 Workflow：
+
+- 如果 Workflow 存在，则处理更新。
+- 如果 Workflow 不存在，则使用给定 ID 启动新的 Workflow 执行，并在主 Workflow 方法开始执行之前处理更新。
+
+使用 `ExecuteUpdateWithStartAsync` 启动更新并一次性等待结果。
+
+或者，使用 `StartUpdateWithStartAsync` 启动更新并接收 `WorkflowUpdateHandle`，然后使用 `await updateHandle.GetResultAsync()` 从更新中获取结果。
+
+这些调用在达到请求的更新等待阶段或请求超时时返回。
+
+- 您需要提供 `WithStartWorkflowOperation` 来定义在必要时将启动的 Workflow 及其参数。
+- 创建 `WithStartWorkflowOperation` 时必须指定 [IdConflictPolicy](/workflow-execution/workflowid-runid#workflow-id-conflict-policy)。
+  请注意，`WithStartWorkflowOperation` 只能使用一次。
+
+以下是从 [UpdateWithStartLazyInit](https://github.com/temporalio/samples-dotnet/blob/main/src/UpdateWithStartLazyInit/Program.cs) 示例中获取的示例：
+
+```csharp
+async Task<AddCartItemResult> AddCartItemAsync(string sessionId, ShoppingCartItem item)
+{
+    // 发出一个 update-with-start，如果在工作流不存在则创建它，然后再尝试更新
+
+    // 创建启动操作
+    var startOperation = WithStartWorkflowOperation.Create(
+        (ShoppingCartWorkflow wf) => wf.RunAsync(),
+        new(id: $"cart-{sessionId}", taskQueue: TaskQueue)
+        {
+            IdConflictPolicy = Temporalio.Api.Enums.V1.WorkflowIdConflictPolicy.UseExisting,
+        });
+
+    // 发出 update-with-start，吞下 item-unavailable 失败
+    decimal? subtotal;
+    try
+    {
+        subtotal = await client.ExecuteUpdateWithStartWorkflowAsync(
+            (ShoppingCartWorkflow wf) => wf.AddItemAsync(item),
+            new(startOperation));
+    }
+    catch (WorkflowUpdateFailedException e) when (
+        e.InnerException is ApplicationFailureException appErr && appErr.ErrorType == "ItemUnavailable")
+    {
+        // 如果找不到商品则将 subtotal 设为 null
+        subtotal = null;
+    }
+
+    return new(await startOperation.GetHandleAsync(), subtotal);
+}
+```
+
+:::info 非类型安全 API 调用
+
+在现实世界的开发中，有时您可能无法导入 Workflow 定义方法签名。
+当您无法访问 Workflow 定义或它不是用 .NET 编写的时，您仍然可以使用非类型安全 API 和动态方法调用。
+传递方法名称而不是方法对象给：
+
+- [`TemporalClient.StartWorkflowAsync`](https://dotnet.temporal.io/api/Temporalio.Client.TemporalClient.html#Temporalio_Client_TemporalClient_StartWorkflowAsync_System_String_System_Collections_Generic_IReadOnlyCollection_System_Object__Temporalio_Client_WorkflowOptions_)
+- [`WorkflowHandle.QueryAsync`](https://dotnet.temporal.io/api/Temporalio.Client.WorkflowHandle.html#Temporalio_Client_WorkflowHandle_QueryAsync__1_System_String_System_Collections_Generic_IReadOnlyCollection_System_Object__Temporalio_Client_WorkflowQueryOptions_)
+- [`WorkflowHandle.SignalAsync`](https://dotnet.temporal.io/api/Temporalio.Client.WorkflowHandle.html#Temporalio_Client_WorkflowHandle_SignalAsync_System_String_System_Collections_Generic_IReadOnlyCollection_System_Object__Temporalio_Client_WorkflowSignalOptions_)
+- [`WorkflowHandle.ExecuteUpdateAsync`](https://dotnet.temporal.io/api/Temporalio.Client.WorkflowHandle.html#Temporalio_Client_WorkflowHandle_ExecuteUpdateAsync_System_String_System_Collections_Generic_IReadOnlyCollection_System_Object__Temporalio_Client_WorkflowUpdateOptions_)
+- [`WorkflowHandle.StartUpdateAsync`](https://dotnet.temporal.io/api/Temporalio.Client.WorkflowHandle.html#Temporalio_Client_WorkflowHandle_StartUpdateAsync_System_String_System_Collections_Generic_IReadOnlyCollection_System_Object__Temporalio_Client_WorkflowUpdateStartOptions_)
+
+使用这些 API 的非类型安全重载：
+
+- [`TemporalClient.GetWorkflowHandle`](https://dotnet.temporal.io/api/Temporalio.Client.TemporalClient.html#Temporalio_Client_TemporalClient_GetWorkflowHandle_System_String_System_String_System_String_)
+- [`Workflow.GetExternalWorkflowHandle`](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html#Temporalio_Workflows_Workflow_GetExternalWorkflowHandle_System_String_System_String_)
+
+:::
+
+## 消息处理程序模式 {#message-handler-patterns}
+
+本节介绍常见的写操作，如信号和更新处理程序。
+它不适用于纯读操作，如查询或更新验证器。
+
+:::tip
+
+有关其他信息，请参阅[将工作注入主 Workflow](/handling-messages#injecting-work-into-main-workflow)和[确保您的消息仅被处理一次](/handling-messages#exactly-once-message-processing)。
+
+:::
+
+### 添加异步处理程序以使用 `await` {#async-handlers}
+
+信号和更新处理程序可以是异步的，也可以是阻塞的。
+使用异步调用允许您 `await` Activity、子 Workflow、[`Workflow.DelayAsync`](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html?#Temporalio_Workflows_Workflow_DelayAsync_System_Int32_System_Nullable_System_Threading_CancellationToken__) 计时器、[`Workflow.WaitConditionAsync`](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html?#Temporalio_Workflows_Workflow_WaitConditionAsync_System_Func_System_Boolean__System_Int32_System_Nullable_System_Threading_CancellationToken__) 等待条件等。
+这扩展了处理程序可以做的事情的可能性，但也意味着处理程序执行和您的主 Workflow 方法都是并发运行的，在 await 调用时在它们之间切换。
+
+理解可能出错的事情对于安全使用异步处理程序至关重要。
+有关安全使用异步信号和更新处理程序的指南，请参阅 [Workflow 消息传递](/encyclopedia/workflow-message-passing)以及下面的[控制处理程序并发](#control-handler-concurrency)和[等待消息处理程序完成](#wait-for-message-handlers)部分。
+
+以下代码执行一个模拟调用远程服务的网络调用的 Activity：
+
+```csharp
+public class MyActivities
+{
+    private static readonly Dictionary<Language, string> Greetings = new()
+    {
+        [Language.Arabic] = "مرحبا بالعالم",
+        [Language.Chinese] = "你好，世界",
+        [Language.English] = "Hello, world",
+        [Language.French] = "Bonjour, monde",
+        [Language.Hindi] = "नमस्ते दुनिया",
+        [Language.Spanish] = "Hola mundo",
+    };
+
+    [Activity]
+    public async Task<string?> CallGreetingServiceAsync(Language language)
+    {
+        // 假装我们正在调用远程服务
+        await Task.Delay(200);
+        return Greetings.TryGetValue(language, out var value) ? value : null;
+    }
+}
+```
+
+以下代码修改 `WorkflowUpdate` 以异步使用前面的 Activity：
+
+```csharp
+[Workflow]
+public class GreetingWorkflow
+{
+    private readonly Mutex mutex = new();
+
+    // ...
+
+    [WorkflowUpdate]
+    public async Task<Language> SetLanguageAsync(Language language)
+    {
+        // 👉 在这里使用互斥体以确保对 SetLanguageAsync 的多次调用按顺序处理。
+        await mutex.WaitOneAsync();
+        try
+        {
+            if (!greetings.ContainsKey(language))
+            {
+                var greeting = Workflow.ExecuteActivityAsync(
+                    (MyActivities acts) => acts.CallGreetingServiceAsync(language),
+                    new() { StartToCloseTimeout = TimeSpan.FromSeconds(10) });
+                if (greeting == null)
+                {
+                    // 👉 更新验证器不能是异步的，因此不能用于检查远程
+                    // CallGreetingServiceAsync 是否支持请求的语言。抛出 ApplicationFailureException
+                    // 将使更新失败，但 WorkflowExecutionUpdateAccepted 事件仍将
+                    // 被添加到历史中。
+                    throw new ApplicationFailureException(
+                        $"Greeting service does not support {language}");
+                }
+                greetings[language] = greeting;
+            }
+            var previousLanguage = CurrentLanguage;
+            CurrentLanguage = language;
+            return previousLanguage;
+        }
+        finally
+        {
+            mutex.ReleaseMutex();
+        }
+    }
+}
+```
+
+更新异步调用的代码后，您的更新处理程序可以调度 Activity 并等待结果。
+虽然异步信号处理程序可以启动类似的网络任务，但使用更新处理程序允许 Client 在 Activity 完成时接收结果或错误。
+这让您的 Client 跟踪由更新的 Activity、子 Workflow 等执行的异步工作进度。
+
+### 添加等待条件以阻止 {#block-with-wait}
+
+有时，异步信号或更新处理程序需要满足某些条件才能继续。
+使用 [`Workflow.WaitConditionAsync`](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html?#Temporalio_Workflows_Workflow_WaitConditionAsync_System_Func_System_Boolean__System_Int32_System_Nullable_System_Threading_CancellationToken__) 的等待条件设置一个函数，防止代码继续直到条件返回 `true`。
+这是一个重要的功能，可帮助您控制处理程序逻辑。
+
+`Workflow.WaitConditionAsync` 的两个重要用例：
+
+- 在处理程序中等待直到适合继续。
+- 在主 Workflow 中等待直到所有活动处理程序完成。
+
+您等待的条件状态可以由 Workflow 代码的任何部分更新和反映。
+这包括主 Workflow 方法、其他处理程序或由主 Workflow 方法生成的子协程，等等。
+
+#### 在处理程序中使用等待条件 {#wait-in-handlers}
+
+有时，异步信号或更新处理程序需要满足某些条件才能继续。
+使用 [`Workflow.WaitConditionAsync`](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html?#Temporalio_Workflows_Workflow_WaitConditionAsync_System_Func_System_Boolean__System_Int32_System_Nullable_System_Threading_CancellationToken__) 的等待条件设置一个函数，防止代码继续直到条件返回 `true`。
+这是一个重要的功能，可帮助您控制处理程序逻辑。
+
+考虑一个 `ReadyForUpdateToExecute` 方法，它在更新处理程序执行之前运行。
+[`Workflow.WaitConditionAsync`](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html?#Temporalio_Workflows_Workflow_WaitConditionAsync_System_Func_System_Boolean__System_Int32_System_Nullable_System_Threading_CancellationToken__) 调用等待直到您的条件满足：
+
+```csharp
+[WorkflowUpdate]
+public async Task<string> MyUpdateAsync(UpdateInput updateInput)
+{
+    await Workflow.WaitConditionAsync(() => ReadyForUpdateToExecute(updateInput));
+    // ...
+}
+```
+
+记住：处理程序可以在主 Workflow 方法开始之前执行。
+
+#### 确保您的处理程序在 Workflow 完成之前完成 {#wait-for-message-handlers}
+
+Workflow 等待条件可以确保您的处理程序在 Workflow 完成之前完成。
+当您的 Workflow 使用异步信号或更新处理程序时，您的主 Workflow 方法可以在处理程序仍在等待异步任务（如 Activity 结果）时返回或 continue-as-new。
+Workflow 完成可能会在处理程序完成关键工作之前中断它，并在尝试检索更新结果时导致 Client 错误。
+使用 `Workflow.AllHandlersFinished` 解决此问题，让您的 Workflow 顺利结束：
+
+```csharp
+[Workflow]
+public class MyWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync()
+    {
+        // ...
+        await Workflow.WaitConditionAsync(() => Workflow.AllHandlersFinished);
+        return "workflow-result";
+    }
+
+    // ...
+```
+
+默认情况下，当您允许带有未完成处理程序执行的 Workflow 执行结束时，Worker 会记录警告。
+通过将 `UnfinishedPolicy` 参数传递给 [`WorkflowSignalAttribute`](https://dotnet.temporal.io/api/Temporalio.Workflows.WorkflowSignalAttribute.html) / [`WorkflowUpdateAttribute`](https://dotnet.temporal.io/api/Temporalio.Workflows.WorkflowUpdateAttribute.html) 装饰器，您可以按处理程序静默这些警告：
+
+```csharp
+[WorkflowUpdate(UnfinishedPolicy = HandlerUnfinishedPolicy.Abandon)]
+public async Task MyUpdateAsync()
+{
+    // ...
+```
+
+有关更多信息，请参阅[在 Workflow 完成之前完成处理程序](/handling-messages#finishing-message-handlers)。
+
+### 使用 `[WorkflowInit]` 在任何处理程序执行之前对 Workflow 输入进行操作
+
+`[WorkflowInit]` 属性让消息处理程序访问 [Workflow 输入](/handling-messages#workflow-initializers)。
+当您在构造函数上使用 `[WorkflowInit]` 属性时，您给构造函数与 `[WorkflowRun]` 方法相同的 Workflow 参数。
+然后 SDK 将确保您的构造函数接收 [Client 发送](/develop/dotnet/client/temporal-client#start-workflow) 的 Workflow 输入参数。
+Workflow 输入参数也会传递到您的 `[WorkflowRun]` 方法——无论您是否使用 `[WorkflowInit]` 属性，这都是会发生的事情。
+
+这是一个例子。
+构造函数和 `RunAsync` 必须具有相同类型相同参数：
+
+```csharp
+[Workflow]
+public class WorkflowInitWorkflow
+{
+    public record Input(string Name);
+
+    private readonly string nameWithTitle;
+    private bool titleHasBeenChecked;
+
+    [WorkflowInit]
+    public WorkflowInitWorkflow(Input input) =>
+        nameWithTitle = $"Sir {input.Name}";
+
+    [WorkflowRun]
+    public async Task<string> RunAsync(Input ignored)
+    {
+        await Workflow.WaitConditionAsync(() => titleHasBeenChecked);
+        return $"Hello, {nameWithTitle}";
+    }
+
+    [WorkflowUpdate]
+    public async Task<bool> CheckTitleValidityAsync()
+    {
+        // 处理程序现在保证在构造函数处理后会看到 Workflow 输入。
+        var valid = await Workflow.ExecuteActivityAsync(
+            (MyActivities acts) -> acts.CheckTitleValidityAsync(nameWithTitle),
+            new() { StartToCloseTimeout = TimeSpan.FromSeconds(10) });
+        titleHasBeenChecked = true;
+        return valid;
+    }
+}
+```
+
+### 使用锁防止并发处理程序执行 {#control-handler-concurrency}
+
+并发进程可以以不可预测的方式交互。
+错误编写的[并发消息传递](/handling-messages#message-handler-concurrency)代码在多个处理程序实例同时运行时可能无法正常工作。
+这是一个病态案例的示例：
+
+```csharp
+[Workflow]
+public class MyWorkflow
+{
+    // ...
+
+    [WorkflowSignal]
+    public async Task BadHandlerAsync()
+    {
+        var data = await Workflow.ExecuteActivityAsync(
+            (MyActivities acts) => acts.FetchDataAsync(),
+            new() { StartToCloseTimeout = TimeSpan.FromSeconds(10) });
+        this.x = data.X;
+        // 🐛🐛 Bug!! 如果此处理程序的多个实例并发执行，则
+        // 有时 Workflow 可能有一个 Activity 执行中的 this.x 和另一个中的 this.y。
+        await Workflow.DelayAsync(1000);
+        this.y = data.Y;
+    }
+}
+```
+
+使用 [`Workflows.Mutex`](https://dotnet.temporal.io/api/Temporalio.Workflows.Mutex.html)（互斥锁）协调访问来纠正此代码。
+锁定确保一次只有一个处理程序实例可以执行代码的特定部分：
+
+```csharp
+[Workflow]
+public class MyWorkflow
+{
+    private readonly Mutex mutex = new();
+
+    // ...
+
+    [WorkflowSignal]
+    public async Task SafeHandlerAsync()
+    {
+        await mutex.WaitOneAsync();
+        try
+        {
+            var data = await Workflow.ExecuteActivityAsync(
+                (MyActivities acts) => acts.FetchDataAsync(),
+                new() { StartToCloseTimeout = TimeSpan.FromSeconds(10) });
+            this.x = data.X;
+            // ✅ OK：调度器现在可以切换到不同的处理程序执行，或主 Workflow
+            // 方法，但在这次执行完成之前，不会运行此处理程序的其他实例。
+            await Workflow.DelayAsync(1000);
+            this.y = data.Y;
+        }
+        finally
+        {
+            mutex.ReleaseMutex();
+        }
+    }
+}
+```
+
+有关其他并发选项，您可以使用 [`Workflows.Semaphore`](https://dotnet.temporal.io/api/Temporalio.Workflows.Semaphore.html)。
+信号量管理对共享资源的访问并协调线程或进程执行的顺序。
+
+## 消息处理程序故障排除 {#message-handler-troubleshooting}
+
+向 Workflow 发送信号、更新或查询时，您的 Client 可能会遇到以下错误：
+
+- **Client 无法联系服务器**：
+  您将收到一个 [`Temporalio.Exceptions.RpcException`](https://dotnet.temporal.io/api/Temporalio.Exceptions.RpcException.html) 异常，其 `Code` 属性为 [`RpcException.StatusCode`](https://dotnet.temporal.io/api/Temporalio.Exceptions.RpcException.StatusCode.html)，状态为 `Unavailable`（经过一些重试后）。
+
+- **Workflow 不存在**：
+  您将收到一个 [`Temporalio.Exceptions.RpcException`](https://dotnet.temporal.io/api/Temporalio.Exceptions.RpcException.html) 异常，其 `Code` 属性为 [`RpcException.StatusCode`](https://dotnet.temporal.io/api/Temporalio.Exceptions.RpcException.StatusCode.html)，状态为 `NotFound`。
+
+有关此主题的非 .NET 特定讨论，请参阅[消息处理程序中的异常](/handling-messages#exceptions)。
+
+### 发送信号时的问题 {#signal-problems}
+
+使用信号时，在其执行期间请求时，唯一会导致异常的 `RpcException`。
+所有处理程序在处理程序请求生命周期的初始（预 Worker）部分可能会遇到其他异常。
+
+对于查询和更新，Client 等待来自 Worker 的响应。
+如果在 Worker 的处理程序执行过程中发生问题，Client 可能会收到异常。
+
+### 发送更新时的问题 {#update-problems}
+
+使用更新时，您可能会遇到以下错误：
+
+- **没有 Workflow Worker 轮询任务队列**：
+  您的请求将由 SDK Client 无限重试。
+  在您的 [RPC 选项](https://dotnet.temporal.io/api/Temporalio.Client.WorkflowUpdateOptions.html#Temporalio_Client_WorkflowUpdateOptions_Rpc)中使用 `CancellationToken` 来取消更新。
+  这会引发 [Temporalio.Exceptions.WorkflowUpdateRpcTimeoutOrCanceledException](https://dotnet.temporal.io/api/Temporalio.Exceptions.WorkflowUpdateRpcTimeoutOrCanceledException.html) 异常。
+
+- **更新失败**：您将收到 [`Temporalio.Exceptions.WorkflowUpdateFailedException`](https://dotnet.temporal.io/api/Temporalio.Exceptions.WorkflowUpdateFailedException.html) 异常。
+  发生这种情况有两种方式：
+
+  - 更新被 Workflow 中与更新处理程序一起定义的更新验证器拒绝。
+
+  - 更新在被接受后失败。
+
+  更新失败类似于 [Workflow 失败](/references/failures)。
+  在主方法中导致 Workflow 失败的问题也会在更新处理程序中导致更新失败。
+  这些可能包括：
+
+      - 子 Workflow 失败
+      - Activity 失败（如果 Activity 重试次数设置为有限次数）
+      - Workflow 作者引发 `ApplicationFailure`
+      - Worker 上的 [`TemporalWorkerOptions.WorkflowFailureExceptionTypes`](https://dotnet.temporal.io/api/Temporalio.Worker.TemporalWorkerOptions.html#Temporalio_Worker_TemporalWorkerOptions_WorkflowFailureExceptionTypes) 或 Workflow 上的 [`WorkflowAttribute.FailureExceptionTypes`](https://dotnet.temporal.io/api/Temporalio.Workflows.WorkflowAttribute.html#Temporalio_Workflows_WorkflowAttribute_FailureExceptionTypes)（默认为空）中列出的任何错误
+
+- **处理程序导致 Workflow 任务失败**：
+  [Workflow 任务失败](/references/failures) 导致服务器无限重试 Workflow 任务。您更新的结果取决于其阶段：
+  - 如果请求尚未被服务器接受，您会收到 `FAILED_PRECONDITION` [`Temporalio.Exceptions.RpcException`](https://dotnet.temporal.io/api/Temporalio.Exceptions.RpcException.html) 异常。
+  - 如果请求已被接受，它是持久的。
+    代码部署后 Workflow 恢复健康时，使用 [`UpdateHandle`](https://dotnet.temporal.io/api/Temporalio.Client.WorkflowUpdateHandle.html) 获取更新结果。
+
+- **更新处理程序执行期间 Workflow 完成**：
+  您将收到 [`Temporalio.Exceptions.RpcException`](https://dotnet.temporal.io/api/Temporalio.Exceptions.RpcException.html) "workflow execution already completed"。
+
+  如果在更新处理程序执行期间 Workflow 完成，则会发生这种情况，例如因为
+
+  - Workflow 被取消或失败。
+
+  - Workflow 正常完成或 continue-as-new 并且 Workflow 作者没有[等待处理程序完成](/handling-messages#finishing-message-handlers)。
+
+### 发送查询时的问题 {#query-problems}
+
+使用查询时，您可能会遇到以下错误：
+
+- **没有 Workflow Worker 轮询任务队列**：
+  您将在其 `Code` 为 [`RpcException.StatusCode`](https://dotnet.temporal.io/api/Temporalio.Exceptions.RpcException.StatusCode.html) 且状态为 `FailedPrecondition` 的 [`Temporalio.Exceptions.RpcException`](https://dotnet.temporal.io/api/Temporalio.Exceptions.RpcException.html) 上收到。
+
+- **查询失败**：
+  如果在查询过程中出现问题，您会收到 [`Temporalio.Exceptions.WorkflowQueryFailedException`](https://dotnet.temporal.io/api/Temporalio.Exceptions.WorkflowQueryFailedException.html) 异常。
+  查询处理程序中的任何异常都会触发此错误。
+  这与信号和更新请求不同，在信号和更新请求中，异常可能导致 Workflow 任务失败而不是。
+
+- **处理程序导致 Workflow 任务失败。**
+  例如，如果查询处理程序阻塞线程太久而不产生，则会发生这种情况。
+
+## 动态处理程序 {#dynamic-handler}
+
+Temporal 支持动态查询、信号、更新、Workflow 和 Activity。
+这些是未命名的处理程序，如果不存在具有给定名称的其他静态定义处理程序，则会调用它们。
+
+动态处理程序在处理程序名称在编译时未知且需要在运行时动态查找的情况下提供灵活性。
+
+:::caution
+
+动态处理程序应谨慎使用，作为后备机制而不是主要方法。
+过度使用它们可能导致可维护性和调试问题。
+
+相反，信号、查询、Workflow 或 Activity 应尽可能静态定义，具有表明其目的的清晰名称。
+使用静态定义作为构建 Workflow 的主要方式。
+
+将动态处理程序保留用于处理处理程序名称在编译时未知且需要在运行时动态查找的边缘情况。
+它们旨在处理边缘情况并作为后备，而不是调用逻辑的主要方式。
+
+:::
+
+### 设置动态查询 {#set-a-dynamic-query}
+
+Temporal 中的动态查询是一个查询方法，如果不存在具有相同名称的其他查询，它会在运行时动态调用。
+可以通过在 `[WorkflowQuery]` 属性上设置 `Dynamic` 为 `true` 来使查询成为动态查询。
+Workflow 上只能存在一个动态查询。
+
+查询处理程序参数必须接受 `string` 名称和 `Temporalio.Converters.IRawValue[]` 参数。
+[Workflow.PayloadConverter](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html#Temporalio_Workflows_Workflow_PayloadConverter) 属性用于使用 `Temporalio.Converters` 命名空间中的扩展方法将 `IRawValue` 对象转换为所需类型。
+
+```csharp
+[WorkflowQuery(Dynamic = true)]
+public string DynamicQueryAsync(string queryName, IRawValue[] args)
+{
+    var input = Workflow.PayloadConverter.ToValue<MyStatusParam>(args.Single());
+    return statuses[input.Type];
+}
+```
+
+### 设置动态信号 {#set-a-dynamic-signal}
+
+Temporal 中的动态信号是一个信号，如果不存在具有相同输入的其他信号，它会在运行时动态调用。
+可以通过在 `[WorkflowSignal]` 属性上设置 `Dynamic` 为 `true` 来使信号成为动态信号。
+Workflow 上只能存在一个动态信号。
+
+信号处理程序参数必须接受 `string` 名称和 `Temporalio.Converters.IRawValue[]` 参数。
+[Workflow.PayloadConverter](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html#Temporalio_Workflows_Workflow_PayloadConverter) 属性用于使用 `Temporalio.Converters` 命名空间中的扩展方法将 `IRawValue` 对象转换为所需类型。
+
+```csharp
+[WorkflowSignal(Dynamic = true)]
+public async Task DynamicSignalAsync(string signalName, IRawValue[] args)
+{
+    var input = Workflow.PayloadConverter.ToValue<DoSomethingParam>(args.Single());
+    pendingThings.Add(input);
+}
+```
+
+### 设置动态更新 {#set-a-dynamic-update}
+
+Temporal 中的动态更新是一个更新，如果不存在具有相同输入的其他更新，它会在运行时动态调用。
+可以通过在 `[WorkflowUpdate]` 属性上设置 `Dynamic` 为 `true` 来使更新成为动态更新。
+Workflow 上只能存在一个动态更新。
+
+更新处理程序参数必须接受 `string` 名称和 `Temporalio.Converters.IRawValue[]` 参数。
+[Workflow.PayloadConverter](https://dotnet.temporal.io/api/Temporalio.Workflows.Workflow.html#Temporalio_Workflows_Workflow_PayloadConverter) 属性用于使用 `Temporalio.Converters` 命名空间中的扩展方法将 `IRawValue` 对象转换为所需类型。
+
+```csharp
+[WorkflowUpdate(Dynamic = true)]
+public async Task<string> DynamicUpdateAsync(string updateName, IRawValue[] args)
+{
+    var input = Workflow.PayloadConverter.ToValue<DoSomethingParam>(args.Single());
+    pendingThings.Add(input);
+    return statuses[input.Type];
+}

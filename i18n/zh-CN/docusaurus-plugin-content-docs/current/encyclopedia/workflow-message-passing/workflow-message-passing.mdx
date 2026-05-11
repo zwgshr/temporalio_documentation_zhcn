@@ -1,0 +1,73 @@
+---
+id: workflow-message-passing
+title: Temporal 工作流消息传递 - 信号、查询和更新
+sidebar_label: 工作流消息传递
+description: 信号、查询和更新促进与工作流执行的交互。
+tags:
+  - Concepts
+  - Signals
+  - Queries
+  - Updates
+  - Messages
+keywords:
+  - temporal workflow signals
+  - temporal workflow queries
+  - temporal workflow updates
+  - temporal workflow execution
+  - message passing temporal
+  - signal-with-start temporal
+  - temporal query handler
+  - temporal signal handler
+  - temporal update handler
+  - temporal update validator
+  - temporal message passing
+  - workflow state temporal
+  - synchronous operation temporal
+  - asynchronous request temporal
+  - temporal service events
+  - temporal client methods
+  - temporal sdk message passing
+---
+
+import * as Components from '@site/src/components';
+
+工作流可以视为可以接收消息的有状态 Web 服务。工作流可以有强大的消息处理程序，类似于对传入消息以及工作流当前状态做出反应的端点。
+Temporal 支持三种类型的消息：信号、查询和更新：
+
+- 查询是读取请求。它们可以读取工作流的当前状态，但不能在执行中阻止。
+- 信号是异步写入请求。它们会导致运行中的工作流发生变化，但您无法等待任何响应或错误。
+- 更新是同步的、可追踪的写入请求。更新的发送者可以等待完成时的响应或失败时的错误。
+
+## 作为工作流作者，如何在信号、更新和查询之间进行选择？ {#choosing-messages}
+
+本节将帮助您编写接收消息的工作流。
+
+### 对于写入请求
+
+与信号不同，更新必须是同步的，必须等待运行工作流的 Worker 确认请求。
+
+下表比较了何时使用**信号**与**更新**。
+
+| **需求类型** | **使用信号当...** | **使用更新当...** |
+| ---------- | ---------------- | ---------------- |
+| **异步通信** | 客户端希望发送异步消息后快速继续。 | 客户端希望追踪消息的完成情况。 |
+| **结果处理** | 客户端可以接受"fire and forget"——不需要结果或异常。 | 客户端需要结果或异常，而不执行查询。 |
+| **Worker 可用性** | 客户端不依赖 Worker 可用。 | 您想在将更新接受到工作流及其历史之前验证更新。 |
+| **并发和吞吐量** | 您不想限制单个工作流并发处理的消息数量。 | 您不需要每个工作流有更多并发更新，而非 [Cloud](/cloud/limits#per-workflow-execution-update-limits) 或 [Self-Hosted](/self-hosted-guide/defaults) 允许的限制。 |
+| **延迟敏感性** | 由于客户端不期望结果，使用信号时延迟通常不相关。 | 客户端需要低延迟的端到端操作，并愿意等待完成或验证。 |
+
+### 对于读取请求
+
+您通常想做查询，因为：
+
+- 查询是高效的——它们从不向 [工作流事件历史](/workflow-execution/event#event-history) 添加条目，而更新会（如果被接受）。
+- 查询可以对已完成的工作流进行操作。
+
+但是，因为查询无法阻止，有时更新是最佳选择。当您的目标是在工作流达到某个所需状态后进行一次读取时，您有两个选项：
+
+- 您可以使用查询定期轮询，直到工作流就绪。
+- 您可以将读取操作写为更新，这会提供更好的效率和延迟，尽管它会向 [工作流事件历史](/workflow-execution/event#event-history) 写入条目。
+
+### 对于读/写请求
+
+对同步读/写请求使用更新。如果您的请求必须是异步的，请考虑发送信号然后用查询轮询。

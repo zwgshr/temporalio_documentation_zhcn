@@ -1,0 +1,61 @@
+---
+id: asynchronous-activity
+title: 异步 Activity 完成 -.NET SDK
+sidebar_label: 异步 Activity 完成
+description: 在 Temporal 中异步完成 Activity。遵循简单步骤允许 Activity 函数在 Activity 执行完成之前返回。
+toc_max_heading_level: 4
+keywords:
+  - asynchronous activity completion
+  - temporal
+  - activity function
+  - task token
+  - workflow id
+  - activity id
+  - temporal client
+  - heartbeatasync
+  - completeasync
+  - failasync
+  - reportcancellationasync
+  - csharp code examples
+  - external system completion
+  - activity execution
+  - completeasyncexception
+  - getasyncactivityhandle
+tags:
+  - Activities
+  - .Net SDK
+  - Temporal SDKs
+---
+
+本页面介绍如何异步完成 Activity。
+
+[异步 Activity 完成](/activity-execution#asynchronous-activity-completion) 允许 Activity 函数在 Activity 执行完成之前返回。
+
+需要遵循三个步骤：
+
+1. Activity 向外部系统提供完成 Activity 执行所需的标识信息。
+   标识信息可以是 [Task Token](/activity-execution#task-token)，也可以是 Namespace、Workflow Id 和 Activity Id 的组合。
+2. Activity 函数以一种标识自身正在等待外部系统完成的方式完成。
+3. 使用 Temporal Client 对 Activity 进行心跳和完成。
+
+要在 Activity 内部标记为异步完成，请执行以下操作。
+
+```csharp
+// Capture token for later completion
+capturedToken = ActivityExecutionContext.Current.Info.TaskToken;
+
+// Throw special exception that says an activity will be completed somewhere else
+throw new CompleteAsyncException();
+```
+
+要在 Activity 外部更新 Activity，请使用 [GetAsyncActivityHandle()](https://dotnet.temporal.io/api/Temporalio.Client.ITemporalClient.html#Temporalio_Client_ITemporalClient_GetAsyncActivityHandle_System_Byte___) 方法获取 Activity 的句柄。
+
+```csharp
+var handle = myClient.GetAsyncActivityHandle(capturedToken);
+```
+
+然后，在该句柄上，您可以调用 Activity 的 `HeartbeatAsync`、`CompleteAsync`、`FailAsync` 或 `ReportCancellationAsync` 方法来更新 Activity。
+
+```csharp
+await handle.CompleteAsync("Completion value.");
+```

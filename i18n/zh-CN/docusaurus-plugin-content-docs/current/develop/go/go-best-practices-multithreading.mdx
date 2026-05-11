@@ -1,0 +1,51 @@
+---
+id: multithreading
+title: Temporal Go SDK 多线程
+sidebar_label: 多线程
+description: Temporal Go SDK 通过 workflow.Go() 确保工作流中的确定性多线程，避免竞态条件，无需互斥锁。
+toc_max_heading_level: 4
+keywords:
+  - temporal go sdk
+  - go multithreading
+  - deterministic runner
+  - parallel processing in go
+  - go asynchronous workflows
+  - race conditions in go
+  - mutex in go workflows
+  - go threading best practices
+  - temporalio samples
+  - go particle swarm operation sample
+  - go await signal sample
+  - managing concurrency in go
+  - workflow code threading
+  - go deterministic execution
+tags:
+  - Temporal SDKs
+  - Go SDK
+  - Concepts
+---
+
+Temporal Go SDK 允许您通过调用 `workflow.Go()` 在工作流中创建额外的 goroutine（线程）。
+原生 Go 线程在工作流代码中永远不被允许，因为这会造成确定性问题。
+
+有时您可能需要并行执行多个活动或子工作流，然后等待所有结果。
+通常，这需要锁定或[互斥锁](https://en.wikipedia.org/wiki/Lock_(computer_science))围绕某个共享数据结构，以避免多个异步操作尝试修改数据结构时可能发生的竞态条件。
+
+尽管 Temporal 工作流在 Go 中异步运行，但有一个控制机制确保一次只有一个线程可以访问。
+
+## 多线程工作原理
+
+Temporal 的 Go SDK 包含一个确定性运行器来控制线程执行。
+这个确定性运行器将决定以正确顺序运行哪个工作流线程，一次运行一个。
+每个任务将循环执行，直到所有线程被阻塞。
+
+`workflow.Go()` 创建一个新线程并将其添加到此运行器。
+这大大减少了竞态条件的可能性，并消除了使用互斥锁的需要。
+
+有关复杂示例，请参阅 [Go 粒子群优化示例](https://github.com/temporalio/samples-go/tree/main/pso)。
+
+有关使用信号的示例，请参阅 [Go 等待信号示例](https://github.com/temporalio/samples-go/tree/main/await-signals)
+
+## 使用 workflowcheck 工具进行静态分析
+
+Temporal Go SDK 还提供了一个名为 [`workflowcheck`](https://github.com/temporalio/sdk-go/blob/master/contrib/tools/workflowcheck/README.md) 的命令行工具，用于静态分析工作流定义。这可以帮助消除潜在的非确定性实例。

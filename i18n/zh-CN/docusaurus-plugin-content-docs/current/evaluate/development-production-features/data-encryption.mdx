@@ -1,0 +1,38 @@
+---
+id: data-encryption
+title: 数据加密 - Temporal 特性
+description: 在您的 Temporal 工作流中实现数据加密，确保数据的安全性和机密性。
+sidebar_label: 数据加密
+tags:
+  - Codec Server
+  - Security
+  - Encryption
+  - Workflows
+keywords:
+  - temporal data encryption
+  - secure temporal workflows
+  - encrypting workflow data
+  - temporal encryption
+  - temporal encryption features
+  - temporal secure workflows
+---
+
+import { RelatedReadContainer, RelatedReadItem } from '@site/src/components';
+
+Temporal 中的数据转换器是 SDK 组件，负责处理 Temporal 客户端发送和接收数据的序列化和编码。
+工作流输入和输出需要被序列化和反序列化，以便可以作为 JSON 发送到 Temporal 服务。
+
+Temporal 提供自己的默认数据转换器逻辑，如果有效载荷包含纯文本或 JSON 数据，这对用户来说是不可见的。
+为了增强安全性，您可以使用 Codec Server 实现自己的加密标准。
+Temporal 的数据加密能力确保您工作流的安全性和机密性，在不牺牲性能的情况下提供保护。
+
+直接进入 Temporal SDK 特性指南。
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/go/data-handling/data-encryption" text="使用 Go SDK 进行数据加密" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/best-practices/converters-and-encryption" text="使用 Java SDK 进行数据加密" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/data-handling/data-encryption" text="使用 Python SDK 进行数据加密" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/converters-and-encryption" text="使用 TypeScript SDK 进行数据加密" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/best-practices/converters-and-encryption" text="使用 .NET SDK 进行数据加密" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/ruby/best-practices/converters-and-encryption" text="使用 Ruby SDK 进行数据加密" archetype="feature-guide" />
+</RelatedReadContainer>

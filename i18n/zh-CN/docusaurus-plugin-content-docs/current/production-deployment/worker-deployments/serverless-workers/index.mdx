@@ -1,0 +1,26 @@
+---
+id: index
+title: 无服务器 Workers
+sidebar_label: 无服务器 Workers
+description:
+  在无服务器计算提供商上部署 Temporal Workers。Temporal 在任务到达时调用您的 Worker，无需管理长期运行的进程。
+slug: /production-deployment/worker-deployments/serverless-workers
+toc_max_heading_level: 4
+keywords:
+  - serverless
+  - worker
+  - deployment
+  - lambda
+tags:
+  - Workers
+  - Deploy
+  - Serverless
+---
+
+无服务器 Workers 让您可以在 AWS Lambda 等无服务器计算上运行 Temporal Workers。将您的 Worker 代码部署到无服务器提供商，为 Worker Deployment Version 配置计算提供商，当任务到达时 Temporal 会调用 Worker。不需要配置或扩展长期运行的进程。
+
+Temporal 监控配置了计算提供商的任务队列。当任务到达且没有 Worker 在轮询时，Temporal 会调用配置的计算目标。Worker 启动，处理可用的任务，在调用窗口结束时关闭。
+
+## 支持的提供商
+
+- [**AWS Lambda**](/production-deployment/worker-deployments/serverless-workers/aws-lambda) - 将无服务器 Worker 部署为 Lambda 函数。Temporal 在任务到达时假设您 AWS 账户中的 IAM 角色来调用该函数。

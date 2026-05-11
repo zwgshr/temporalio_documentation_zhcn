@@ -1,0 +1,45 @@
+---
+id: throughput-composability
+title: Child Workflows - Temporal feature
+description: 利用 Temporal 子工作流增强可组合性和效率。分区步骤、管理资源、调用多个服务并无缝执行周期性逻辑。
+sidebar_label: 可组合性
+tags:
+  - Child Workflows
+keywords:
+  - child workflows in temporal
+  - workflow composability
+  - temporal SDK child workflows
+  - child workflow services
+  - workflow partitioning
+  - resource management in workflows
+  - periodic task execution
+  - temporal throughput enhancement
+  - child workflow implementation
+  - throughput composability
+---
+
+import { RelatedReadContainer, RelatedReadItem } from '@site/src/components';
+
+在 Temporal 中，**子工作流** 使应用程序在吞吐量方面达到另一个可组合性水平。
+
+以下示例场景是使用此功能的一些原因：
+
+- 创建一个可从多个其他服务或应用程序调用的独立服务。
+- 将一个步骤分区为更小的块。
+- 管理专用资源并保证唯一性。
+- 无需让父业务流程过载即可定期执行逻辑。
+
+请参阅 SDK 功能指南了解实现细节：
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/develop/go/workflows/child-workflows" text="Go SDK 子工作流功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/java/workflows/child-workflows" text="Java SDK 子工作流功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/php/workflows/child-workflows" text="PHP SDK 子工作流功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/python/workflows/child-workflows" text="Python SDK 子工作流功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/typescript/workflows/child-workflows" text="TypeScript SDK 子工作流功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/dotnet/workflows/child-workflows" text=".NET SDK 子工作流功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/ruby/workflows/child-workflows" text="Ruby SDK 子工作流功能指南" archetype="feature-guide" />
+  <RelatedReadItem path="/develop/rust/workflows/child-workflows" text="Rust SDK 子工作流功能指南" archetype="feature-guide" />
+</RelatedReadContainer>
+
+有关子工作流的深入了解，请参阅[子工作流百科全书页面](/child-workflows)。

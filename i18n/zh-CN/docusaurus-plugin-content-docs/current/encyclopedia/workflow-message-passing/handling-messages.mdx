@@ -1,0 +1,243 @@
+---
+id: handling-messages
+title: 处理信号、查询和更新
+sidebar_label: 处理信号、查询和更新
+description: 信号、查询和更新促进与工作流执行的交互。
+slug: /handling-messages 
+tags:
+- Concepts
+- Signals
+- Queries
+- Updates
+- Messages
+keywords:
+- temporal workflow signals
+- temporal workflow queries
+- temporal workflow updates
+- temporal workflow execution
+- message passing temporal
+- signal-with-start temporal
+- temporal query handler
+- temporal signal handler
+- temporal update handler
+- temporal update validator
+- temporal message passing
+- workflow state temporal
+- synchronous operation temporal
+- asynchronous request temporal
+- temporal service events
+- temporal client methods
+- temporal sdk message passing
+---
+
+import { RelatedReadContainer, RelatedReadItem, CaptionedImage } from '@site/src/components';
+
+当信号、更新和查询到达您的工作流时，这些消息的处理程序将对您工作流的当前状态进行操作，并可以使用您设置的字段。
+在本节中，我们将概述消息如何与 Temporal 配合工作，并涵盖如何编写正确和健壮的处理程序，涵盖原子性、在工作流退出前保证完成、异常和幂等性等主题。
+
+## 处理消息 {#handling-messages}
+
+### 消息处理程序并发 {#message-handler-concurrency}
+
+如果您的工作流接收消息，您可能需要考虑这些消息如何相互影响或与主工作流方法相互影响。
+在后台，Temporal 正在运行一个循环，如下所示：
+
+<CaptionedImage
+    src="/img/info/messages-workflow-loop.png"
+    title="显示工作流执行排序的图表" />
+
+每次工作流唤醒时——通常是在需要时唤醒——它将按接收顺序处理消息，然后在工作流的主方法中取得进展。
+
+此执行是单线程的——虽然这意味着您不必担心并行性，但如果您编写了可能阻塞的信号和更新处理程序，您确实需要担心并发性。
+这些可以与主工作流相互交错运行并相互运行，导致潜在的竞态条件。这些方法应该是可重入的。
+
+#### 首先初始化工作流 {#workflow-initializers}
+
+在处理消息之前初始化您工作流的状态。
+这可以防止您的处理程序读取未初始化的实例变量。
+
+要了解原因，请参阅[图表](#message-handler-concurrency)。
+它显示您的工作流在您工作流主方法首次运行之前处理消息。
+
+消息处理程序在几种场景中首先运行：
+
+- 使用 [Signal-with-Start](/sending-messages#signal-with-start) 时。
+- 当您的 Worker 遇到延迟时，例如它轮询的任务队列积压。
+- 消息在工作流继续为新但在其恢复之前立即到达时。
+
+对于除 Go 和 TypeScript 之外的所有语言，使用构造函数设置状态。
+将您的构造函数注解为工作流初始化程序，并使用与您工作流主方法相同的参数。
+
+请注意，您不能从构造函数进行阻塞调用。
+如果您需要阻止，请使您的信号或更新处理程序 [等待](#waiting) 初始化标志。
+
+在 Go 和 TypeScript 中，仅在完成初始化后注册任何消息处理程序。
+
+### 消息处理程序模式 {#message-handler-patterns}
+
+以下是写操作、信号和更新处理程序的几种常见模式。它们不适用于纯读操作，即查询或 [更新验证器](/handling-messages#update-validators)：
+
+- 立即从处理程序返回
+- 等待工作流准备好处理它们
+- 启动活动和其他异步任务
+- 将工作注入主工作流
+- 在工作流完成前完成处理程序
+- 确保您的消息只处理一次
+
+#### 同步处理程序
+
+同步处理程序不会启动任何长期运行的操作或以其他方式阻塞。它们保证原子运行。
+
+#### 等待 {#waiting}
+
+信号或更新处理程序可以使用等待条件阻止，等待工作流达到某个状态。请参阅以下链接以了解如何与您的 SDK 一起使用。
+
+#### 运行异步任务
+
+有时，您需要您的消息处理程序等待长期运行的操作（如执行活动）。当这种情况发生时，处理程序将控制权交还给 [循环](#message-handler-concurrency)。这意味着如果您不注意，您的处理程序可能有竞态条件。
+您可以用并发原语（如互斥锁或信号量）保护您的处理程序，但您应该使用大多数语言为工作流提供的这些原语版本。请参阅以下链接以获取有关如何在 SDK 中使用它们的示例。
+
+#### 将工作注入主工作流 {#injecting-work-into-main-workflow}
+
+有时您希望在与工作流主方法中处理消息提供的工作。也许您想在处理任何消息之前累积几条消息。例如，消息处理程序可能将工作放入队列，然后您可以在自己编写的事件循环中获取并处理它们。
+此选项被认为是高级的，但提供了强大的灵活性。而且如果您在工作流内部序列化消息的处理，可以避免使用互斥锁和信号量等并发原语。请参阅以上链接以获取有关如何在 SDK 中执行此操作的信息。
+
+#### 在工作流完成前完成处理程序 {#finishing-message-handlers}
+
+通常，在工作流运行完成或继续为新之前，您应该完成所有处理程序的运行。对于某些工作流，这意味着您应该在完成前明确检查所有处理程序是否已完成。您可以在工作流末尾等待称为"所有处理程序完成"的条件。
+
+如果您不需要确保处理程序完成，您可以将处理程序的"处理程序未完成策略"指定为"放弃"以关闭警告。但是请注意，如果客户端等待在工作流运行完成之前永不完成的更新，它们会收到"未找到"错误。
+
+请参阅以下链接以了解如何在 SDK 中确保处理程序完成。
+
+#### 消息 ID 和处理 Continue-As-New {#exactly-once-message-processing}
+
+通常，您会希望您的消息处理程序恰好运行一次——即幂等——以防同一信号或更新被传递两次。对于更新，Temporal 通过根据更新 ID 去重在服务器端为您处理这个问题。更新 ID 自动设置为 UUID，但您可以自己设置。
+
+对于信号，您应该使用自定义幂等键作为信号输入的一部分，在您的工作流代码中实现去重。
+
+但是，如果您将更新与 [Continue-As-New](/workflow-execution/continue-as-new) 一起使用，您应该在您的工作流代码中实现去重，因为服务器按工作流 run 去重更新 ID。
+
+:::info
+
+除了这些应用级标识符，信号和更新都会自动使用请求 ID 去重重试的客户端调用。您无需执行任何操作来启用此功能。
+
+:::
+
+请参阅以下链接以获取在 SDK 中处理幂等性和 Continue-As-New 的示例。
+
+#### 编写消息处理程序模式
+
+请参阅上述模式的示例。
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/dotnet/workflows/message-passing" text="在 .NET 中编写消息处理程序模式" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/go/workflows/message-passing#message-handler-patterns" text="在 Go 中编写消息处理程序模式" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/message-passing" text="在 Java 中编写消息处理程序模式" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/message-passing" text="在 PHP 中编写消息处理程序模式" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/message-passing#message-handler-patterns" text="在 Python 中编写消息处理程序模式" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/message-passing#message-handler-patterns" text="在 TypeScript 中编写消息处理程序模式" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/ruby/workflows/message-passing#message-handler-patterns" text="在 Ruby 中编写消息处理程序模式" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/message-passing#message-handler-patterns" text="在 Rust 中编写消息处理程序模式" archetype="feature-guide" />
+</RelatedReadContainer>
+
+### 更新验证器 {#update-validators}
+
+当您定义更新处理程序时，您可以选择定义一个更新验证器：负责接受或拒绝更新的读操作。您可以使用验证器验证参数或确保工作流准备好接受您的更新。
+
+- 如果它接受，更新将成为您工作流历史的一部分，客户端将被通知操作已被接受。更新处理程序然后将运行直到返回值。
+- 如果它拒绝，客户端将被告知它被拒绝了，并且工作流不会有任何它曾被请求过的指示，类似于查询处理程序。
+
+:::note
+
+与查询一样，验证器不允许阻塞。
+
+:::
+
+一旦更新处理程序完成并返回了值，操作就被视为已完成。
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/go/workflows/message-passing#updates" text="在 Go 中验证更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/message-passing#updates" text="在 Java 中验证更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/message-passing#updates" text="在 .NET 中验证更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/message-passing#updates" text="在 Python 中验证更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/message-passing#updates" text="在 TypeScript 中验证更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/message-passing#handle-updates" text="在 PHP 中验证更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/ruby/workflows/message-passing#updates" text="在 Ruby 中验证更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/message-passing#updates" text="在 Rust 中验证更新" archetype="feature-guide" />
+</RelatedReadContainer>
+
+### 消息处理程序中的异常 {#exceptions}
+
+在消息处理程序中抛出异常时，您应该决定是否将其设为 [应用失败](/references/failures#application-failure)。信号和更新之间的影响不同。
+
+:::caution
+以下内容适用于除 Go SDK 之外的所有 SDK。请参阅下文。
+:::
+
+#### 信号中的异常
+
+在信号处理程序中，仅对不可恢复的错误抛出 [应用失败](/references/failures#application-failure)，因为整个工作流将失败。
+类似地，允许失败的 Activity 或子工作流耗尽其重试次数，从而抛出 [活动失败](https://docs.temporal.io/references/failures#activity-failure) 或 [子工作流失败](https://docs.temporal.io/references/failures#child-workflow-failure) 将导致整个工作流失败。请注意，对于活动，只有当您更改默认活动 [重试策略](https://docs.temporal.io/encyclopedia/retry-policies) 时才会发生这种情况，因为默认情况下它们会永远重试。
+如果您抛出任何其他异常，默认情况下会导致 [工作流任务失败](/references/failures#workflow-task-failures)。这意味着工作流将卡住，并将定期重试处理程序，直到异常被修复，例如通过代码更改。
+
+#### 更新中的异常
+
+执行以下任何操作都将导致更新失败，客户端将收到错误：
+
+- 通过从您的 [验证器](https://docs.temporal.io/handling-messages#update-validators) 抛出任何异常来拒绝更新。
+- 允许失败的 Activity 或子工作流耗尽其重试次数，从而抛出 [活动失败](https://docs.temporal.io/references/failures#activity-failure) 或 [子工作流失败](https://docs.temporal.io/references/failures#child-workflow-failure)。请注意，对于活动，只有当您更改默认活动 [重试策略](https://docs.temporal.io/encyclopedia/retry-policies) 时才会发生这种情况，因为默认情况下它们会永远重试。
+- 从您的更新处理程序抛出 [应用失败](/references/failures#application-failure)。
+
+与信号不同，在这些情况下工作流将继续。
+
+如果您抛出任何其他异常，默认情况下会导致 [工作流任务失败](/references/failures#workflow-task-failures)。这意味着工作流将卡住，并将定期重试处理程序，直到异常被修复，例如通过代码更改或基础设施恢复在线。请注意，这会导致等待更新结果的客户端延迟。
+
+#### Go SDK 中消息处理程序的错误和 panic
+
+在 Go 中，返回错误的行为与其他 SDK 中的 [应用失败](/references/failures#application-failure) 类似。Panic 的行为与其他语言中的非应用失败异常类似，因为它们会导致 [工作流任务失败](/references/failures#workflow-task-failures)。
+
+### 编写信号处理程序 {#writing-signal-handlers}
+
+使用这些链接查看简单的信号处理程序。
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/go/workflows/message-passing#signals" text="在 Go 中处理信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/message-passing#signals" text="在 Java 中处理信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/message-passing#signals" text="在 Python 中处理信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/message-passing#signals" text="在 TypeScript 中处理信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/message-passing#signals" text="在 .NET 中处理信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/message-passing#handle-signal" text="在 PHP 中处理信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/ruby/workflows/message-passing#signals" text="在 Ruby 中处理信号" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/message-passing#signals" text="在 Rust 中处理信号" archetype="feature-guide" />
+</RelatedReadContainer>
+
+### 编写更新处理程序 {#writing-update-handlers}
+
+使用这些链接查看简单的更新处理程序。
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/go/workflows/message-passing#updates" text="在 Go 中处理更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/message-passing#updates" text="在 Java 中处理更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/message-passing#updates" text="在 Python 中处理更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/message-passing#updates" text="在 TypeScript 中处理更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/message-passing#updates" text="在 .NET 中处理更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/message-passing#handle-updates" text="在 PHP 中处理更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/ruby/workflows/message-passing#updates" text="在 Ruby 中处理更新" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/message-passing#updates" text="在 Rust 中处理更新" archetype="feature-guide" />
+</RelatedReadContainer>
+
+### 编写查询处理程序 {#writing-query-handlers}
+
+使用这些每语言指南编写查询。
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/go/workflows/message-passing#queries" text="在 Go 中处理查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/message-passing#queries" text="在 Java 中处理查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/message-passing#queries" text="在 Python 中处理查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/message-passing#queries" text="在 TypeScript 中处理查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/message-passing#queries" text="在 .NET 中处理查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/message-passing#handle-query" text="在 PHP 中处理查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/ruby/workflows/message-passing#queries" text="在 Ruby 中处理查询" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/message-passing#queries" text="在 Rust 中处理查询" archetype="feature-guide" />
+</RelatedReadContainer>

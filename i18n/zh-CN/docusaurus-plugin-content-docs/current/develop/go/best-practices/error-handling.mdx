@@ -1,0 +1,84 @@
+---
+id: error-handling
+title: 错误处理 - Go SDK
+sidebar_label: 错误处理
+toc_max_heading_level: 4
+keywords:
+  - Error handling
+  - go sdk
+tags:
+  - Error handling
+  - Go SDK
+  - Temporal SDKs
+description: 如何使用 Temporal Go SDK 处理错误。
+---
+
+## 错误处理 {#error-handling}
+
+在 Workflow 中，Activity 或子 Workflow 执行可能会失败。您可以根据错误类型以不同方式处理错误。
+
+如果 Activity 返回错误为 `errors.New()` 或 `fmt.Errorf()`，则该错误将转换为 `*temporal.ApplicationError`。
+
+如果 Activity 返回错误为 `temporal.NewNonRetryableApplicationError("error message", details)`，则该错误将作为 `*temporal.ApplicationError` 返回。
+
+还有其他类型的错误，如 `*temporal.TimeoutError`、`*temporal.CanceledError` 和 `*temporal.PanicError`。
+
+以下是在 Workflow 代码中处理 Activity 错误并区分不同错误类型的示例。
+
+```go
+err := workflow.ExecuteActivity(ctx, YourActivity, ...).Get(ctx, nil)
+if err != nil {
+	var applicationErr *ApplicationError
+	if errors.As(err, &applicationErr) {
+		// 检索错误消息
+		workflow.GetLogger(ctx).Info("Application error", "error", applicationErr.Error())
+
+		// 处理通过 NewApplicationError() API 创建的 Activity 错误
+		var detailMsg string // 假设 Activity 通过 NewApplicationError("message", true, "string details") 返回错误
+		applicationErr.Details(&detailMsg) // 提取强类型详情
+
+		// 处理通过 NewApplicationError() API 以外的方式创建的 Activity 错误
+		switch applicationErr.Type() {
+		case "CustomErrTypeA":
+			// 处理 CustomErrTypeA
+		case CustomErrTypeB:
+			// 处理 CustomErrTypeB
+		default:
+			// Activity 的更新版本可能返回 Workflow 不知道的新错误。
+		}
+	}
+
+	var canceledErr *CanceledError
+	if errors.As(err, &canceledErr) {
+		// 处理取消
+	}
+
+	var timeoutErr *TimeoutError
+	if errors.As(err, &timeoutErr) {
+		// 处理超时，可以通过 timeoutErr.TimeoutType() 检查超时类型
+		switch err.TimeoutType() {
+		case commonpb.ScheduleToStart:
+			// 处理 ScheduleToStart 超时。
+		case commonpb.StartToClose:
+			// 处理 StartToClose 超时。
+		case commonpb.Heartbeat:
+			// 处理心跳超时。
+		default:
+		}
+	}
+
+	var panicErr *PanicError
+	if errors.As(err, &panicErr) {
+		// 处理 panic，可通过 panicErr.Error() 和 panicErr.StackTrace() 获取消息和调用栈
+	}
+}
+```
+
+### Panic 和 defer 函数
+
+在 Go 中，[`defer` 调度清理函数，`recover()` 捕获 panic](https://go.dev/blog/defer-panic-and-recover) 以防止它们使程序崩溃。
+这在 Temporal Workflow 代码中的工作方式不同——您不能在 `defer` 中 `recover()` panic。
+尝试在 panic 展开期间与 Temporal SDK 交互的 defer 函数会立即重新 panic。
+
+仅将 `defer` 用于本地清理。
+通过显式错误检查处理 Temporal API 清理。

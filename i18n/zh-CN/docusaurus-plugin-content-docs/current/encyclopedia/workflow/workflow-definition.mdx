@@ -1,0 +1,332 @@
+---
+id: workflow-definition
+title: Temporal Workflow 定义
+sidebar_label: Workflow 定义
+description: Temporal 中的 Workflow 定义是定义 Workflow 执行约束的代码。
+slug: /workflow-definition
+toc_max_heading_level: 4
+keywords:
+  - workflow definition
+tags:
+  - Concepts
+  - Workflows
+
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+本页面涵盖以下内容：
+
+- [什么是 Workflow 定义？](/workflow-definition)
+- [确定性和约束](#deterministic-constraints)
+- [处理代码变更和非确定性行为](#non-deterministic-change)
+- [内在非确定性逻辑](#intrinsic-nondeterministic-logic)
+- [版本化 Workflow 代码和 Patching](#workflow-versioning)
+- [处理不可靠的 Worker Process](#unreliable-worker-processes)
+- [什么是 Workflow 类型？](#workflow-type)
+
+Temporal Workflow 定义了应用程序的整体流程。
+从概念上讲，Workflow 是用通用编程语言编写的一系列步骤。
+使用 Temporal，这些步骤通过编写代码来定义，称为 Workflow 定义，运行该代码的结果是 Workflow 执行。
+
+在日常对话中，_Workflow_ 一词可能指 [Workflow 类型](#workflow-type)、[Workflow 定义](/workflow-definition) 或 [Workflow 执行](/workflow-execution)。
+Temporal 文档力求明确区分它们。
+
+## 什么是 Workflow 定义？ {#workflow-definition}
+
+Workflow 定义是定义 Workflow 的代码。
+它用编程语言和相应的 Temporal SDK 编写。
+根据编程语言的不同，它通常实现为一个函数或对象方法，并涵盖 Temporal 应用程序的端到端一系列步骤。
+
+下面是开发基本 Workflow 定义的不同方式。
+
+<Tabs groupId="basic-workflow-definition" queryString>
+<TabItem value="go" label="Go">
+
+**[Go 中的 Workflow 定义](/develop/go/workflows/basics)**
+
+```go
+func YourBasicWorkflow(ctx workflow.Context) error {
+    // ...
+    return nil
+}
+```
+
+</TabItem>
+<TabItem value="java" label="Java">
+
+**[Java 中的 Workflow 定义（接口）](/develop/java/workflows/basics)**
+
+```java
+// Workflow interface
+@WorkflowInterface
+public interface YourBasicWorkflow {
+
+    @WorkflowMethod
+    String workflowMethod(Arguments args);
+}
+```
+
+**[Java 中的 Workflow 定义（实现）](/develop/java/workflows/basics)**
+
+```java
+// Workflow implementation
+public class YourBasicWorkflowImpl implements YourBasicWorkflow {
+    // ...
+}
+```
+
+</TabItem>
+<TabItem value="php" label="PHP">
+
+**[PHP 中的 Workflow 定义（接口）](/develop/php/workflows/basics)**
+
+```php
+#[WorkflowInterface]
+interface YourBasicWorkflow {
+    #[WorkflowMethod]
+    public function workflowMethod(Arguments args);
+}
+```
+
+**[PHP 中的 Workflow 定义（实现）](/develop/php/workflows/basics)**
+
+```php
+class YourBasicWorkflowImpl implements YourBasicWorkflow {
+    // ...
+}
+```
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+**[Python 中的 Workflow 定义](/develop/python/workflows/basics)**
+
+```Python
+@workflow.defn
+
+class YourWorkflow:
+    @workflow.run
+    async def YourBasicWorkflow(self, input: str) -> str:
+        # ...
+```
+
+</TabItem>
+<TabItem value="typescript" label="Typescript">
+
+**[Typescript 中的 Workflow 定义](/develop/typescript/workflows/basics)**
+
+```Typescript
+type BasicWorkflowArgs = {
+  param: string;
+};
+
+export async function WorkflowExample(
+  args: BasicWorkflowArgs,
+): Promise<{ result: string }> {
+  // ...
+}
+```
+
+</TabItem>
+<TabItem value="dotnet" label=".NET">
+
+**[C# 和 .NET 中的 Workflow 定义](/develop/dotnet/workflows/basics)**
+
+```csharp
+[Workflow]
+public class YourBasicWorkflow {
+
+    [WorkflowRun]
+    public async Task<string> workflowExample(string param) {
+        // ...
+    }
+}
+```
+
+</TabItem>
+
+</Tabs>
+
+Workflow 定义也可称为 Workflow 函数。
+在 Temporal 的文档中，Workflow 定义指的是 Workflow 执行实例的源代码，而 Workflow 函数指的是 Workflow 函数执行实例的源代码。
+
+Workflow 执行实际上是一次完成执行，而 Workflow 函数执行在 Workflow 执行的生命周期中会发生多次。
+
+我们强烈建议您使用有相应 Temporal SDK 的语言编写 Workflow 定义。
+
+### 确定性约束 {#deterministic-constraints}
+
+开发 Workflow 定义的一个关键方面是确保它们是确定性的。
+一般来说，这意味着您必须注意确保每次执行 Workflow 代码时，在给定相同输入的情况下，它会以相同的顺序发出相同的 Workflow API 调用。
+对这些 API 调用的一些更改是可以安全进行的。
+
+:::tip 关于确定性的说明
+
+Workflow 代码必须是确定性的以支持重放。为了处理 API 调用、LLM/AI 调用、数据库查询和其他外部交互等非确定性操作，将它们放在 Activity 中。Activity 在重放路径之外执行并自动重试，因此不会导致非确定性错误。
+
+:::
+
+例如，您可以更改：
+
+- 子 Workflow 和 Activity 的输入参数、返回值和执行超时
+  - 但是，更改子 Workflow 或 Activity 的类型或 ID 是不安全的
+- 用于向外部 Workflow 发送 Signal 的输入参数
+- Timer 的持续时间（尽管在所有 SDK 中将其更改为 0 并不安全）
+- 添加或删除不产生 [Commands](/workflow-execution#command) 的 Workflow API 调用（例如 - Go SDK 中的 `workflow.GetInfo` 或其他 SDK 中的等效方法）
+
+以下 Workflow API 调用都可以产生 Commands，因此不得在不采用适当 [版本控制技术](#workflow-versioning) 的情况下重新排序、添加或删除：
+
+- 启动或取消 Timer
+- 调度或取消 Activity 执行（包括本地活动）
+- 启动或取消子 Workflow 执行
+- 向外部 Workflow 执行发送或取消 Signal
+- 调度或取消 Nexus 操作
+- 以任何方式结束 Workflow 执行（完成、失败、取消或 continue-as-new）
+- 用于版本控制的 `Patched` 或 `GetVersion` 调用（尽管可以根据 [patching](#workflow-patching) 规则添加或删除）
+- Upserting Workflow 搜索属性
+- Upserting Workflow Memos
+- 运行 `SideEffect` 或 `MutableSideEffect`
+
+有关完整参考，请参阅 [Command 参考](/references/commands)。
+
+更正式地说，函数中某些 Workflow API 的使用会生成 Commands。
+Commands 告诉 Temporal Service 要创建哪些事件并将其添加到 Workflow 执行的 [Event History](/workflow-execution/event#event-history) 中。
+当 Workflow 的代码[重放](/workflow-execution#replay)时，发出的 Commands 与现有 Event History 进行比较。
+如果 Event History 中存在与该命令匹配的相应事件，则执行继续。
+请参阅 [Event History](/encyclopedia/event-history/) 了解该过程的详细演练。
+
+例如，使用 SDK 的"Execute Activity" API 会生成 [ScheduleActivityTask](/references/commands#scheduleactivitytask) Command。
+当在重新执行时调用此 API 时，该 Command 与序列中相同位置的 Event 进行比较。
+序列中的 Event 必须是 [ActivityTaskScheduled](/references/events#activitytaskscheduled) Event，其中 Activity 名称与 Command 中的名称相同。
+
+如果生成的 Command 与现有 Event History 中所需的内容不匹配，则 Workflow 执行返回_非确定性_错误。
+
+以下是 Command 可能按顺序生成或生成错误 Command 的两个原因：
+
+1. 对正在被运行的 Workflow 执行使用的 Workflow 定义进行了代码更改。
+2. 存在内在非确定性逻辑（如内联随机分支）。
+
+### 代码变更可能导致非确定性行为 {#non-deterministic-change}
+
+一旦存在依赖于它的 Workflow 执行，Workflow 定义的更改方式非常有限。
+为了减轻因代码更改而出现的非确定性问题，我们建议使用 [Workflow Versioning](#workflow-versioning)。
+
+例如，假设我们有一个定义以下序列的 Workflow 定义：
+
+1. 启动并等待 Timer/sleep。
+2. 生成并等待 Activity 执行。
+3. 完成。
+
+我们启动一个 Worker 并生成一个使用该 Workflow 定义的 Workflow 执行。
+Worker 会发出 [StartTimer](/references/commands#starttimer) Command，Workflow 执行将变为挂起状态。
+
+在 Timer 到期之前，我们将 Workflow 定义更改为以下序列：
+
+1. 生成并等待 Activity 执行。
+2. 启动并等待 Timer/sleep。
+3. 完成。
+
+当 Timer 触发时，下一个 Workflow 任务将导致 Workflow 函数重新执行。
+Worker 看到的第一个 Command 是 ScheduleActivityTask Command，这与预期的 [TimerStarted](/references/events#timerstarted) Event 不匹配。
+
+Workflow 执行将失败并返回非确定性错误。
+
+以下是重新执行已经包含这些事件的 History 时不会导致非确定性错误的微小更改示例：
+
+- 更改 Timer 的持续时间，但有以下例外：
+  - 在 Java、Python 和 Go 中，将 Timer 的持续时间从 0 更改为或从 0 更改是非确定性行为。
+  - 在 .NET 中，将 Timer 的持续时间从 -1（表示"无限"）更改为或从 -1 更改是非确定性行为。
+- 更改以下内容的参数：
+  - 生成 Activity 执行的调用中的 Activity Options（本地或非本地）。
+  - 生成子 Workflow 执行的调用中的子 Workflow Options。
+  - 向外部 Workflow 执行发送 Signal 的调用。
+- 为尚未发送到此 Workflow 执行的 Signal 类型添加 Signal 处理程序。
+
+### 内在非确定性逻辑 {#intrinsic-nondeterministic-logic}
+
+内在非确定性是指无论所有输入参数是否相同，Workflow 函数执行在重新执行时可能发出不同的 Command 序列。
+
+例如，Workflow 定义不能有基于本地时间设置或随机数的内联逻辑（发出不同的 Command 序列）。
+在下面的代表性伪代码中，`local_clock()` 函数返回本地时间，而不是 Temporal 定义的时间：
+
+```text
+fn your_workflow() {
+  if local_clock().is_before("12pm") {
+    await workflow.sleep(duration_until("12pm"))
+  } else {
+    await your_afternoon_activity()
+  }
+}
+```
+
+每个 Temporal SDK 都提供了使 Workflow 定义能够获取和使用时间、随机数和来自不可靠资源的数据的 API。
+当使用这些 API 时，结果作为 Event History 的一部分存储，这意味着重新执行的 Workflow 函数将发出相同的 Command 序列，即使涉及分支。
+
+换句话说，所有不完全改变 Workflow 执行状态的操作都应该通过 Temporal SDK API 进行。
+
+有关特定于 SDK 的 replay-safe API 和示例（日志记录、随机数、时间、重放检测），请参阅：
+
+- [Go：开发 Workflow 逻辑](/develop/go/workflows/basics#workflow-logic-requirements)
+- [Java：Workflow 逻辑要求](/develop/java/workflows/basics#workflow-logic-requirements)
+- [Python：开发 Workflow 逻辑](/develop/python/workflows/basics#workflow-logic-requirements)
+- [TypeScript：开发 Workflow 逻辑](/develop/typescript/workflows/basics#workflow-logic-requirements)
+- [.NET：Workflow 逻辑要求](/develop/dotnet/workflows/basics#workflow-logic-requirements)
+- [Ruby：Workflow 逻辑要求](/develop/ruby/workflows/basics#workflow-logic-requirements)
+- [Rust：Workflow 逻辑要求](/develop/rust/workflows/basics#workflow-logic-requirements)
+
+### 版本化 Workflow {#workflow-versioning}
+
+Temporal Platform 要求 Workflow 代码（Workflow 定义）本质上是确定性的。
+这一要求意味着开发者应该考虑如何处理随时间推移对 Workflow 代码的更改。
+
+如果您的 Workflow 执行存活足够长以在多个版本的 Worker 上运行，版本控制策略则更为重要。Temporal Platform 提供了 Workflow Versioning API。
+
+Temporal 提供两种版本控制策略：
+
+- [Worker Versioning](#worker-versioning)：将 Worker 绑定到特定的代码版本，以便旧 Worker 可以运行旧代码路径，新 Worker 可以运行新代码路径。
+
+:::note
+在 2025 年之前支持 Worker Versioning 实验方法的 Temporal Server 中，对实验性方法的支持将在 2026 年 3 月移除。请参阅[最新的 Worker Versioning 文档](/worker-versioning)以获取指导。
+:::
+
+- [使用 patching 进行版本控制](#workflow-patching)：确保您的代码更改在 Workflow 的不同版本之间兼容。
+
+您可以使用其中一种策略或组合使用两种策略。
+
+#### Worker Versioning {#worker-versioning}
+
+这是处理版本控制的**推荐**方式，用户在采用它时看到错误率提高。要了解有关 Worker Versioning 的更多信息，请参阅我们的[生产环境中的 Worker Versioning](production-deployment/worker-deployments/worker-versioning) 页面。
+
+#### 使用 Patching 进行版本控制 {#workflow-patching}
+
+在保持 Workflow 兼容时，您应该 patch，最好是测试您的运行中的 Workflow 可以安全地在新代码版本上运行。
+
+要 patch：
+
+- [如何在 Go 中 patch Workflow 代码](/develop/go/workflows/versioning#patching)
+- [如何在 Java 中 patch Workflow 代码](/develop/java/workflows/versioning#patching)
+- [如何在 Python 中 patch Workflow 代码](/develop/python/workflows/versioning#patching)
+- [如何在 PHP 中 patch Workflow 代码](/develop/php/workflows/versioning#php-sdk-patching-api)
+- [如何在 TypeScript 中 patch Workflow 代码](/develop/typescript/workflows/versioning#patching)
+- [如何在 .NET 中 patch Workflow 代码](/develop/dotnet/workflows/versioning#patching)
+
+要测试，请参阅 [安全部署](/develop/safe-deployments.mdx)。
+
+### 处理不可靠的 Worker Process {#unreliable-worker-processes}
+
+您不需要在 Workflow 定义中处理 Worker Process 故障或重启。
+
+Workflow 函数执行在失败或停机方面完全不知道 Worker Process。Temporal Platform 确保如果 Worker Process 或 Temporal Service 本身出现中断，Workflow 执行的状态会被恢复并继续进度。Workflow 执行可能失败的唯一原因是代码抛出错误或异常，而不是由于底层基础设施中断。
+
+### 什么是 Workflow 类型？ {#workflow-type}
+
+Workflow 类型是映射到 Workflow 定义的名称。
+
+- 单个 Workflow 类型可以实例化为多个 Workflow 执行。
+- Workflow 类型由任务队列限定。
+  如果完全使用不同的 Worker，则相同的 Workflow 类型名称映射到不同的 Workflow 定义是可以接受的。
+
+<CaptionedImage
+    src="/diagrams/workflow-type-cardinality.svg"
+    title="Workflow 定义和 Workflow 执行的 Workflow 类型基数" />

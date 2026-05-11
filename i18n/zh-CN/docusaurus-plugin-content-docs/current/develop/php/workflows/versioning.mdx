@@ -1,0 +1,204 @@
+---
+id: versioning
+title: Versioning - PHP SDK feature guide
+sidebar_label: 版本控制
+description: Ensure deterministic Temporal Workflow execution and deploy updates with the PHP SDK's patching and Worker Versioning APIs.
+toc_max_heading_level: 4
+keywords:
+  - best practices
+  - code sample
+  - deployment
+  - deployment safety
+  - deprecated patches
+  - how-to
+  - patching
+  - php
+  - php sdk
+  - version
+  - versioning
+  - workflow completion
+  - workflow history
+  - workflow transition
+tags:
+  - Workflows
+  - Versioning
+  - Patching
+  - PHP SDK
+  - Temporal SDKs
+---
+
+由于 Temporal 中的 Workflow 执行可以运行很长时间——有时是几个月甚至几年——通常需要更改 Workflow 定义，即使特定 Workflow 执行仍在进行中。
+
+Temporal 平台要求 Workflow 代码是[确定性的](/workflow-definition#deterministic-constraints)。如果您对 Workflow 代码进行了会导致重放时非确定性行为的更改，您需要使用我们的版本控制方法之一来优雅地更新正在运行的 Workflow。这仅适用于 Workflow 编排逻辑。API 调用和数据库查询等非确定性工作应放在 Activity 中，Temporal 会可靠地重试。
+
+通过版本控制，您可以修改 Workflow 定义，使新的执行使用更新的代码，而现有的执行继续运行原始版本。
+您可以使用两种主要的版本控制方法：
+
+- [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)。Worker 版本控制功能允许您标记 Worker 并以编程方式推出版本化部署，以便旧 Worker 可以运行旧代码路径，新 Worker 可以运行新代码路径。
+- [使用打补丁进行版本控制](#php-sdk-patching-api)。此方法通过绑定到特定修订的代码分支应用代码更改。它将代码更改应用于新的 Workflow 执行，同时避免对正在进行的 Workflow 执行造成干扰。
+
+## Worker 版本控制
+
+Temporal 的 [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning) 功能允许您标记 Worker 并以 Deployment Versions 编程式推出，以便旧 Worker 可以运行旧代码路径，新 Worker 可以运行新代码路径。这样，您可以将 Workflow 固定到特定修订，避免打补丁的需要。
+
+## 使用打补丁进行版本控制 {#php-sdk-patching-api}
+
+### 使用 GetVersion 进行打补丁
+
+补丁定义了特定更改的 Workflow 逻辑分支，类似于功能标志。
+它将代码更改应用于新的 Workflow 执行，同时避免对正在进行的 Workflow 执行造成干扰。
+当您想进行可能影响现有 Workflow 执行的实质性代码更改时，请创建补丁。请注意，无需对[固定的 Workflow](/worker-versioning) 进行打补丁。
+
+假设您有一个运行 `prePatchActivity` 的初始 Workflow：
+
+```php
+#[WorkflowInterface]
+class MyWorkflow
+{
+    private $activity;
+
+    public function __construct()
+    {
+        $this->activity = Workflow::newActivityStub(
+            YourActivityInterface::class,
+            ActivityOptions::new()->withScheduleToStartTimeout(60)
+        );
+    }
+
+    #[WorkflowMethod]
+    public function runAsync()
+    {
+        $result = yield $this->activity->prePatchActivity();
+    }
+}
+```
+
+假设您用 `postPatchActivity` 替换了 `prePatchActivity` 并部署了更新的代码。
+
+如果现有 Workflow 执行是由原始版本的 Workflow 代码启动的，其中运行了 `prePatchActivity`，然后在新 Worker 上恢复运行，其中已替换为 `postPatchActivity`，则服务器端事件历史记录将不同步。
+这将导致 Workflow 因非确定性错误而失败。
+
+要解决此问题，您可以使用 [Workflow::getVersion](https://php.temporal.io/classes/Temporal-Workflow.html#method_getVersion) 为您的 Workflow 打补丁：
+
+```php
+#[WorkflowInterface]
+class MyWorkflow
+{
+    // ...
+
+    #[WorkflowMethod]
+    public function runAsync()
+    {
+        $version = yield Workflow::getVersion('Step 1', Workflow::DEFAULT_VERSION, 1);
+
+        $result = $version === Workflow::DEFAULT_VERSION
+            ? yield $this->activity->prePatchActivity()
+            : yield $this->activity->postPatchActivity();
+    }
+}
+```
+
+当为新的 Workflow 执行运行 `getVersion()` 时，它会在事件历史记录中记录一个标记，以便此更改 Id（示例中为 `Step 1`）的所有未来调用 `getVersion()` 将始终返回给定的版本号，即示例中的 `1`。
+
+如果您进行了其他更改，例如添加 `anotherPatchActivity()`，您需要添加一些额外的代码：
+
+```php
+#[WorkflowInterface]
+class MyWorkflow
+{
+    // ...
+
+    #[WorkflowMethod]
+    public function runAsync()
+    {
+        $version = yield Workflow::getVersion('Step 1', Workflow::DEFAULT_VERSION, maxSupported: 2);
+
+        $result = match($version) {
+            Workflow::DEFAULT_VERSION => yield $this->activity->prePatchActivity()
+            1 => yield $this->activity->postPatchActivity();
+            2 => yield $this->activity->anotherPatchActivity();
+        };
+    }
+}
+```
+
+请注意，我们将 `maxSupported` 从 1 更改为 2。
+已经在引入此 `getVersion()` 调用之前通过的 Workflow 返回 `DEFAULT_VERSION`。
+使用 `maxSupported` 设置为 1 运行的 Workflow 返回 1。
+新的 Workflow 返回 2。
+
+在版本 1 之前的所有 Workflow 执行离开保留期后，您可以删除该版本的代码：
+
+```php
+    #[WorkflowMethod]
+    public function runAsync()
+    {
+        $version = yield Workflow::getVersion('Step 1', minSupported: 1, maxSupported: 2);
+
+        $result = match($version) {
+            1 => yield $this->activity->postPatchActivity();
+            2 => yield $this->activity->anotherPatchActivity();
+        };
+    }
+}
+```
+
+您会注意到 `minSupported` 已从 `DEFAULT_VERSION` 更改为 `1`。
+如果在旧版本的 Workflow 执行历史记录上重放此代码，它会失败，因为预期的最小版本是 1。
+在版本 1 的所有 Workflow 执行离开保留期后，您可以删除版本 1，使您的代码如下所示：
+
+```php
+    #[WorkflowMethod]
+    public function runAsync()
+    {
+        $version = yield Workflow::getVersion('Step 1', minSupported: 2, maxSupported: 2);
+
+        $result = yield $this->activity->anotherPatchActivity();
+    }
+}
+```
+
+打补丁允许您对正在运行的 Workflow 进行更改。
+它是引入兼容更改而不引入非确定性错误的强大方法。
+
+### Workflow 转换
+
+要理解打补丁的用处，演示整个 Workflow 的转换很有帮助。
+
+由于不兼容的更改只会影响相同类型的开放 Workflow 执行，您可以通过在整个更改时创建一个全新的 Workflow 来避免确定性错误。
+为此，您可以复制 Workflow 定义函数，给予不同的名称，并向您的 Worker 注册这两个名称。
+
+例如，您可以将 `MyWorkflow` 复制为 `MyWorkflowV2`：
+
+```php
+#[WorkflowInterface]
+class MyWorkflow
+{}
+
+#[WorkflowInterface]
+class MyWorkflowV2
+{}
+```
+
+然后您需要更新 Worker 配置和任何其他标识符字符串，以注册两个 Workflow 类型。
+此方法的缺点是您需要复制代码并更新用于启动 Workflow 的任何命令。
+随着时间的推移，这可能变得不切实际。
+此方法也不提供对仍在运行的 Workflow 进行版本化的方法——它本质上是转换，而不是打补丁。
+
+## 运行时检查 {#runtime-checking}
+
+Temporal PHP SDK 执行运行时检查以帮助防止明显的兼容更改。
+添加、删除或重新排序以下任何方法而不进行版本控制会触发运行时检查并导致非确定性错误：
+
+- `workflow.ExecuteActivity()`
+- `workflow.ExecuteChildWorkflow()`
+- `workflow.NewTimer()`
+- `workflow.RequestCancelWorkflow()`
+- `workflow.SideEffect()`
+- `workflow.SignalExternalWorkflow()`
+- `workflow.Sleep()`
+
+运行时检查不执行彻底检查。
+例如，它不检查 Activity 的输入参数或计时器持续时间。
+每个 Temporal SDK 实现这些健全性检查的方式不同，它们不是非确定性更改的完整检查。
+相反，在进行修订时，您应该结合[重放测试](/develop/php/best-practices/testing-suite#replay)。

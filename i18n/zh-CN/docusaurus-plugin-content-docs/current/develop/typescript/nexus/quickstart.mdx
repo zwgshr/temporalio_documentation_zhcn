@@ -1,0 +1,325 @@
+---
+id: quickstart
+title: Nexus TypeScript 快速入门
+sidebar_label: 快速入门
+description: 使用 TypeScript SDK 构建包装现有 Temporal Workflow 的 Nexus 服务
+keywords:
+  - nexus
+  - typescript
+  - quickstart
+  - getting started
+tags:
+  - Nexus
+  - TypeScript SDK
+  - setup
+  - getting started
+hide_table_of_contents: true
+---
+
+import { SetupSteps, SetupStep, CodeSnippet } from '@site/src/components/elements/SetupSteps';
+
+# Nexus TypeScript 快速入门
+
+:::tip 支持、稳定性和依赖信息
+
+Temporal TypeScript SDK 对 Nexus 的支持处于[公开预览阶段](/evaluate/development-production-features/release-stages#public-preview)。
+
+:::
+
+[Temporal Nexus](/evaluate/nexus) 通过 Nexus 端点、Nexus 服务契约和 Nexus 操作来连接命名空间内部和之间的 Temporal 应用。构建一个包装现有 Temporal Workflow 的 Nexus 服务，然后从调用方 Workflow 调用它。
+
+:::info Nexus 新手？
+本页将帮助您在 TypeScript 中运行一个工作示例。
+要评估 Nexus 是否适合您的用例，请参阅[评估指南](/evaluate/nexus)，要了解有关 Nexus 功能的更多信息，请点击[此处](/nexus)。
+:::
+
+**前置条件：** 首先完成 [TypeScript SDK 快速入门](/develop/typescript/set-up-your-local-typescript)。您应该从该指南中有 `activities.ts`、`workflows.ts`、`worker.ts` 和 `client.ts`。
+
+## 您将构建的内容
+
+您在 `default` 命名空间中运行 `example`。在本指南结束时：
+
+1. 一个 Nexus 服务将 `example` 公开为一个操作。
+2. 第二个命名空间将包含一个调用该操作的 Workflow。
+3. 调用方 Workflow 将取回 `"Hello, Temporal!""` — 相同的结果，但是跨命名空间的。
+
+<SetupSteps>
+
+<SetupStep code={
+<>
+
+<CodeSnippet language="typescript">
+{`import * as nexus from 'nexus-rpc';
+
+export interface MyInput {
+    name: string;
+}
+
+export const sayHelloService = nexus.service('say-hello', {
+    sayHello: nexus.operation<MyInput, string>(),
+});`}
+</CodeSnippet>
+
+</>
+}>
+
+## 1. 定义 Nexus 服务
+
+创建一个名为 `service.ts` 的文件来定义 Nexus 服务契约。
+
+创建 Nexus 服务可建立您的实现与任何调用方之间的契约。在调用 Nexus 操作时提供类型安全，并确保操作处理程序履行契约。
+
+`nexus.service()` 声明一个命名服务，`nexus.operation<I, O>()` 定义一个类型化操作。`example` Workflow 返回 `string`，因此操作输出类型是 `string`。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<CodeSnippet language="typescript">
+{`import { randomUUID } from 'crypto';
+import * as nexus from 'nexus-rpc';
+import * as temporalNexus from '@temporalio/nexus';
+import { sayHelloService, MyInput } from './service';
+import { example } from './workflows';
+
+export const sayHelloHandler = nexus.serviceHandler(sayHelloService, {
+    sayHello: new temporalNexus.WorkflowRunOperationHandler<MyInput, string>(
+      async (ctx, input: MyInput) => {
+        return await temporalNexus.startWorkflow(example, {
+          args: [input.name],
+          workflowId: "say-hello-nexus-" + randomUUID(),
+
+          // Task queue defaults to the task queue this Operation is handled on.
+        });
+      },
+    ),
+});`}
+</CodeSnippet>
+
+</>
+}>
+
+## 2. 定义 Nexus 操作处理程序
+
+创建一个名为 `handler.ts` 的文件来实现 Nexus 操作处理程序。
+
+操作处理程序包含在调用方调用 Nexus 操作时运行的逻辑。
+
+`WorkflowRunOperationHandler` 创建一个启动 Workflow 的异步 Nexus 操作。处理程序通过提取 `input.name` 将 Nexus `MyInput` 接口桥接到 `example` Workflow 的 `string` 参数。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<CodeSnippet language="typescript">
+{`import { NativeConnection, Worker } from '@temporalio/worker';
+import * as activities from './activities';
+import { sayHelloHandler } from './handler';
+
+async function run() {
+    const connection = await NativeConnection.connect({
+      address: 'localhost:7233',
+    });
+    try {
+      const worker = await Worker.create({
+        connection,
+        namespace: 'default',
+        taskQueue: 'hello-world',
+        workflowsPath: require.resolve('./workflows'),
+        activities,
+        nexusServices: [sayHelloHandler],
+      });
+      await worker.run();
+    } finally {
+      await connection.close();
+    }
+}
+
+run().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});`}
+</CodeSnippet>
+
+</>
+}>
+
+## 3. 在 Worker 中注册 Nexus 服务处理程序
+
+更新您现有的 `worker.ts` 以注册 Nexus 服务处理程序。
+
+Worker 只有在注册了 Nexus 服务处理程序时才会轮询和处理传入的 Nexus 请求。这与用于 Workflow 和 Activity 的相同 Worker 概念相同。
+
+`nexusServices` 参数注册处理程序，使其可以接收 Nexus 操作请求。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<CodeSnippet language="typescript">
+{`import { proxyActivities, createNexusServiceClient } from '@temporalio/workflow';
+// Only import the activity types
+import type * as activities from './activities';
+import { sayHelloService } from './service';
+
+const { greet } = proxyActivities<typeof activities>({
+    startToCloseTimeout: '1 minute',
+});
+
+/** A workflow that simply calls an activity */
+export async function example(name: string): Promise<string> {
+    return await greet(name);
+}
+
+const NEXUS_ENDPOINT = 'my-nexus-endpoint-name';
+
+export async function callerWorkflow(name: string): Promise<string> {
+    const nexusClient = createNexusServiceClient({
+      service: sayHelloService,
+      endpoint: NEXUS_ENDPOINT,
+    });
+    return await nexusClient.executeOperation('sayHello', { name }, { scheduleToCloseTimeout: '10s' });
+}
+`}
+</CodeSnippet>
+
+</>
+}>
+
+## 4. 开发调用方 Workflow
+
+更新您现有的 `workflows.ts` 文件，其中包含一个调用 Nexus 操作的 Workflow。
+
+调用方 Workflow 展示了 Nexus 的消费方。不是直接导入处理程序代码，调用方仅依赖于服务契约。这使调用方和处理方保持解耦，因此它们可以位于不同的命名空间、仓库甚至团队中。
+
+`wf.createNexusServiceClient()` 方法创建一个绑定到您的 Nexus 服务和端点的客户端。`executeOperation` 启动操作并等待结果。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<CodeSnippet language="bash">
+temporal operator namespace create --namespace my-caller-namespace
+</CodeSnippet>
+
+<CodeSnippet language="bash">
+{`temporal operator nexus endpoint create \\
+  --name my-nexus-endpoint-name \\
+  --target-namespace default \\
+  --target-task-queue hello-world`}
+</CodeSnippet>
+
+</>
+}>
+
+## 5. 创建调用方命名空间和 Nexus 端点
+
+在运行应用程序之前，创建一个调用方命名空间和一个 Nexus 端点来将请求从调用方路由到处理方。处理方使用您在启动开发服务器时创建的 `default` 命名空间。
+
+命名空间在调用方和处理方之间提供隔离。Nexus 端点充当路由层，将调用方命名空间连接到处理方的目标命名空间和任务队列。端点名称必须与步骤 4 中 `caller.ts` 中定义的变量匹配。
+
+确保您的本地 Temporal 开发服务器正在运行（`temporal server start-dev`）。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<CodeSnippet language="typescript">
+{`import { randomUUID } from 'crypto';
+import { Connection, Client } from '@temporalio/client';
+import { NativeConnection, Worker } from '@temporalio/worker';
+import { callerWorkflow } from './workflows';
+
+const CALLER_TASK_QUEUE = 'my-caller-task-queue';
+const NAMESPACE = 'my-caller-namespace';
+
+async function main() {
+    const clientConnection = await Connection.connect({
+      address: 'localhost:7233',
+    });
+    const client = new Client({
+      connection: clientConnection,
+      namespace: NAMESPACE,
+    });
+
+    const workerConnection = await NativeConnection.connect({
+      address: 'localhost:7233',
+    });
+    try {
+      const worker = await Worker.create({
+        connection: workerConnection,
+        namespace: NAMESPACE,
+        taskQueue: CALLER_TASK_QUEUE,
+        workflowsPath: require.resolve('./workflows'),
+      });
+
+      await worker.runUntil(async () => {
+        const result = await client.workflow.execute(callerWorkflow, {
+          args: ['Temporal'],
+          workflowId: \`caller-workflow-\${randomUUID()}\`,
+          taskQueue: CALLER_TASK_QUEUE,
+        });
+        console.log('Workflow result:', result);
+      });
+    } finally {
+      await workerConnection.close();
+    }
+}
+
+main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});`}
+</CodeSnippet>
+
+</>
+}>
+
+## 6. 运行和验证
+
+创建一个名为 `caller-starter.ts` 的文件来启动调用方 Worker 并执行 Workflow。
+
+这一步将所有内容整合在一起：调用方 Worker 托管 `callerWorkflow`，它使用 Nexus 客户端调用处理方侧的 `sayHello`。完整请求从调用方 Workflow 流经 Nexus 端点，到运行 `example` Workflow 的处理方 Worker，然后返回调用方。
+
+**运行应用程序：**
+
+1. 在一个终端中启动处理方 Worker：
+
+```bash
+npx ts-node src/worker.ts
+```
+
+2. 在另一个终端中运行调用方：
+
+```bash
+npx ts-node src/caller-starter.ts
+```
+
+您应该看到：
+
+```
+Workflow result: Hello, Temporal!
+```
+
+打开 [Temporal Web UI](http://localhost:8233) 并找到 `callerWorkflow` 执行。您应该在 Workflow 历史中看到 `NexusOperationScheduled`、`NexusOperationStarted` 和 `NexusOperationCompleted` 事件。
+
+</SetupStep>
+</SetupSteps>
+
+## 下一步
+
+现在您有了一个工作 Nexus 服务，这里有一些资源可以加深您的理解：
+
+- **[TypeScript Nexus 功能指南](/develop/typescript/nexus)**：涵盖同步和异步操作、错误处理、取消和跨命名空间调用。
+- **[Nexus 操作](/nexus/operations)**：完整的操作生命周期，包括重试、超时和执行语义。
+- **[Nexus 服务](/nexus/services)**：设计服务契约和在每个 Worker 上注册多个服务。
+- **[Nexus 模式](/nexus/patterns)**：比较同置和路由器队列部署模式。
+- **[Nexus 中的错误处理](/nexus/error-handling)**：在调用方和处理方边界之间处理可重试和不可重试的错误。
+- **[执行调试](/nexus/execution-debugging)**：用于调试 Nexus 调用的双向链接和 OpenTelemetry 追踪。
+- **[Nexus 端点](/nexus/endpoints)**：管理端点并了解它们如何路由请求。
+- **[Temporal Cloud 上的 Temporal Nexus](/cloud/nexus)**：在使用内置访问控制和多区域连接的生产 Temporal Cloud 环境中部署 Nexus。

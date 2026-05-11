@@ -1,0 +1,180 @@
+---
+id: event
+title: 事件和事件历史
+sidebar_label: 事件
+description: 事件由 Temporal Service 根据外部事件和工作流执行生成的命令创建。
+slug: /workflow-execution/event
+keywords:
+  - event history
+  - events
+  - workflow events
+tags:
+  - Concepts
+  - Workflows
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+本页面讨论以下内容：
+
+- [事件](#event)
+- [活动事件](#activity-events)
+- [事件历史](#event-history)
+- [事件循环](#event-loop)
+- [时间约束](#time-constraints)
+- [重置](#reset)
+- [副作用](#side-effect)
+- [主体归属](#principal-attribution)
+
+Temporal Service 通过向与该执行关联的事件历史追加事件信息（如工作流执行开始或结束的时间）来跟踪每个工作流执行的进度。
+这些信息不仅使开发者能够了解发生了什么，而且对于提供持久执行也是必不可少的，因为它使工作流执行能够从崩溃中恢复并继续取得进展。
+为了保持高性能，Temporal Service 对每个工作流执行的事件历史中的条目数量和大小都设置了限制。
+
+## 什么是事件？ {#event}
+
+事件由 Temporal Service 根据外部事件和工作流执行生成的命令创建。
+每个事件对应于 [Server API](https://github.com/temporalio/api/blob/master/temporal/api/enums/v1/event_type.proto) 中定义的一个 `enum`。
+
+所有事件都记录在 [事件历史](#event-history) 中。
+
+工作流执行事件历史中可能出现的所有事件的列表在 [事件参考](/references/events) 中提供。
+
+### 活动事件 {#activity-events}
+
+在活动执行的不同阶段，七个与活动相关的事件被添加到事件历史中：
+
+- 在 [工作流任务执行](/tasks#activity-task-execution) 到达启动/执行活动的代码行之后，Worker 将活动类型和参数发送给 Temporal Service，Temporal Service 添加 [ActivityTaskScheduled](/references/events#activitytaskscheduled) 事件到事件历史。
+- 当 `ActivityTaskScheduled` 被添加到历史时，Temporal Service 将相应的活动任务添加到任务队列。
+- 轮询该任务队列的 Worker 获取活动任务并运行活动函数或方法。
+- 如果活动函数返回，Worker 向 Temporal Service 报告完成，Temporal Service 添加 [ActivityTaskStarted](/references/events#activitytaskstarted) 和 [ActivityTaskCompleted](/references/events#activitytaskcompleted) 到事件历史。
+- 如果活动函数抛出 [不可重试失败](/references/failures#non-retryable)，Temporal Service 添加 [ActivityTaskStarted](/references/events#activitytaskstarted) 和 [ActivityTaskFailed](/references/events#activitytaskfailed) 到事件历史。
+- 如果活动函数抛出错误或可重试失败，Temporal Service 调度活动任务重试添加到任务队列（除非您已达到 [重试策略](/encyclopedia/retry-policies) 的最大尝试次数，此时 Temporal Service 添加 [ActivityTaskStarted](/references/events#activitytaskstarted) 和 [ActivityTaskFailed](/references/events#activitytaskfailed) 到事件历史）。
+- 如果活动的 [Start-to-Close 超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout) 在活动函数返回或抛出之前到期，Temporal Service 调度重试。
+- 如果活动的 [Schedule-to-Close 超时](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout) 在活动执行完成之前到期，或者 [Schedule-to-Start 超时](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout) 在 Worker 获取活动任务之前到期，Temporal Service 将 [ActivityTaskTimedOut](/references/events#activitytasktimedout) 写入事件历史。
+- 如果活动被 [取消](/activity-execution#cancellation)，Temporal Service 将 [ActivityTaskCancelRequested](/references/events#activitytaskcancelrequested) 写入事件历史，如果活动接受取消，Temporal Service 将 [ActivityTaskCanceled](/references/events#activitytaskcanceled) 写入事件历史。
+
+:::note
+
+当活动正在运行和重试时，[ActivityTaskScheduled](/references/events#activitytaskscheduled) 是历史中唯一的活动相关事件：[ActivityTaskStarted](/references/events#activitytaskstarted) 与终端事件（如 [ActivityTaskCompleted](/references/events#activitytaskcompleted) 或 [ActivityTaskFailed](/references/events#activitytaskfailed)）一起写入。
+
+:::
+
+### 什么是事件历史？ {#event-history}
+
+应用程序的仅追加事件日志。
+
+- 事件历史由 Temporal 服务持久化，实现从崩溃或故障中无缝恢复应用程序状态。
+- 它还作为调试的审计日志。
+
+### 事件历史限制 {#event-history-limits}
+
+Temporal Service 存储工作流执行整个生命周期内的完整事件历史。
+
+Temporal Service 在 10,240 个事件 [后记录警告](/workflow-execution/limits)，并在添加新事件时定期记录其他警告。
+
+当事件历史满足以下条件时，工作流执行被终止：
+
+- 超过 51,200 个事件。
+- 包含超过 2,000 个更新。
+- 包含超过 10,000 个信号。
+
+为避免达到这些限制，您可以使用 [Continue-As-New](/workflow-execution/continue-as-new) 特性关闭当前工作流执行并创建一个新的。
+
+### 事件循环 {#event-loop}
+
+工作流执行由一系列 [事件](#event) 组成，称为 [事件历史](#event-history)。
+事件由 Temporal Service 根据命令或 Temporal Client 请求的操作创建（例如派生工作流执行的请求）。
+
+<CaptionedImage
+    src="/diagrams/workflow-execution-swim-lane-01.svg"
+    title="工作流执行" />
+
+## 时间约束 {#time-constraints}
+
+**工作流可以运行多长时间有限制吗？**
+
+不，工作流执行没有时间限制。
+
+但是，如果您的工作流将执行许多操作，或将收到许多消息，它可能会遇到 [事件历史限制](#event-history-limits)。
+
+它还可能遇到 [工作流版本控制](/workflow-definition#workflow-versioning) 和其他向后不兼容问题。
+
+出于这些原因，定期 [Continue-As-New](/workflow-execution/continue-as-new) 是个好主意。
+
+## 什么是重置？ {#reset}
+
+重置终止一个 [工作流执行](/workflow-execution) 并创建一个具有相同 [工作流类型](/workflow-definition#workflow-type) 和 [工作流 ID](/workflow-execution/workflowid-runid) 的新工作流执行。
+[事件历史](/workflow-execution/event#event-history) 从原始执行复制到重置点（包括该点）。
+新执行从重置点继续。有效的重置点是：`WorkflowTaskStarted`、`WorkflowTaskCompleted`、`WorkflowTaskTimedOut` 和 `WorkflowTaskFailed`。
+原始历史中的信号可以选择性地复制到新历史中，无论它们是否出现在重置点之后。
+
+## 什么是副作用？ {#side-effect}
+
+:::note
+
+副作用包含在 Go、Java 和 PHP SDK 中。
+它们不包含在其他 SDK 中。
+[本地活动](/local-activity) 适合相同的用例，且资源消耗略少。
+
+:::
+
+副作用是一种执行短的非确定性代码片段的方法，例如生成 UUID，它执行提供的函数一次并将其结果记录到工作流执行事件历史中。
+
+副作用在重放时不会重新执行，而是返回记录的结果。
+
+永远不要使用可能失败的副作用，因为失败可能导致副作用函数执行多次。
+如果提供给副作用的代码有任何可能失败的机会，请使用活动。
+
+## 什么是主体归属？ {#principal-attribution}
+
+:::tip 支持、稳定性和依赖信息
+
+主体归属目前在 [预发布](/evaluate/development-production-features/release-stages#pre-release) 中可用。
+
+可能会显示电子邮件地址，这可能被视为个人身份信息 (PII 数据)，应根据您组织的隐私、访问控制、日志记录和保留策略进行处理。
+
+:::
+
+工作流执行的主体归属是服务器派生的非可欺骗 `Principal` 字段集，用于工作流历史事件。
+
+`Principal` 字段表示对 [数据平面](/cloud/overview#data-plane-and-control-plane) 执行操作进行身份验证的主体。
+这允许识别执行给定操作的实体。
+
+这对于以下方面特别有价值：
+
+- 合规和审计用例
+- 事件调查和根本原因分析
+- 访问治理和内部问责
+
+### Temporal Cloud
+
+启用后，Temporal Cloud 会填充 `Principal` 值（包含 `Principal Type` 和 `Principal Name` 字段）。
+
+可能的值如下：
+
+| Type | Name |
+| ---- | ---- |
+| `users` | 用户电子邮件地址 |
+| `service-accounts` | 服务账户名称 |
+| `mtls` | 通用名称 (CN)，如果不存在 CN，则为主题域名 (DN) |
+| `temporal` | Temporal 内部服务 |
+
+任何有权在命名空间中读取工作流历史（读取权限及以上）的人都可以看到主体（以及元数据，如电子邮件地址）。
+
+要为命名空间启用主体归属，请联系 [Temporal Cloud 支持](https://docs.temporal.io/cloud/support#support-ticket)。
+
+### 自托管 Temporal
+
+在自托管 Temporal 中，您可以使用作用域为命名空间的动态配置标志控制主体归属。
+启用后，`Authorizer` 返回的主体被盖印在工作流历史事件上。
+要启用，请为适当的命名空间将 `frontend.enablePrincipalPropagation` 设置为 `true`。
+
+使用具有默认 JWT `ClaimMapper` 的默认 `Authorizer` 时，以下值被填充：
+
+| Type | Name |
+| ---- | ---- |
+| `jwt ` | JWT `sub` 声明的值 |
+| `temporal` | `internal`（用于内部前端请求） |
+
+自定义 `Authorizer` 必须在请求的 `authorization.Result` 上设置主体字段才能进行归属。
+自定义 `ClaimMapper` 实现控制默认 `Authorizer` 然后复制到 `Principal` 的 `AuthType` 和 `Subject` 值。

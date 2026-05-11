@@ -1,0 +1,328 @@
+---
+id: set-up-your-local-go
+title: 使用 Go SDK 设置本地环境
+sidebar_label: 快速入门
+description: 配置本地开发环境以开始使用 Temporal 进行开发
+keywords:
+  - set up
+  - getting started
+  - Go sdk
+tags:
+  - Go SDK
+  - setup
+  - getting started
+hide_table_of_contents: true
+---
+
+import { SetupSteps, SetupStep, CodeSnippet } from '@site/src/components/elements/SetupSteps';
+import { CallToAction } from '@site/src/components/elements/CallToAction';
+
+# 快速入门
+
+配置本地开发环境以开始使用 Temporal 进行开发。
+
+<SetupSteps>
+<SetupStep code={
+  <>
+    <CodeSnippet language="bash">
+    go version
+    </CodeSnippet>
+    <CodeSnippet language="bash">
+    go version go1.18.1 darwin/amd64
+    </CodeSnippet>
+  </>
+}>
+
+## 安装 Go
+
+确保您已安装 Go。这些教程使用 Go 1.18 构建。使用以下命令检查您的 Go 版本：
+
+这将返回您安装的 Go 版本。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+<CodeSnippet language="bash">
+mkdir goproject
+</CodeSnippet>
+<CodeSnippet language="bash">
+cd goproject
+</CodeSnippet>
+<CodeSnippet language="bash">
+go mod init my-org/greeting
+</CodeSnippet>
+<CodeSnippet language="bash">
+go get go.temporal.io/sdk
+</CodeSnippet>
+<CodeSnippet language="bash">
+go get go.temporal.io/sdk/client
+</CodeSnippet>
+<CodeSnippet language="bash">
+go mod tidy
+</CodeSnippet>
+</>
+}>
+
+## 安装 Temporal Go SDK
+
+如果您使用 Temporal Go SDK 创建新项目，可以先创建一个新目录。
+
+然后，切换到新目录。
+
+接着，在该目录中初始化一个 Go 项目。
+
+最后，使用 `go get` 安装 Temporal SDK。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+<Tabs>
+<TabItem value="macos" label="macOS" default>
+
+        <p>使用 Homebrew 安装 Temporal CLI：</p>
+        <CodeSnippet language="bash">
+        brew install temporal
+        </CodeSnippet>
+      </TabItem>
+
+      <TabItem value="windows" label="Windows">
+        <p>为您的架构下载 Temporal CLI 存档：</p>
+        <ul>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=windows&arch=amd64">Windows amd64</a></li>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=windows&arch=arm64">Windows arm64</a></li>
+        </ul>
+        <p>解压并将 <code>temporal.exe</code> 添加到您的 PATH。</p>
+      </TabItem>
+
+      <TabItem value="linux" label="Linux">
+        <p>为您的架构下载 Temporal CLI：</p>
+        <ul>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=linux&arch=amd64">Linux amd64</a></li>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=linux&arch=arm64">Linux arm64</a></li>
+        </ul>
+        <p>解压存档并将 <code>temporal</code> 二进制文件移动到您的 PATH，例如：</p>
+        <CodeSnippet language="bash">
+        sudo mv temporal /usr/local/bin
+        </CodeSnippet>
+      </TabItem>
+    </Tabs>
+
+</>
+}>
+
+## 安装 Temporal CLI 并启动开发服务器
+
+在本地机器上获取开发版本 Temporal Service 的最快方法是使用
+[Temporal CLI](https://docs.temporal.io/cli)。
+
+选择您的操作系统安装 Temporal CLI：
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<p>安装后，打开一个新的终端窗口并启动开发服务器：</p>
+<CodeSnippet language="bash">temporal server start-dev</CodeSnippet>
+
+<div className="port-info">
+<h4>更改 Web UI 端口</h4>
+<p>在某些示例或教程中，Temporal Web UI 可能在不同的端口上。要更改 Web UI 的端口，请在启动服务器时使用 <code>--ui-port</code> 选项：</p>
+<CodeSnippet language="bash">
+temporal server start-dev --ui-port 8080
+</CodeSnippet>
+<p>Temporal Web UI 现在可以在 http://localhost:8080 访问。</p>
+</div>
+</>
+}>
+
+## 启动开发服务器
+
+安装 Temporal CLI 并将其添加到 PATH 后，打开一个新的终端窗口并运行以下命令。
+
+此命令启动本地 Temporal Service。它启动 Web UI，创建默认命名空间，并使用内存数据库。
+
+Temporal Service 将在 localhost:7233 上可用。Temporal Web UI 将在
+http://localhost:8233 上可用。
+
+在您完成教程和其他项目时，保持本地 Temporal Service 运行。您可以随时按 CTRL+C 停止 Temporal Service。
+
+完成所有安装后，您就可以在本地机器上使用 Temporal 构建应用程序了。
+
+</SetupStep>
+</SetupSteps>
+
+## 运行 Hello World：测试您的安装
+
+现在让我们通过创建和运行一个包含工作流和活动的完整 Temporal 应用程序来验证您的设置是否正常工作。
+
+此测试将确认：
+
+- Temporal Go SDK 已正确安装
+- 您的本地 Temporal Service 正在运行
+- 您可以成功创建和执行工作流和活动
+- 组件之间的通信正常工作
+
+### 1. 创建活动
+
+活动是一个执行单个明确定义操作的普通函数或方法（无论是短期还是长期运行），通常容易失败。示例包括与外部世界交互的任何操作，例如发送电子邮件、发出网络请求、写入数据库或调用 API。如果活动失败，Temporal 会根据您的配置自动重试。
+
+创建活动文件 (activity.go)：
+
+```go
+package greeting
+
+import (
+	"context"
+	"fmt"
+)
+
+func Greet(ctx context.Context, name string) (string, error) {
+	return fmt.Sprintf("Hello %s", name), nil
+}
+```
+
+### 2. 创建工作流
+
+工作流编排活动并包含应用程序逻辑。Temporal 工作流具有弹性。它们可以运行——并持续运行——多年，即使底层基础设施发生故障。如果应用程序本身崩溃，Temporal 会自动重建其失败前的状态，以便它可以从上次中断的地方继续。
+
+创建工作流文件 (workflow.go)：
+
+```go
+package greeting
+
+import (
+	"time"
+
+	"go.temporal.io/sdk/workflow"
+)
+
+func SayHelloWorkflow(ctx workflow.Context, name string) (string, error) {
+	ao := workflow.ActivityOptions{
+		StartToCloseTimeout: time.Second * 10,
+	}
+	ctx = workflow.WithActivityOptions(ctx, ao)
+
+	var result string
+	err := workflow.ExecuteActivity(ctx, Greet, name).Get(ctx, &result)
+	if err != nil {
+		return "", err
+	}
+
+	return result, nil
+}
+
+```
+
+### 3. 创建并运行 Worker
+
+定义了活动和 工作流后，您需要一个 Worker 来执行它们。Worker 轮询您配置它轮询的任务队列，寻找要执行的工作。一旦 Worker 从任务队列中取出工作流或活动任务，它就会执行该任务。
+
+Worker 是 Temporal 应用程序的关键部分，因为它们实际上是执行工作流和活动中定义的任务的组件。有关 Worker 的更多信息，请参阅
+[理解 Temporal](/evaluate/understanding-temporal#workers) 和 [Worker 深入研究](/workers)。
+
+创建 Worker 文件 (worker/main.go)：
+
+```go
+package main
+
+import (
+	"log"
+
+	"my-org/greeting"
+
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
+)
+
+func main() {
+	c, err := client.Dial(client.Options{})
+	if err != nil {
+		log.Fatalln("Unable to create client", err)
+	}
+	defer c.Close()
+
+	w := worker.New(c, "my-task-queue", worker.Options{})
+
+	w.RegisterWorkflow(greeting.SayHelloWorkflow)
+	w.RegisterActivity(greeting.Greet)
+
+	err = w.Run(worker.InterruptCh())
+	if err != nil {
+		log.Fatalln("Unable to start worker", err)
+	}
+}
+```
+
+运行 Worker：
+
+```bash
+go run worker/main.go
+```
+
+### 4. 执行工作流
+
+现在您的 Worker 正在运行，是时候启动工作流执行了。
+
+创建一个单独的文件 called start/main.go：
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+
+	greeting "my-org/greeting"
+
+	"go.temporal.io/sdk/client"
+)
+
+func main() {
+	c, err := client.Dial(client.Options{})
+	if err != nil {
+		log.Fatalln("Unable to create client", err)
+	}
+	defer c.Close()
+
+	options := client.StartWorkflowOptions{
+		ID:        "greeting-workflow",
+		TaskQueue: "my-task-queue",
+	}
+
+	we, err := c.ExecuteWorkflow(context.Background(), options, greeting.SayHelloWorkflow, os.Args[1])
+	if err != nil {
+		log.Fatalln("Unable to execute workflow", err)
+	}
+	log.Println("Started workflow", "WorkflowID", we.GetID(), "RunID", we.GetRunID())
+
+	var result string
+	err = we.Get(context.Background(), &result)
+	if err != nil {
+		log.Fatalln("Unable get workflow result", err)
+	}
+	log.Println("Workflow result:", result)
+}
+```
+
+然后运行：
+
+```bash
+go run start/main.go Temporal
+```
+
+### 验证成功
+
+如果一切正常工作，您应该看到：
+
+- Worker 处理工作流和活动
+- 输出：`Workflow result: Hello Temporal`
+- [Temporal Web UI](http://localhost:8233) 中的工作流执行详情
+
+<CallToAction href="https://learn.temporal.io/getting_started/go/first_program_in_go/">
+  <h3>下一步：运行您的第一个 Temporal 应用程序</h3>
+  <p>创建一个基本工作流并使用 Temporal Go SDK 运行它</p>
+</CallToAction>

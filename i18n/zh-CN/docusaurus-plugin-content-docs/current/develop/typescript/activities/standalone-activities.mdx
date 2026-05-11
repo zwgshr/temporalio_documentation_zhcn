@@ -1,0 +1,372 @@
+---
+id: standalone-activities
+title: 独立 Activity - TypeScript SDK
+sidebar_label: 独立 Activity
+toc_max_heading_level: 4
+keywords:
+  - standalone activity
+  - activity execution
+  - execute activity
+  - activity handle
+  - list activities
+  - count activities
+  - typescript sdk
+tags:
+  - Activities
+  - Temporal Client
+  - TypeScript SDK
+  - Temporal SDKs
+description: 使用 Temporal TypeScript SDK 无需 Workflow 即可独立执行 Activity。
+---
+
+:::tip 支持、稳定性和依赖信息
+
+Temporal TypeScript SDK 对 [独立 Activity](/standalone-activity) 的支持处于 [预发布](/evaluate/development-production-features/release-stages#pre-release) 阶段。
+
+:::
+
+独立 Activity 是独立运行的 Activity，不受 Workflow 编排。与其在 Workflow 定义中启动 Activity，不如直接从 Temporal Client 启动独立 Activity。
+
+编写 Activity 并向 Worker 注册 Activity 的方式与 [Workflow Activity](/develop/typescript/activities/basics) 相同。唯一的区别是您直接从 Temporal Client 执行独立 Activity。
+
+本页涵盖以下内容：
+
+- [开始使用独立 Activity](#get-started)
+- [编写 Activity 函数](#write-activity)
+- [运行注册了 Activity 的 Worker](#run-worker)
+- [运行示例客户端](#run-sample)
+- [使用类型检查执行独立 Activity](#execute-activity-type-checking)
+- [不使用类型检查执行独立 Activity](#execute-activity-no-type-checking)
+- [启动独立 Activity 而不等待结果](#start-activity)
+- [获取现有独立 Activity 的句柄](#get-activity-handle)
+- [等待独立 Activity 的结果](#get-activity-result)
+- [列出独立 Activity](#list-activities)
+- [统计独立 Activity](#count-activities)
+- [使用 Temporal Cloud 运行独立 Activity](#run-standalone-activities-temporal-cloud)
+
+:::note
+
+本文档使用 [standalone-activity](https://github.com/temporalio/samples-typescript/tree/main/standalone-activity) 示例中的源代码。
+
+:::
+
+## 开始使用独立 Activity {#get-started}
+
+前置条件：
+
+- **Temporal TypeScript SDK**（v1.17.0 或更高版本）。有关安装说明，请参阅 [TypeScript 快速入门](/develop/typescript/set-up-your-local-typescript)。
+
+- **Temporal CLI** v1.7.0 或更高版本
+
+  使用 Homebrew 安装：
+
+  ```bash
+  brew install temporal
+  ```
+
+  或参阅 [Temporal CLI 安装指南](/cli#install) 了解其他平台。
+
+  验证安装：
+
+  ```bash
+  temporal --version
+  ```
+
+启动 Temporal 开发服务器：
+
+```bash
+temporal server start-dev
+```
+
+此命令自动启动带 Web UI 的 Temporal 开发服务器，并创建 `default` Namespace。它使用内存数据库，因此不要将其用于实际用例。
+
+:::info Temporal Cloud
+
+本页中的所有代码示例使用 [`loadClientConnectConfig()`](https://typescript.temporal.io/api/namespaces/envconfig#loadclientconnectconfig) 配置 Temporal Client 连接。它响应[环境变量](/references/client-environment-configuration) 和 [TOML 配置文件](/references/client-environment-configuration)，因此相同代码可以无需更改即可在本地开发服务器和 Temporal Cloud 上运行。请参阅下面的[使用 Temporal Cloud 运行独立 Activity](#run-standalone-activities-temporal-cloud)。
+
+:::
+
+Temporal Server 现在可以在 `localhost:7233` 上接受客户端连接，Temporal Web UI 现在可以在 [http://localhost:8233](http://localhost:8233) 访问。独立 Activity 可从页面左上方附近的导航栏项获取：
+
+<img src="/img/standalone-activities-ui-nav.png" alt="Standalone Activities Web UI nav bar item" height="336" />
+
+克隆 [samples-typescript](https://github.com/temporalio/samples-typescript) 仓库以跟进：
+
+```
+git clone https://github.com/temporalio/samples-typescript.git
+cd samples-typescript
+```
+
+示例项目的结构如下：
+
+```
+standalone-activity/src/
+├── activities.ts
+├── execute.ts
+├── list.ts
+└── worker.ts
+```
+
+## 编写 Activity 函数 {#write-activity}
+
+编写独立 Activity 的方式与编写由 Workflow 编排的 Activity 完全相同。实际上，一个 Activity 可以同时作为独立 Activity 和 Workflow Activity 执行。
+
+[standalone-activity/src/activities.ts](https://github.com/temporalio/samples-typescript/blob/main/standalone-activity/src/activities.ts)
+
+```typescript
+import { ApplicationFailure } from '@temporalio/activity';
+
+export async function greet(name: string): Promise<string> {
+  if (typeof name !== 'string') {
+    throw ApplicationFailure.create({ message: 'name must be a string', nonRetryable: true });
+  }
+  return `Hello, ${name}!`;
+}
+```
+
+## 运行注册了 Activity 的 Worker {#run-worker}
+
+为独立 Activity 运行 Worker 与为 Workflow Activity 运行 Worker 相同——您创建一个 Worker，注册 Activity，然后运行 Worker。Worker 不需要知道 Activity 是从 Workflow 还是作为独立 Activity 调用的。请参阅[如何运行 Worker](/develop/typescript/workers/run-worker-process#run-a-dev-worker) 了解更多 Worker 设置和配置选项。
+
+[standalone-activity/src/worker.ts](https://github.com/temporalio/samples-typescript/blob/main/standalone-activity/src/worker.ts)
+
+```typescript
+import { NativeConnection, Worker } from '@temporalio/worker';
+import * as activities from './activities';
+import { loadClientConnectConfig } from '@temporalio/envconfig';
+
+async function run() {
+  const config = loadClientConnectConfig();
+  const connection = await NativeConnection.connect(config.connectionOptions);
+  try {
+    const worker = await Worker.create({
+      connection,
+      namespace: 'default',
+      taskQueue: 'hello-standalone-activities',
+      activities,
+    });
+    await worker.run();
+  } finally {
+    await connection.close();
+  }
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+```
+
+打开一个新的终端，导航到 `samples-typescript/standalone-activity` 目录，然后运行 Worker：
+
+```bash
+npm run start
+```
+
+保持此终端运行——Worker 需要保持运行以处理 Activity。
+
+## 运行示例客户端 {#run-sample}
+
+示例文件 [standalone-activity/src/execute.ts](https://github.com/temporalio/samples-typescript/blob/main/standalone-activity/src/execute.ts) 包含一个演示各种执行独立 Activity 和获取结果的方法的程序。以下各节的代码复制自此文件。
+
+运行它：
+
+1. 确保 Temporal Server 正在运行（来自上面的[开始使用](#get-started)步骤）。
+2. 确保 Worker 正在运行（来自上面的[运行 Worker](#run-worker)步骤）。
+3. 打开一个新的终端，导航到 `samples-typescript/standalone-activity` 目录，然后运行：
+
+```bash
+npm run execute
+```
+
+## 使用类型检查执行独立 Activity {#execute-activity-type-checking}
+
+首先[创建 Temporal Client](/develop/typescript/client/temporal-client)。然后调用 [`client.activity.typed()`](https://typescript.temporal.io/api/classes/client.ActivityClient#typed) 获取类型化 Activity Client 接口。任何类型都可以用作类型参数，只要它将其方法作为 Activity 函数。一个简单的方法是在导入的 Activity 上使用 `typeof` 运算符。请注意，调用 `typed` 不会创建新的 Client 对象——它只是调整现有 Client 的类型注解。`typed` 可以使用不同的类型参数多次调用，以将同一 Client 用于多个 Activity 接口。
+
+```typescript
+import { Connection, Client, ActivityExecutionFailedError } from '@temporalio/client';
+import { loadClientConnectConfig } from '@temporalio/envconfig';
+import * as activities from './activities';
+import { nanoid } from 'nanoid';
+
+const config = loadClientConnectConfig();
+const connection = await Connection.connect(config.connectionOptions);
+const client = new Client({ connection });
+
+const activitiesClient = client.activity.typed<typeof activities>();
+```
+
+之后，调用类型化客户端的 [`execute`](https://typescript.temporal.io/api/interfaces/client.TypedActivityClient#execute) 方法来执行独立 Activity。从应用程序代码中调用，而不是从 Workflow 定义内部调用。这会将您的独立 Activity 持久化地加入 Temporal Server 队列，等待在 Worker 上执行，然后获取结果。未知的或类型错误的 Activity 名称，或错误的参数类型会导致编译失败。
+
+```typescript
+const taskQueue = 'hello-standalone-activities';
+const activityOptions = {
+  taskQueue,
+  startToCloseTimeout: '10s',
+};
+
+// In practice, use a meaningful business identifier, like customer or transaction identifier
+const activityId = nanoid();
+
+const result = await activitiesClient.execute('greet', {
+  ...activityOptions,
+  id: activityId,
+  args: ['World'],
+});
+```
+
+## 不使用类型检查执行独立 Activity {#execute-activity-no-type-checking}
+
+由于 Activity 类型并不总是可用的，[`start`](https://typescript.temporal.io/api/classes/client.ActivityClient#start) 和 [`execute`](https://typescript.temporal.io/api/classes/client.ActivityClient#execute) 方法可以直接在 [`ActivityClient`](https://typescript.temporal.io/api/classes/client.ActivityClient) 上调用，而无需使用类型化接口。这样调用时，Activity 名称和参数类型都不会在客户端进行校验。
+
+```typescript
+await client.activity.execute('greet', {
+  ...activityOptions,
+  id: activityId,
+  args: [1],
+});
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity execute \
+  --type greet \
+  --activity-id my-standalone-activity-id \
+  --task-queue hello-standalone-activities \
+  --start-to-close-timeout 10s \
+  --input '"World"'
+```
+
+## 启动独立 Activity 而不等待结果 {#start-activity}
+
+启动独立 Activity 意味着向 Temporal Server 发送请求以持久化地将您的 Activity 作业加入队列，而不等待 Worker 执行它。
+
+使用客户端或类型化接口的 [`start`](https://typescript.temporal.io/api/interfaces/client.TypedActivityClient#start) 方法启动独立 Activity 并获取句柄：
+
+```typescript
+const handle = await activitiesClient.start('greet', {
+  ...activityOptions,
+  id: activityId,
+  args: ['Temporal'],
+});
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity start \
+  --type greet \
+  --activity-id my-standalone-activity-id \
+  --task-queue hello-standalone-activities \
+  --start-to-close-timeout 10s \
+  --input '"World"'
+```
+
+## 获取现有独立 Activity 的句柄 {#get-activity-handle}
+
+您也可以使用 [`getHandle`](https://typescript.temporal.io/api/classes/client.ActivityClient#gethandle) 创建一个指向先前启动的独立 Activity 的句柄。因为客户端不知道 Activity 是如何启动的，所以此方法在类型化接口中不可用。该方法接受一个可选的类型参数来约束 Activity 结果类型，但此参数的正确性不会被验证。
+
+```typescript
+const newHandle = client.activity.getHandle<string>(activityId);
+```
+
+现在您可以使用句柄来等待结果、描述、取消或终止 Activity。
+
+## 等待独立 Activity 的结果 {#get-activity-result}
+
+在底层，调用 [`execute`](https://typescript.temporal.io/api/interfaces/client.TypedActivityClient#execute) 相当于调用 [`start`](https://typescript.temporal.io/api/interfaces/client.TypedActivityClient#start) 将独立 Activity 持久化地加入队列，然后调用 `await handle.result()` 等待 Activity 执行并获取结果：
+
+```typescript
+console.log(await handle.result()); // Hello, Temporal!
+```
+
+或使用 Temporal CLI 通过 Activity Id 等待结果：
+
+```bash
+temporal activity result --activity-id my-standalone-activity-id
+```
+
+## 列出独立 Activity {#list-activities}
+
+使用客户端的 [`list`](https://typescript.temporal.io/api/classes/client.ActivityClient#list) 方法列出与[列表过滤器](/list-filter) 查询匹配的独立 Activity 执行。结果是一个 `AsyncIterable`，产生 [`ActivityExecutionInfo`](https://typescript.temporal.io/api/interfaces/client.ActivityExecutionInfo) 条目。
+
+这些 API 仅返回独立 Activity 执行。运行在 Workflow 内部的 Activity 不包含在内。
+
+```typescript
+const query = 'TaskQueue="hello-standalone-activities"';
+
+for await (const a of client.activity.list(query)) {
+  console.log(
+    `${a.activityId} | ${a.activityRunId} | ${a.activityType} | ${a.status} | ${a.closeTime?.toISOString()}`,
+  );
+}
+```
+
+示例文件 [standalone-activity/src/list.ts](https://github.com/temporalio/samples-typescript/blob/main/standalone-activity/src/list.ts) 展示了如何列出和统计 Activity。
+
+运行它：
+
+```bash
+npm run list
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity list
+```
+
+查询参数接受与 [Workflow Visibility](/visibility) 使用的相同[列表过滤器](/list-filter)语法。例如，"ActivityType = 'MyActivity' AND Status = 'Running'"。
+
+## 统计独立 Activity {#count-activities}
+
+使用客户端的 [`count`](https://typescript.temporal.io/api/classes/client.ActivityClient#count) 方法统计与[列表过滤器](/list-filter)查询匹配的独立 Activity 执行数量。这会返回执行总数（运行中、已完成、失败等），而不是排队任务的数量。它的作用方式与统计 Workflow 执行相同。相同的查询同时适用于列出和统计。
+
+```typescript
+const { count } = await client.activity.count(query);
+console.log(`Total activities: ${count}`);
+```
+
+示例文件 [standalone-activity/src/list.ts](https://github.com/temporalio/samples-typescript/blob/main/standalone-activity/src/list.ts) 展示了如何列出和统计 Activity。
+
+运行它：
+
+```bash
+npm run list
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity count
+```
+
+## 使用 Temporal Cloud 运行独立 Activity {#run-standalone-activities-temporal-cloud}
+
+本页中的代码示例使用 [`loadClientConnectConfig`](https://typescript.temporal.io/api/namespaces/envconfig#loadclientconnectconfig)，因此相同的代码可以在 Temporal Cloud 上运行——只需通过环境变量或 TOML 配置文件配置连接。无需更改代码。
+
+有关连接 Temporal Cloud 的分步指南，包括 Namespace 创建、证书生成和 Cloud UI 中的身份验证设置，请参阅[连接 Temporal Cloud](/develop/typescript/client/temporal-client#connect-to-temporal-cloud)。
+
+### 使用 mTLS 连接
+
+使用 Temporal Cloud Namespace 设置中的值设置以下环境变量：
+
+```
+export TEMPORAL_ADDRESS=<your-namespace>.<your-account-id>.tmprl.cloud:7233
+export TEMPORAL_NAMESPACE=<your-namespace>.<your-account-id>
+export TEMPORAL_TLS_CLIENT_CERT_PATH='path/to/your/client.pem'
+export TEMPORAL_TLS_CLIENT_KEY_PATH='path/to/your/client.key'
+```
+
+### 使用 API 密钥连接
+
+使用 Temporal Cloud API 密钥设置中的值设置以下环境变量：
+
+```
+export TEMPORAL_ADDRESS=<region>.<cloud_provider>.api.temporal.io:7233
+export TEMPORAL_NAMESPACE=<your-namespace>.<your-account-id>
+export TEMPORAL_API_KEY=<your-api-key>
+```
+
+然后按照前面各节所示运行 Worker 和启动代码。

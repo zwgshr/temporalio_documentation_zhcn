@@ -1,0 +1,118 @@
+---
+id: deployment
+title: 部署 Temporal Service
+sidebar_label: 部署
+description:
+  使用 Docker、Kubernetes 或从零开始部署 Temporal Service。需要 Apache Cassandra、MySQL 或 PostgreSQL 等数据库。根据您的基础设施和工具进行自定义设置。
+slug: /self-hosted-guide/deployment
+toc_max_heading_level: 4
+keywords:
+  - cluster
+  - guide-context
+  - how-to
+  - server
+tags:
+  - Temporal Service
+  - Self-hosting
+---
+
+有多种方式可以自托管 [Temporal Service](/temporal-service)。适合您的方式完全取决于您的用例以及您计划在哪里运行它。
+
+本页提供有关部署 Temporal Service 的说明，用于处理超出[开发服务器](/cli#start-dev-server)设计处理能力的持续工作负载。对于本地开发或测试，您可以使用 Temporal CLI [启动本地开发 Temporal Service](/cli#start-dev-server)。
+
+:::warning Temporal 主机不应暴露于开放互联网
+
+在自托管部署中，Temporal Service 是一个关键的控制和持久化组件，应像数据库一样进行保护。Temporal 服务应在无法从公共互联网访问的主机上运行，并配置限制仅信任内部网络访问的网络配置。
+
+:::
+
+有关部署和配置 Temporal 的分步指南，请参阅我们的[基础设施教程](https://learn.temporal.io/tutorials/infrastructure/)。
+
+## 使用 Docker Compose
+
+您可以使用 [Docker](https://docs.docker.com/engine/install) 容器和 [Docker Compose](https://docs.docker.com/compose/install) 运行 Temporal Service。
+
+### 先决条件
+
+- 您已安装 Docker Compose。
+- Docker 正在运行，守护进程可用。
+- Git 已安装并可用。
+
+### 过程
+
+1. 克隆 [temporalio/samples-server](https://github.com/temporalio/samples-server) 仓库。
+
+2. 进入 `compose` 目录。
+
+   ```
+   cd samples-server/compose
+   ```
+
+3. 运行 `docker compose up` 命令。这使用 `docker-compose.yaml` 文件中的默认配置，其中包括 PostgreSQL 数据库、Elasticsearch 实例，并在端口 7233 上公开 Temporal gRPC Frontend。
+
+   ```
+   docker compose up
+   ```
+
+   Temporal Web UI 可在 `http://localhost:8080` 上访问。
+
+4. （可选）查看 samples-server 仓库中[可用的其他配置选项](https://github.com/temporalio/samples-server/tree/main/compose#other-configuration-files)，并使用相应的配置文件运行 `docker compose up` 来试用它们。配置包括不同的数据库、可见性存储和 TLS 设置。
+
+## 使用 Temporal Server 二进制文件
+
+您可以通过部署两个 Go 二进制文件来运行完整的 Temporal Server——[核心 Temporal Server](https://github.com/temporalio/temporal/releases/) 和 [Temporal UI Server](https://github.com/temporalio/ui-server/releases)。
+
+每个服务都可以单独部署。请参阅[如何在没有代理的情况下配置 Temporal Service](https://learn.temporal.io/tutorials/infrastructure/configuring-sqlite-binary/) 以使用 `systemd` 部署每个服务。如果您需要将 Temporal Server 部署在反向代理后面，请参阅我们的教程，将 Temporal Service 部署在 [Nginx 反向代理](https://learn.temporal.io/tutorials/infrastructure/nginx-sqlite-binary/)或 [Envoy 边缘代理](https://learn.temporal.io/tutorials/infrastructure/envoy-sqlite-binary/)后面。
+
+### 配置模板化
+
+配置模板化是 Temporal Server 将模板配置文件转换为运行所使用的最终 `config.yaml` 的方式。它让您可以通过填充环境变量中的值来跨环境重用单个模板。例如，数据库端点、TLS 路径或功能标志。
+
+如果您**没有**使用自定义配置模板，可以跳过此部分。默认配置由服务器自动渲染并嵌入二进制文件中。
+
+#### 模板兼容性
+
+如果您使用自定义配置模板，请注意以下事项：
+
+- 服务器使用嵌入的 `sprig` 渲染模板，因此任何 `dockerize` 特定的语法或助手都将失败
+- 某些模板语法不同，特别是 `.Env` 和 `default` 函数用法
+- 请参阅 [sprig 文档](http://masterminds.github.io/sprig/) 了解支持的模板函数
+- 使用 `temporal-server render-config` 验证您的模板是否正确渲染
+
+#### Helm Chart 配置
+
+使用 Helm charts 版本 0.73.1 或更高版本进行部署时，根据您使用的镜像，可能需要调整以下配置选项。
+
+| 配置选项 | 描述 | 默认 |
+| ---------------------------- | ------------------------------------------------------------------------- | ------------- |
+| `server.useEntrypointScript` | 是否使用自动检测 `dockerize` vs `sprig` 的入口点脚本。 | `false` |
+| `server.configMapsToMount` | 要挂载的配置模板：`"dockerize"`、`"sprig"` 或 `"both"`。 | `"dockerize"` |
+| `server.setConfigFilePath` | 设置 `TEMPORAL_SERVER_CONFIG_FILE_PATH` 环境变量。 | `false` |
+
+请参阅以下指南来确定是否需要调整配置选项：
+
+- 如果您仅使用预 1.30 镜像和 0.73.1 或更高版本的 Helm chart，则默认设置可以正常工作。
+- 如果您使用 1.30+ 镜像和 0.73.1 或更高版本的 Helm chart，您需要将 `server.configMapsToMount` 设置为 `"sprig"`，并将 `server.setConfigFilePath` 设置为 `true`。将 `server.useEntrypointScript` 保持为 `false`。
+- 如果您需要将 Helm chart 与预 1.30 和 1.30+ 镜像一起使用，您需要将 `server.configMapsToMount` 设置为 `"both"`，并将 `server.useEntrypointScript` 设置为 `true`。将 `server.setConfigFilePath` 保持为 `false`。
+
+## 导入 Server 包
+
+Temporal Server 是一个独立的 Go 应用程序，可以[导入](/references/server-options)到另一个项目中。
+
+您可能希望这样做是为了通过 [Server Options](/references/server-options) 传递自定义插件或任何其他自定义项。然后您可以构建和运行包含您的自定义项的二进制文件。
+
+这需要 Go v1.19 或更高版本，如 Temporal Server [构建先决条件](https://github.com/temporalio/temporal/blob/main/CONTRIBUTING.md#build-prerequisites)中所指定。
+
+## 使用 Helm charts
+
+[Temporal Helm charts](https://github.com/temporalio/helm-charts) 使您能够通过将 Temporal Server 服务部署到各个 pod 并将它们连接到您现有的数据库和 Elasticsearch 实例，在 [Kubernetes](https://kubernetes.io/) 上运行 Temporal Service。
+
+Temporal Helm charts 仓库包含有关 Kubernetes 部署的[详细文档](https://github.com/temporalio/helm-charts/blob/main/README.md)。
+
+:::caution Helm Chart 版本兼容性
+
+如果您使用的是 Temporal Server 镜像 1.30+，则必须升级到 Helm chart 版本 0.73.1 或更高版本。
+
+低于 0.73.1 的 Helm chart 版本与 `server` 和 `admin-tools` 镜像**版本 1.30 及更高版本****不兼容**。您**无法**用新镜像覆盖旧 chart 版本。
+
+:::

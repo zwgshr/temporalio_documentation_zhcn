@@ -1,0 +1,252 @@
+---
+id: testing-suite
+title: Testing - PHP SDK
+sidebar_label: 测试
+description: The Temporal Application Testing section explains frameworks for Workflow and integration testing, including end-to-end, integration, unit tests, and how to mock Activities in a PHP environment.
+toc_max_heading_level: 4
+keywords:
+  - php
+  - sdk
+tags:
+  - Testing
+  - PHP SDK
+  - Temporal SDKs
+---
+
+Temporal Application 开发指南的测试部分描述了促进 Workflow 和集成测试的框架。
+
+在 Temporal 的上下文中，您可以创建以下类型的自动化测试：
+
+- **端到端：** 运行带有所有 Workflow 和 Activity 的 Temporal Server 和 Worker；从 Client 启动和交互 Workflow。
+- **集成：** 介于端到端和单元测试之间的任何内容。
+  - 使用模拟的 Context 和其他 SDK 导入（以及通常的网络请求）运行 Activity。
+  - 使用模拟 Activity 运行 Worker，并使用 Client 启动 Workflow。
+  - 使用模拟的 SDK 导入运行 Workflow。
+- **单元：** 运行一段 Workflow 或 Activity 代码（函数或方法）并模拟其调用的任何代码。
+
+我们通常建议将大部分测试编写为集成测试。
+
+因为测试服务器支持跳过时间，所以对带有 Worker 的端到端和集成测试都使用测试服务器。
+
+## 测试 Activity {#test-activities}
+
+可以使用模拟 Activity 环境测试 Activity，该环境提供了一种模拟 Activity 上下文、监听 Heartbeat 和取消 Activity 的方法。
+此行为允许您在隔离的环境中测试 Activity，直接调用它，而无需创建 Worker 来运行 Activity。
+
+## 测试 Workflow {#test-workflows}
+
+### 如何模拟 Activity {#mock-activities}
+
+在对 Workflow 进行单元测试时模拟 Activity 调用。
+
+在对带有 Worker 的 Workflow 进行集成测试时，可以通过向 Worker 提供模拟 Activity 实现来模拟 Activity。
+
+**RoadRunner 配置**
+
+要在 PHP 中模拟 Activity，请使用 [RoadRunner 键值存储](https://github.com/spiral/roadrunner-kv) 并将以下行添加到您的 `tests/.rr.test.yaml` 文件中。
+
+```yaml
+# tests/.rr.test.yaml
+kv:
+  test:
+    driver: memory
+    config:
+      interval: 10
+```
+
+如果您想能够模拟 Activity，请在 PHP Worker 中使用 `Temporal\Testing` 命名空间中的 `WorkerFactory`：
+
+```php
+// worker.test.php
+use Temporal\Testing\WorkerFactory;
+
+$factory = WorkerFactory::create();
+$worker = $factory->newWorker();
+
+$worker->registerWorkflowTypes(MyWorkflow::class);
+$worker->registerActivity(MyActivity::class);
+$factory->run();
+```
+
+然后，在您的测试中使用 `ActivityMocker` 类来模拟 Activity。
+
+假设我们有以下 Activity：
+
+```php
+#[ActivityInterface(prefix: "SimpleActivity.")]
+interface SimpleActivityInterface
+{
+    #[ActivityMethod('doSomething')]
+    public function doSomething(string $input): string;
+```
+
+要在测试中模拟它，您可以这样做：
+
+```php
+final class SimpleWorkflowTestCase extends TestCase
+{
+    private WorkflowClient $workflowClient;
+    private ActivityMocker $activityMocks;
+
+    protected function setUp(): void
+    {
+        $this->workflowClient = new WorkflowClient(ServiceClient::create('localhost:7233'));
+        $this->activityMocks = new ActivityMocker();
+
+        parent::setUp();
+    }
+
+    protected function tearDown(): void
+    {
+        $this->activityMocks->clear();
+        parent::tearDown();
+    }
+
+    public function testWorkflowReturnsUpperCasedInput(): void
+    {
+        $this->activityMocks->expectCompletion('SimpleActivity.doSomething', 'world');
+        $workflow = $this->workflowClient->newWorkflowStub(SimpleWorkflow::class);
+        $run = $this->workflowClient->start($workflow, 'hello');
+        $this->assertSame('world', $run->getResult('string'));
+    }
+}
+```
+
+在上面的测试用例中，我们：
+
+1. 在测试的 `setUp()` 方法中实例化 `ActivityMocker`。
+2. 在 `tearDown()` 中清除缓存。
+3. 模拟 Activity 调用返回一个字符串 `world`。
+
+要模拟失败，请使用 `expectFailure()` 方法：
+
+```php
+$this->activityMocks->expectFailure('SimpleActivity.echo', new \LogicException('something went wrong'));
+```
+
+### 如何跳过时间 {#skip-time}
+
+一些长期运行的 Workflow 可以持续数月甚至数年。
+实现测试框架允许您的 Workflow 代码跳过时间，并在几秒钟内完成测试，而不是 Workflow 指定的时长。
+
+例如，如果您有休眠一天的 Workflow 或具有长重试间隔的 Activity 失败，您不需要等待整个睡眠期来测试睡眠函数是否正常工作。
+相反，通过跳过时间来测试睡眠之后发生的逻辑，并以及时的方式完成您的测试。
+
+大多数 SDK 中包含的测试框架是 Temporal Server 的内存实现，支持跳过时间。
+时间是 `TestWorkflowEnvironment` 实例的全局属性：跳过时间（自动或手动）适用于所有当前运行的测试。
+如果您需要不同测试的不同时间行为，请按顺序运行测试或使用独立的测试服务器实例。
+例如，您可以在并行模式下运行所有带有自动时间跳过的测试，然后在系列模式下运行所有带有手动时间跳过的测试，然后在并行模式下运行所有不带时间跳过的测试。
+
+#### 设置时间跳过 {#setting-up}
+
+在您选择的 SDK 中设置时间跳过测试框架。
+
+1. 在 `tests` 文件夹中，创建具有以下内容的 `bootstrap.php`：
+
+```php
+declare(strict_types=1);
+
+require __DIR__ . '/../vendor/autoload.php';
+
+use Temporal\Testing\Environment;
+
+$environment = Environment::create();
+$environment->start();
+register_shutdown_function(fn () => $environment->stop());
+```
+
+如果您不想在所有测试中运行测试服务器，您可以添加条件以仅在存在 `RUN_TEMPORAL_TEST_SERVER` 环境变量时启动测试：
+
+```php
+if (getenv('RUN_TEMPORAL_TEST_SERVER') !== false) {
+    $environment = Environment::create();
+    $environment->start('./rr serve -c .rr.silent.yaml --workflow-id tests');
+    register_shutdown_function(fn() => $environment->stop());
+}
+```
+
+2. 将 `bootstrap.php` 和 `TEMPORAL_ADDRESS` 环境变量添加到 `phpunit.xml`：
+
+```xml
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="https://schema.phpunit.de/9.3/phpunit.xsd"
+         bootstrap="tests/bootstrap.php"
+>
+    <php>
+        <env name="TEMPORAL_ADDRESS" value="127.0.0.1:7233" />
+    </php>
+</phpunit>
+```
+
+3. 将测试服务器可执行文件添加到 `.gitignore`：
+
+```gitignore
+temporal-test-server
+```
+
+## 如何重放 Workflow 执行 {#replay}
+
+重放重新创建 Workflow 执行的精确状态。
+您可以从其事件历史记录的开头重放 Workflow。
+
+重放成功仅当 [Workflow 定义](/workflow-definition) 与提供的历史记录在确定性方面兼容时。
+
+当您测试对 Workflow 定义的更改时，我们建议将以下内容作为 CI 检查的一部分：
+
+1. 确定将针对 Worker 代码测试的 Workflow 类型或 Task Queue（或两者）。
+2. 从每个 Task Queue 下载一组有代表性的开放和封闭 Workflow 的事件历史记录，可以编程方式使用 SDK 客户端或通过 Temporal CLI。
+3. 通过重放运行事件历史记录。
+4. 如果重放期间遇到任何错误，则 CI 失败。
+
+以下是获取和重放事件历史记录的示例：
+
+要重放 Workflow 执行，请使用 `\Temporal\Testing\Replay\WorkflowReplayer` 类。
+
+在以下示例中，事件历史记录从 Temporal 获取，然后重放。
+如果 Workflow 是非确定性的，将抛出 `NonDeterministicWorkflowException`。
+请注意，这需要启用[高级可见性](/visibility#advanced-visibility)。
+
+```php
+/**
+ * 我们假设您已经在作用域中使用了 WorkflowClient 和 WorkflowReplayer。
+ * @var \Temporal\Client\WorkflowClientInterface $workflowClient
+ * @var \Temporal\Testing\Replay\WorkflowReplayer $replayer
+ */
+
+// 找到类型为 "MyWorkflow" 和任务队列为 "MyTaskQueue" 的所有 workflow 执行。
+$executions = $workflowClient->listWorkflowExecutions(
+    "WorkflowType='MyWorkflow' AND TaskQueue='MyTaskQueue'"
+);
+
+// 重放每个 workflow 执行。
+foreach ($executions as $executionInfo) {
+    try {
+        $replayer->replayFromServer(
+            workflowType: $executionInfo->type->name,
+            execution: $executionInfo->execution,
+        );
+    } catch (\Temporal\Testing\Replay\Exception\ReplayerException $e) {
+        // 处理重放错误。
+    }
+}
+```
+
+在下一个示例中，事件历史记录从 JSON 文件加载，并且重放的事件的最大数量限制为 42。
+
+```php
+$replayer->replayFromJSON(
+    workflowType: 'MyWorkflow',
+    path: 'history.json',
+    lastEventId: 42,  // 可选
+);
+```
+
+您可以使用 PHP 下载 Workflow 历史记录，然后从记住的 History 对象重放它：
+
+```php
+$history = $this->workflowClient->getWorkflowHistory(
+    execution: $run->getExecution(),
+)->getHistory();
+
+(new WorkflowReplayer())->replayHistory($history);
+```

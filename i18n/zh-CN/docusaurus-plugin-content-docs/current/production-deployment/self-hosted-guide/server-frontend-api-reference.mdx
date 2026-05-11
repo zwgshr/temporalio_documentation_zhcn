@@ -1,0 +1,93 @@
+---
+id: server-frontend-api-reference
+title: Server Frontend API 参考
+sidebar_label: Server API
+description:
+  通过 Client SDK 或 CLI 轻松与 Temporal Server 交互，或使用 gRPC API 进行 Workflow 操作。访问
+  api-docs.temporal.io 上的代码示例和 API 文档。
+slug: /self-hosted-guide/server-frontend-api-reference
+toc_max_heading_level: 4
+keywords:
+  - reference
+tags:
+  - Temporal Service
+  - Self-hosting
+  - API
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+虽然通常通过 [Client SDK](/encyclopedia/temporal-sdks#temporal-client) 或 [Temporal CLI](https://docs.temporal.io/cli) 与 [Temporal Server](/temporal-service/temporal-server) 交互最简单，但您也可以使用其 gRPC API。
+
+我们的 Client 和 Worker SDK 使用 gRPC API。API 参考位于：
+
+[`api-docs.temporal.io`](https://api-docs.temporal.io/)
+
+## 与代码一起使用
+
+通常您通过 `client.workflow.start()` 等高级方法与 API 交互。但是，Client SDK 也
+暴露底层 gRPC 服务。例如，TypeScript SDK 有：
+
+- WorkflowService：
+  [`Client.connection.workflowService`](https://typescript.temporal.io/api/classes/client.Connection#workflowservice)
+- OperatorService：
+  [`Client.connection.operatorService`](https://typescript.temporal.io/api/classes/client.Connection/#operatorservice)
+- HealthService：
+  [`Client.connection.healthService`](https://typescript.temporal.io/api/classes/client.Connection/#healthservice)
+
+如果您不使用 SDK Client（很少见），可以通过以下方式生成 gRPC client stubs：
+
+- 克隆 [`temporalio/api`](https://github.com/temporalio/api)（包含 protobuf 文件的仓库）
+- 用 [您的语言](https://grpc.io/docs/languages/) 生成代码
+
+## 手动使用
+
+要通过命令行或 GUI 手动查询 API，首先：
+
+- 如果您还没有要连接的 Server，运行 [`temporal server start-dev`](/cli/server#start-dev)
+- 克隆此仓库：
+
+```shell
+git clone https://github.com/temporalio/api.git
+cd api
+```
+
+### 使用命令行
+
+安装 [`evans`](https://github.com/ktr0731/evans#installation)。
+
+```shell
+cd /path/to/api
+evans --proto temporal/api/workflowservice/v1/service.proto --port 7233
+```
+
+要连接到 Temporal Cloud，请设置主机、证书、证书密钥和 TLS 标志：
+
+```shell
+evans --proto temporal/api/workflowservice/v1/service.proto --host devrel.a2dd6.tmprl.cloud --port 7233 --tls --cert /Users/me/certs/temporal.pem --certkey /Users/me/certs/temporal.key
+```
+
+进入 evans 提示符后，您可以运行 `help`、`show service` 等命令列出可用方法，以及
+`call ListWorkflowExecutions`。
+
+### 使用 GUI
+
+- 安装 [BloomRPC](https://github.com/bloomrpc/bloomrpc#installation)。
+- 打开应用
+- 点击左上角的"Import Paths"按钮，输入克隆仓库的路径：`/path/to/api`
+- 点击"Import protos"的 + 按钮，选择此文件：
+
+```shell
+/path/to/api/temporal/api/workflowservice/v1/service.proto
+```
+
+- 侧边栏应显示方法列表。选择一个。
+- 在左侧窗格中编辑 JSON。
+- 按 `Cmd/Ctrl-Enter` 或点击播放按钮以从右侧的服务器获取响应。
+
+<CaptionedImage src="/img/proto/ListWorkflowExecutions.png" title="ListWorkflowExecutions" />
+
+与 [命令行](#with-command-line) 相比，一个缺点是它不显示枚举名称，只显示数字如
+`"task_queue_type": 1`。
+
+<CaptionedImage src="/img/proto/DescribeTaskQueue.png" title="DescribeTaskQueue" />

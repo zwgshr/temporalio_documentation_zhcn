@@ -1,0 +1,36 @@
+---
+id: timers
+title: Timer - Go SDK
+sidebar_label: Timer
+keywords:
+  - timers
+tags:
+  - Workflows
+  - Durable Timers
+  - Go SDK
+  - Temporal SDKs
+description: 使用 Go 中的 sleep() 或 NewTimer() 函数在 Workflow 中设置持久 Timer。使用 Temporal，即使 Worker 和 Temporal Service 停机，Timer 也会持续存在。
+---
+
+Workflow 可以为固定时间段设置持久 Timer。
+在某些 SDK 中，函数称为 `sleep()`，在其他 SDK 中称为 `timer()`。
+
+Workflow 可以睡上数天、数月甚至数年。
+Timer 是持久的，因此即使您的 Worker 或 Temporal Service 在时间段完成时关闭，一旦您的 Worker 和 Temporal Service 恢复，`sleep()` 调用就会解析，您的代码将继续执行。
+
+睡眠是一种轻量级操作：它不会占用进程，您可以在一 个 Worker 上运行数百万个 Timer。
+
+要在 Go 中设置 Timer，请使用 [`NewTimer()`](https://pkg.go.dev/go.temporal.io/sdk/workflow#NewTimer) 函数并传入您想要等待的持续时间。
+
+```go
+timer := workflow.NewTimer(timerCtx, duration)
+```
+
+要在 Go 中设置睡眠持续时间，请使用 [`sleep()`](https://pkg.go.dev/go.temporal.io/sdk/workflow#Sleep) 函数并传入您想要等待的持续时间。
+零或负睡眠持续时间会导致函数立即返回。
+
+```go
+sleep = workflow.Sleep(ctx, 10*time.Second)
+```
+
+有关更多信息，请参阅 [Go Samples 仓库](https://github.com/temporalio/samples-go) 中的 [Timer](https://github.com/temporalio/samples-go/tree/main/timer) 示例。

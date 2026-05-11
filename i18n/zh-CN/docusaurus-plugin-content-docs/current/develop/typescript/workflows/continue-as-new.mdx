@@ -1,0 +1,113 @@
+---
+id: continue-as-new
+title: Continue-As-New - Typescript SDK
+sidebar_label: Continue-As-New
+description: 在 Typescript 中使用 Temporal 的 Continue-As-New 通过具有相同 Workflow Id 和新鲜参数的新 Workflow Executions 原子性创建来管理大型 Event Histories。
+toc_max_heading_level: 2
+keywords:
+  - continue-as-new workflow
+  - restart workflow
+  - fresh event history
+  - avoid large event histories
+  - temporal typescript continue-as-new
+tags:
+  - Workflows
+  - continue-as-new
+  - TypeScript SDK
+  - Temporal SDKs
+---
+
+本页面回答以下 Typescript 开发人员问题：
+
+- [什么是 Continue-As-New？](#what)
+- [如何使用 Continue-As-New？](#how)
+- [什么时候适合使用 Continue-as-New？](#when)
+- [如何测试 Continue-as-New？](#how-to-test)
+
+## 什么是 Continue-As-New？ {#what}
+
+[Continue-As-New](/workflow-execution/continue-as-new) 让 Workflow Execution 成功关闭并创建一个新的 Workflow Execution。
+您可以将其视为检查点，当您的工作流太长或接近某些扩展限制时。
+
+新的 Workflow Execution 在相同的[链](/workflow-execution#workflow-execution-chain)中，它保持相同的 Workflow Id 但获得新的 Run Id 和新鲜的 Event History。
+它还接收您工作流的常规参数。
+
+## 如何使用 Typescript SDK 进行 Continue-As-New {#how}
+
+首先，设计您的工作流参数，以便在 Continue-As-New 到下一个工作流运行时可以传入"当前状态"。
+对于原始工作流调用者，此状态通常设置为 `None`。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/samples-typescript/blob/main/message-passing/safe-message-handlers/src/workflows.ts">
+    查看源代码
+  </a>{' '}
+  在其余应用程序代码的上下文中。
+</div>
+```typescript
+export interface ClusterManagerInput {
+  state?: ClusterManagerState;
+}
+
+export async function clusterManagerWorkflow(input: ClusterManagerInput = {}): Promise<ClusterManagerStateSummary> {
+
+````
+上述代码片段中的测试钩子在[下面](#how-to-test)介绍。
+
+在工作流内部，使用相同的类型调用 [`continueAsNew()`](https://typescript.temporal.io/api/namespaces/workflow#continueasnew) 函数。
+这会立即停止当前工作流并启动一个新的。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/samples-typescript/blob/main/message-passing/safe-message-handlers/src/workflows.ts">
+    查看源代码
+  </a>{' '}
+  在其余应用程序代码的上下文中。
+</div>
+```typescript
+return await wf.continueAsNew<typeof clusterManagerWorkflow>({ 
+  state: manager.getState(),
+  testContinueAsNew: input.testContinueAsNew 
+});
+````
+
+### 使用消息处理程序的工作流注意事项 {#with-message-handlers}
+
+如果您使用更新或信号，不要从处理程序中调用 Continue-as-New。
+相反，在运行 `ContinueAsNew` 之前等待处理程序在您的主工作流中完成。
+请参阅[`allHandlersFinished`](message-passing#wait-for-message-handlers)示例以获取指导。
+
+## 什么时候适合使用 Continue-as-New？ {#when}
+
+当您的工作流可能达到 [Event History 限制](/workflow-execution/event#event-history)时使用 Continue-as-New。
+
+Temporal 跟踪您的工作流针对这些限制的进度，以在您应该 Continue-as-New 时通知您。
+调用 `wf.workflowInfo().continueAsNewSuggested` 检查是否是时候了。
+
+## 如何使用 Typescript SDK 测试 Continue-as-New {#how-to-test}
+
+测试自然 Continue-as-New 的工作流可能非常耗时且资源密集。
+相反，添加一个测试钩子以在自动化测试中更快地检查您的工作流 Continue-as-New 行为。
+
+例如，当 `testContinueAsNew == true` 时，此示例创建一个名为 `this.maxHistoryLength` 的测试专用变量，并将其设置为一个很小的值。
+工作流中的辅助方法每次考虑使用 Continue-as-New 时都会检查它：
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/samples-typescript/blob/main/message-passing/safe-message-handlers/src/client.ts">
+    查看源代码
+  </a>{' '}
+  在其余应用程序代码的上下文中。
+</div>
+
+```typescript
+shouldContinueAsNew(): boolean {
+  if (wf.workflowInfo().continueAsNewSuggested) {
+    return true;
+  }
+
+  // 这只是为了便于测试。在生产中，我们相信 temporal 告诉我们何时 continue-as-new。
+  if (this.maxHistoryLength !== undefined && wf.workflowInfo().historyLength > this.maxHistoryLength) {
+    return true;
+  }
+
+  return false;
+}
+```

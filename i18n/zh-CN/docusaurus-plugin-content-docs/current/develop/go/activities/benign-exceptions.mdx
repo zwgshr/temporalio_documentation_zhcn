@@ -1,0 +1,53 @@
+---
+id: benign-exceptions
+title: 良性异常 - Go SDK
+sidebar_label: 良性异常
+description: 将预期或非严重活动错误标记为良性，以减少日志、指标和 OpenTelemetry 追踪中的噪音。
+toc_max_heading_level: 2
+keywords:
+  - benign exceptions
+  - application failure
+  - error handling
+  - observability
+  - go
+tags:
+  - Activities
+  - Errors
+  - Failures
+  - Go SDK
+  - Temporal SDKs
+---
+
+当活动返回预期或非严重的错误时，它们会在日志、指标和 OpenTelemetry 追踪中产生噪音，使识别真正的问题变得更加困难。
+通过将这些错误标记为良性，您可以排除可观测性数据中的这些错误，同时仍在工作流逻辑中处理它们。
+
+要使错误成为良性，请使用 [`temporal.NewApplicationErrorWithOptions`](https://pkg.go.dev/go.temporal.io/sdk/temporal#NewApplicationErrorWithOptions) 并在 `ApplicationErrorOptions` 中将 `Category` 字段设置为 `temporal.ApplicationErrorCategoryBenign`。
+
+良性错误：
+- 将活动失败日志降级为 DEBUG 级别
+- 不发出活动失败指标
+- 不将 OpenTelemetry 失败状态设置为 ERROR
+
+```go
+import (
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
+)
+
+func MyActivity(ctx context.Context) (string, error) {
+	result, err := callExternalService()
+	if err != nil {
+		// 将此错误标记为良性，因为它是预期的
+		return "", temporal.NewApplicationErrorWithOptions(
+			err.Error(),
+			"",
+			temporal.ApplicationErrorOptions{
+				Category: temporal.ApplicationErrorCategoryBenign,
+			},
+		)
+	}
+	return result, nil
+}
+```
+
+对于作为正常操作一部分定期发生的活动错误使用良性异常，例如轮询尚未准备好的外部服务，或处理将被重试的预期临时失败。

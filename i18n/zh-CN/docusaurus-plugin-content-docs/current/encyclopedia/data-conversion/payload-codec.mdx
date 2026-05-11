@@ -1,0 +1,48 @@
+---
+id: payload-codec
+title: Payload Codec
+sidebar_label: Payload Codec
+description: Payload Codec 对 Temporal Payload 执行字节到字节的转换，通常用于压缩和加密。
+slug: /payload-codec
+toc_max_heading_level: 4
+keywords:
+  - encryption
+  - explanation
+  - keys
+  - payloads
+  - secrets
+  - data-converters
+  - payload-codec
+tags:
+  - Concepts
+  - Encryption
+  - Data Converters
+  - Security
+---
+
+本页面讨论 [Payload Codec](#payload-codec)。
+
+## 什么是 Payload Codec？ {#payload-codec}
+
+Payload Codec 将 [Payload](/dataconversion#payload) 数组（例如工作流参数列表）转换为另一个 Payload 数组。
+
+在序列化为 Payload 时，首先应用 Payload 转换器将对象转换为字节，然后是 codec 将字节转换为字节。
+在从 Payload 反序列化时，codec 按从后到前的顺序应用以逆转效果，然后是 Payload 转换器。
+
+使用自定义 Payload Codec 转换您的 Payload；例如，对您的工作流执行数据实施压缩和/或加密。
+
+### 加密 {#encryption}
+
+在自定义数据转换器中使用端到端加密可确保敏感应用数据在由 Temporal Server 处理时是安全的。
+
+在自定义 Payload Codec 中应用您的加密逻辑，并在本地使用它来加密数据。
+您维护所有加密密钥，Temporal Server 只看到加密数据。有关更多指导，请参阅[什么是密钥管理？](/key-management)。
+
+您的数据仅在您控制的客户端和工作进程上以未加密形式存在，该工作进程正在执行工作流和活动。有关详细信息，请参阅[保护您的数据](/production-deployment/data-encryption)。
+
+以下示例在自定义数据转换器中使用加密（AES GCM 和 256 位密钥）：
+
+- [Go 示例](https://github.com/temporalio/samples-go/tree/main/encryption)
+- [Java 示例](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/encryptedpayloads)
+- [Python 示例](https://github.com/temporalio/samples-python/tree/main/encryption)
+- [TypeScript 示例](https://github.com/temporalio/samples-typescript/tree/main/encryption)

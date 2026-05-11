@@ -1,0 +1,32 @@
+---
+id: temporal-service
+title: Temporal Service
+sidebar_label: Temporal Service
+description: 本页提供 Temporal Service 的全面技术概述，详细介绍其组件和子系统，包括 Temporal Server、Frontend Service、History Service、Matching Service 和 Worker Service。
+slug: /temporal-service
+toc_max_heading_level: 4
+keywords:
+  - temporal-service
+tags:
+  - Concepts
+  - Temporal Service
+---
+
+import * as Components from '@site/src/components';
+
+:::info
+请注意我们术语的重要更新。
+
+我们现在将 Temporal Cluster 称为 Temporal Service。
+:::
+
+本指南提供 Temporal Service 的全面技术概述。
+
+Temporal Service 是[ Temporal Server](/temporal-service/temporal-server) 以及[持久化](/temporal-service/persistence) 和[可见性](/temporal-service/visibility)存储的组合，共同作为 Temporal Platform 的一个组件。
+
+请参阅自托管 Temporal Service [生产部署指南](/self-hosted-guide)以获取实施指导。
+
+<Components.CaptionedImage
+src="/diagrams/temporal-cluster.svg"
+title="Temporal Service（Server + 持久化）"
+/>

@@ -1,0 +1,189 @@
+---
+id: basics
+title: Workflow 基础 - TypeScript SDK
+description: 展示如何使用 TypeScript SDK 创建 Workflow
+sidebar_label: Workflow 基础
+slug: /develop/typescript/workflows/basics
+toc_max_heading_level: 3
+tags:
+  - TypeScript SDK
+  - Temporal SDKs
+  - Workflow
+---
+
+## 如何开发 Workflow {#develop-workflows}
+
+Workflow 是 Temporal Application 的基本单元，一切从开发 [Workflow 定义](/workflow-definition) 开始。
+
+在 Temporal TypeScript SDK 编程模型中，Workflow 定义就是 _函数_，可以存储状态并编排 Activity 函数。以下代码片段使用 `example` 来调度系统中的 `greet` Activity 进行问候。
+
+Workflow 定义可以有多个参数；但我们建议使用单个对象参数。
+
+```typescript
+type ExampleArgs = {
+  name: string;
+};
+
+export async function example(args: ExampleArgs): Promise<{ greeting: string }> {
+  const greeting = await greet(args.name);
+  return { greeting };
+}
+```
+
+## 如何定义 Workflow 参数 {#workflow-parameters}
+
+Temporal Workflow 可以有任意数量的自定义参数。但是，我们强烈建议使用对象作为参数，以便可以单独修改对象的字段而不破坏 Workflow 的签名。所有 Workflow 定义参数都必须可序列化。
+
+您可以在 Workflow 中定义和传递参数。在此示例中，您可以在 `client.ts` 文件中定义参数，并通过 Workflow 函数将这些参数传递给 `workflow.ts`。
+
+使用 `client.ts` 文件中的参数启动 Workflow。在此示例中，我们将 `name` 参数设置为 `Temporal`，`born` 设置为 `2019`。然后设置 Task Queue 和 Workflow Id。
+
+`client.ts`
+
+```typescript
+import { example } from './workflows';
+
+...
+await client.workflow.start(example, {
+  args: [{ name: 'Temporal', born: 2019 }],
+  taskQueue: 'your-queue',
+  workflowId: 'business-meaningful-id',
+});
+```
+
+在 `workflows.ts` 中定义 Workflow 函数接收的参数类型。接口 `ExampleParam` 是我们可以用来说明前一个示例需求的名称。它仍然表示具有两个名为 `name` 和 `born` 的属性，类型为 `string`。然后定义一个接受 `ExampleParam` 类型参数的函数，并返回 `Promise<string>`。`Promise` 对象表示 `await client.workflow.start()` 的最终完成或失败及其结果值。
+
+```ts
+interface ExampleParam {
+  name: string;
+  born: number;
+}
+export async function example({ name, born }: ExampleParam): Promise<string> {
+  return `Hello ${name}, you were born in ${born}.`;
+}
+```
+
+## 如何定义 Workflow 返回参数 {#workflow-return-values}
+
+Workflow 返回值也必须可序列化。返回结果、返回错误或抛出异常在每种支持的语言中都是相当惯用的。但是，用于获取 Workflow 执行结果的 Temporal API 只能接收结果或错误其中之一。
+
+要返回 Workflow 函数的值，请使用 `Promise<something>`。`Promise` 用于进行异步调用并带有保证。
+
+以下示例使用 `Promise<string>` 最终返回 `name` 和 `born` 参数。
+
+```typescript
+interface ExampleParam {
+  name: string;
+  born: number;
+}
+export async function example({ name, born }: ExampleParam): Promise<string> {
+  return `Hello ${name}, you were born in ${born}.`;
+}
+```
+
+## 如何自定义 Workflow Type {#workflow-type}
+
+Workflow 有一个称为 Workflow 名称的 Type。
+
+以下示例演示如何为您的 Workflow Type 设置自定义名称。
+
+在 TypeScript 中，Workflow Type 是 Workflow 函数名称，没有机制可以自定义 Workflow Type。
+
+在以下示例中，Workflow Type 是函数名 `helloWorld`。
+
+<!--SNIPSTART typescript-workflow-type -->
+[snippets/src/workflows.ts](https://github.com/temporalio/samples-typescript/blob/main/snippets/src/workflows.ts)
+```ts
+export async function helloWorld(): Promise<string> {
+  return '👋 Hello World!';
+}
+```
+<!--SNIPEND-->
+
+## 如何开发 Workflow 逻辑 {#workflow-logic-requirements}
+
+Workflow 逻辑受 [确定性执行要求](/workflow-definition#deterministic-constraints)约束。
+每个 Temporal SDK 提供一组 API，可用于在 Workflow 内与外部（相对于 Workflow）应用程序代码交互。
+
+在 Temporal TypeScript SDK 中，Workflow 在确定性沙箱环境中运行。代码在 Worker 创建时使用 Webpack 打包，可以导入任何包，只要它不引用 Node.js 或 DOM API。
+
+:::note
+
+如果您 **必须** 使用引用 Node.js 或 DOM API 的库，并且您确定这些 API 在运行时未使用，请将该模块添加到 [ignoreModules](https://typescript.temporal.io/api/interfaces/worker.BundleOptions#ignoremodules) 列表中。
+
+:::
+
+Workflow 沙箱只能运行确定性代码，因此副作用和外部状态访问必须通过 Activity 完成，因为 Activity 输出记录在 Event History 中，可以由 Workflow 确定性读取。
+
+此限制还意味着 Workflow 代码不能直接导入 [Activity 定义](/activity-definition)。可以导入 [Activity 类型](/activity-definition#activity-type)，因此可以以类型安全的方式调用它们。
+
+为了使 Workflow 运行时确定性，`Math.random()`、`Date` 和 `setTimeout()` 等函数被替换为确定性版本。
+
+[FinalizationRegistry](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/FinalizationRegistry) 和 [WeakRef](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/WeakRef) 被移除，因为 v8 的垃圾回收器不是确定性的。
+
+以下部分描述了沙箱中可用的重放安全 API。
+
+#### 日志记录
+
+使用 `@temporalio/workflow` 中的 [`log`](https://typescript.temporal.io/api/namespaces/workflow#log) 而不是 `console.log`。SDK 日志记录器自动抑制重放期间的消息以避免重复：
+
+```ts
+import { log } from '@temporalio/workflow';
+
+export async function myWorkflow(name: string): Promise<string> {
+  log.info('Starting workflow', { name });
+  // ...
+}
+```
+
+有关日志配置，请参阅 [可观测性：从 Workflow 日志记录](/develop/typescript/platform/observability#logging)。
+
+#### 随机数和 UUID
+
+`Math.random()` 在沙箱中被确定性版本替换，因此您可以直接使用它。它在重放时产生相同的值序列。依赖 `Math.random()` 的 UUID 库（如 `uuid` 包）也可以安全使用。避免使用 `crypto.randomUUID()`，它在沙箱中不可用：
+
+```ts
+import { v4 as uuid4 } from 'uuid';
+
+// 安全 - Math.random() 在 Workflow 沙箱中是确定性的
+const value = Math.random();
+const id = uuid4();
+```
+
+#### 当前时间
+
+`Date.now()` 和 `new Date()` 被确定性版本替换，返回最后一次 Workflow Task 完成的时间。该值仅在您 `await` 某些内容（如 `sleep()`）时才会前进：
+
+```ts
+import { sleep } from '@temporalio/workflow';
+
+// 在每次迭代时打印 *完全相同* 的时间戳
+for (let x = 0; x < 10; ++x) {
+  console.log(Date.now());
+}
+
+// 每次迭代时间戳增加约 1 秒
+for (let x = 0; x < 10; ++x) {
+  await sleep('1 second');
+  console.log(Date.now());
+}
+```
+
+#### 检测重放（高级）
+
+使用 [`workflowInfo().unsafe.isReplaying`](https://typescript.temporal.io/api/interfaces/workflow.UnsafeWorkflowInfo#isreplaying) 来保护仅应在第一次执行时运行的代码，例如从 [拦截器](/develop/typescript/workers/interceptors) 发出指标或发送外部通知。
+:::caution
+
+切勿使用此方法影响 Workflow 业务逻辑 — 在重放状态上分支会破坏确定性。
+
+:::
+
+```ts
+import { workflowInfo } from '@temporalio/workflow';
+
+if (!workflowInfo().unsafe.isReplaying) {
+  metrics.emit('workflow_started', 1);
+}
+```
+
+如果您目标是始终在新事情发生时采取操作，请检查 `workflowInfo().unsafe.isReplayingHistoryEvents` 是否为 false。这在只读操作（如查询和更新验证器）期间为 false。这是 SDK 内置日志记录器在内部使用的。

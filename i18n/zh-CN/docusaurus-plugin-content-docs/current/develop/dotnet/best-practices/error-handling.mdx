@@ -1,0 +1,102 @@
+---
+id: error-handling
+title: 错误处理 -.NET SDK
+sidebar_label: 错误处理
+description: 使用 Temporal .NET SDK 处理错误
+toc_max_heading_level: 4
+keywords:
+  - guide context
+  - how to
+  - dotnet
+  - sdk
+  - failure detection
+tags:
+  - Activities
+  - Workflows
+  - .Net SDK
+  - Temporal SDKs
+  - Failures
+  - Errors
+---
+
+## 引发和处理异常 {#exception-handling}
+
+在每个 Temporal SDK 中，错误处理都是按照语言约定 idiomatically 实现的。
+Temporal 在内部使用多种不同的错误类——例如，.NET SDK 中的 [`CancelledFailureException`](https://dotnet.temporal.io/api/Temporalio.Exceptions.CanceledFailureException.html) 用于处理 Workflow 取消。
+您不应该手动引发或实现这些，因为它们与 Temporal 平台逻辑相关联。
+
+您通常会故意引发的一个 Temporal 错误类是 [`ApplicationFailureException`](https://dotnet.temporal.io/api/Temporalio.Exceptions.ApplicationFailureException.html)。
+实际上，从 Temporal Activity 中的 C# 代码引发的*任何*其他异常都将在内部转换为 `ApplicationFailureException`。
+这样，错误的类型、严重程度和任何附加详细信息都可以发送到 Temporal Service，由 Web UI 编制索引，甚至可以跨语言边界序列化。
+
+换句话说，以下两个代码示例执行相同的操作：
+
+```csharp
+[Serializable]
+public class InvalidDepartmentException : Exception
+{
+    public InvalidDepartmentException() : base() { }
+    public InvalidDepartmentException(string message) : base(message) { }
+    public InvalidDepartmentException(string message, Exception inner) : base(message, inner) { }
+}
+
+[Activity]
+public Task<OrderConfirmation> SendBillAsync(Bill bill)
+{
+    throw new InvalidDepartmentException("Invalid department");
+}
+```
+
+```csharp
+[Activity]
+public Task<OrderConfirmation> SendBillAsync(Bill bill)
+{
+    throw new ApplicationFailureException("Invalid department", errorType: "InvalidDepartmentException");
+}
+```
+
+根据您的实现，您可以选择使用这两种方法之一。
+使用 Temporal `ApplicationFailureException` 类的一个原因是因为它允许您设置额外的 `non_retryable` 参数。
+这样，您可以决定错误是否应该被 Temporal 自动重试。
+这对于由于输入数据错误而故意使 Workflow 失败很有用，而不是等待超时：
+
+```csharp
+[Activity]
+public Task<OrderConfirmation> SendBillAsync(Bill bill)
+{
+    throw new ApplicationFailureException("Invalid department", nonRetryable: true);
+}
+```
+
+您也可以在 Activity [重试策略](/develop/dotnet/activities/timeouts#activity-retries)中指定不可重试的错误列表。
+
+## 使 Workflow 失败 {#workflow-failure}
+
+Temporal 的核心设计原则之一是 Activity 失败永远不会直接导致 Workflow 失败——除非故意，Workflow 不应该返回为失败状态。
+与 Temporal Activity 关联的默认重试策略是重试它们直到达到某个超时阈值。
+在满足此条件或另一个不可重试条件之前，Activity 实际上不会向您的 Workflow *返回*失败。
+此时，您可以像在任何其他程序中一样决定如何处理 Activity 返回的错误。
+例如，您可以实现一个使用 `try`/`catch` 块来"展开" Workflow 在 Activity 失败时执行的某些步骤的 [Saga 模式](https://github.com/temporalio/samples-dotnet/tree/main/src/Saga)。
+
+**您只能通过从 Workflow 代码中手动引发 `ApplicationFailureException` 来使 Workflow 失败。**
+您可以在响应 Activity 失败时执行此操作，如果该 Activity 的失败意味着您的 Workflow 不应继续：
+
+```csharp
+try
+{
+    await Workflow.ExecuteActivityAsync(
+        (Activities act) => act.ValidateCreditCardAsync(order.Customer.CreditCardNumber),
+        options);
+}
+catch (ActivityFailureException err)
+{
+    logger.LogError("Unable to process credit card: {Message}", err.Message);
+    throw new ApplicationFailureException(message: "Invalid credit card number error");
+}
+```
+
+在 Workflow 中这与从 Activity 引发异常的工作方式不同。
+在 Activity 中，任何 C# 异常或自定义异常都会转换为 Temporal `ApplicationError`。
+在 Workflow 中，除了明确的 Temporal `ApplicationError` 之外引发的任何异常只会使该特定的 [Workflow Task](https://docs.temporal.io/tasks#workflow-task-execution) 失败并被重试。
+这包括任何自动引发的典型 C# `RuntimeError`。
+这些错误被视为可以通过修复部署来纠正的错误，而不是 Temporal Workflow 执行意外返回的理由。

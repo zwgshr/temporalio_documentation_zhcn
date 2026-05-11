@@ -1,0 +1,108 @@
+---
+id: index
+title: Go SDK 开发者指南
+sidebar_label: Go SDK
+description:
+  探索 Temporal Go SDK 功能指南，无缝开发和管理 Temporal 应用程序，包括核心组件、Temporal Client 连接、测试、调试、版本控制等。
+toc_max_heading_level: 4
+keywords:
+  - Go SDK
+tags:
+  - Go SDK
+  - Temporal SDKs
+---
+
+import * as Components from '@site/src/components';
+
+![Go SDK Banner](/img/assets/banner-go-temporal.png)
+
+## 安装和入门
+
+你可以在[快速入门](/develop/go/set-up-your-local-go)中找到 Go SDK 的详细安装说明。
+
+还有一个简短演练，介绍如何使用 Temporal 原语（Activity、Workflow 和 Worker）构建和运行 Temporal 应用程序以帮助你入门。
+
+设置好本地 Temporal Service 后，继续使用以下资源构建：
+
+- [Workflow 基础](/develop/go/workflows/basics)
+- [Activity 基础](/develop/go/activities/basics)
+- [启动 Activity 执行](/develop/go/activities/execution)
+- [运行 Worker 进程](/develop/go/workers/run-worker-process)
+
+从这里，你可以更深入地了解任何 Temporal 原语，开始构建适合你用例的 Workflow。
+
+## [Workflows](/develop/go/workflows)
+
+- [Workflow 基础](/develop/go/workflows/basics)
+- [子 Workflow](/develop/go/workflows/child-workflows)
+- [继续为新](/develop/go/workflows/continue-as-new)
+- [取消](/develop/go/workflows/cancellation)
+- [超时](/develop/go/workflows/timeouts)
+- [消息传递](/develop/go/workflows/message-passing)
+- [选择器](/develop/go/workflows/selectors)
+- [副作用](/develop/go/workflows/side-effects)
+- [调度](/develop/go/workflows/schedules)
+- [计时器](/develop/go/workflows/timers)
+- [动态 Workflow](/develop/go/workflows/dynamic-workflow)
+- [版本控制](/develop/go/workflows/versioning)
+
+## [Activities](/develop/go/activities)
+
+- [Activity 基础](/develop/go/activities/basics)
+- [Activity 执行](/develop/go/activities/execution)
+- [独立 Activity](/develop/go/activities/standalone-activities)
+- [超时](/develop/go/activities/timeouts)
+- [异步 Activity 完成](/develop/go/activities/asynchronous-activity)
+- [动态 Activity](/develop/go/activities/dynamic-activity)
+- [良性异常](/develop/go/activities/benign-exceptions)
+
+## [Workers](/develop/go/workers)
+
+- [运行 Worker](/develop/go/workers/run-worker-process)
+- [会话](/develop/go/workers/sessions)
+- [无服务器 Worker](/develop/go/workers/serverless-workers)
+
+## [Temporal Client](/develop/go/client)
+
+- [Temporal Client](/develop/go/client/temporal-client)
+- [Namespace](/develop/go/client/namespaces)
+
+## [Temporal Nexus](/develop/go/nexus)
+
+- [快速入门](/develop/go/nexus/quickstart)
+- [功能指南](/develop/go/nexus/feature-guide)
+
+## [平台](/develop/go/platform)
+
+- [可观测性](/develop/go/platform/observability)
+- [丰富 UI](/develop/go/platform/enriching-ui)
+
+## [最佳实践](/develop/go/best-practices)
+
+- [多线程](/develop/go/best-practices/multithreading)
+- [上下文传播](/develop/go/best-practices/context-propagation)
+- [错误处理](/develop/go/best-practices/error-handling)
+- [调试](/develop/go/best-practices/debugging)
+- [测试](/develop/go/best-practices/testing-suite)
+- [数据处理](/develop/go/data-handling)
+
+## Temporal Go 技术资源
+
+- [Go SDK 快速入门 - 设置指南](/develop/go/set-up-your-local-go)
+- [Go API 文档](https://pkg.go.dev/go.temporal.io/sdk)
+- [Go SDK 代码示例](https://github.com/temporalio/samples-go)
+- [Go SDK GitHub](https://github.com/temporalio/sdk-go)
+- [Temporal 101 in Go 免费课程](https://learn.temporal.io/courses/temporal_101/go/)
+
+### SDK 特定代码示例在哪里？ {#code-samples}
+
+- [后台检查应用程序](https://github.com/temporalio/background-checks)：结合[应用程序文档](https://learn.temporal.io/examples/go/background-checks/)提供非平凡的 Temporal 应用程序实现。
+- [Go 中的 Hello World 应用程序模板](https://github.com/temporalio/hello-world-project-template-go)：为用户提供快速启动开发应用程序。此示例与 ["Hello World!" 从零开始教程 Go](https://learn.temporal.io/getting_started/go/hello_world_in_go/) 结合使用。
+- [Go 中的货币转账应用程序模板](https://github.com/temporalio/money-transfer-project-template-go)：为用户提供快速启动开发应用程序。它演示了一个基本的"货币转账"Workflow 定义，并与[运行你的第一个应用程序教程 Go](https://learn.temporal.io/getting_started/go/first_program_in_go/) 结合使用。
+- [Go 中订阅式 Workflow 定义](https://github.com/temporalio/subscription-workflow-project-template-go)：演示可为订阅式业务流程实现的模式。
+- [Go 中的电子商务应用程序示例](https://github.com/temporalio/temporal-ecommerce)：展示每用户购物车式 Workflow 定义，包括用于从购物车添加和删除项目的 API 和 Web UI。此应用程序示例与[Go 中的电子商务教程](https://learn.temporal.io/tutorials/go/build-an-ecommerce-app)结合使用。
+
+## 与 Temporal Go 社区联系
+
+- [Temporal Go Community Slack](https://temporalio.slack.com/archives/CTDTU3J4T)
+- [Go SDK 论坛](https://community.temporal.io/tag/go-sdk)

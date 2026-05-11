@@ -1,0 +1,530 @@
+---
+id: multi-cluster-replication
+title: 自托管多集群复制
+sidebar_label: 多集群复制
+description: Temporal 中的多集群复制确保将 Workflow 执行从活跃集群异步复制到被动集群以进行备份和状态重建，实现无缝故障转移。
+slug: /self-hosted-guide/multi-cluster-replication
+toc_max_heading_level: 4
+keywords:
+  - cluster
+  - explanation
+  - how-to
+  - term
+tags:
+  - Temporal Service
+  - Self-hosting
+---
+
+多集群复制是一项功能，可将 Workflow 执行从活跃集群异步复制到其他被动集群，用于备份和状态重建。
+必要时，为了更高的可用性，集群运营商可以故障转移到任何备份集群。
+
+Temporal 的多集群复制功能被视为**实验性**功能，不受正常的[版本和支持策略](/temporal-service/temporal-server#versions-and-support)约束。
+
+Temporal 自动将启动、信号和查询请求转发到活跃集群。
+此功能必须通过每个[全局 Namespace](/global-namespace) 的动态配置标志启用。
+
+启用此功能后，任务会被发送到与该 Namespace 匹配的任务队列分区（如果存在）。
+
+所有可见性 API都可以针对活跃和备用集群使用。
+这使 [Temporal UI](https://docs.temporal.io/web-ui) 能够为全局 Namespaces 无缝工作。
+直接调用 Temporal Visibility API 的应用程序即使在全局 Namespace 处于备用模式时也能继续工作。
+但是，从备用集群查询 Workflow 执行状态时可能会看到由于复制延迟而产生的滞后。
+
+#### Namespace 版本
+
+_版本_ 是多集群复制中的一个概念，描述了每个 Namespace 的事件时间顺序。
+
+使用多集群复制，所有 Namespace 变更事件和 Workflow 执行历史事件都会异步复制以实现高吞吐量。
+这意味着集群间的数据**不是**强一致的。
+为保证 Namespace 数据和 Workflow 执行数据最终一致（尤其是在故障转移期间发生数据冲突时），引入了**版本**并附加到 Namespaces。
+在 Namespace 中生成的所有 Workflow 执行历史条目也将附带附加到该 Namespace 的版本。
+
+所有参与的集群都预先配置了唯一的初始版本和共享版本增量：
+
+- `initial version < shared version increment`
+
+在将 Namespace 从一个集群故障转移到另一个集群时，附加到 Namespace 的版本将按以下规则变更：
+
+- 对于所有符合 `version % (shared version increment) == (active cluster's initial version)` 的版本，找到具有 `version >= old version in namespace` 的最小版本
+
+当存在数据冲突时，将进行比较，具有最高版本的 Workflow 执行历史条目将被视为真相来源。
+
+当集群试图变更 Workflow 执行历史时，将检查版本。
+集群只能在下述条件为真时才能变更 Workflow 执行历史：
+
+- Namespace 中的版本属于此集群，即
+  `(version in namespace) % (shared version increment) == (this cluster's initial version)`
+- 此 Workflow 执行历史最后条目（事件）的版本小于或等于 Namespace 中的版本，即
+  `(last event's version) <= (version in namespace)`
+
+<details>
+    <summary>
+    Namespace 版本变更示例
+    </summary>
+
+假设以下场景：
+
+- 集群 A 初始版本：1
+- 集群 B 初始版本：2
+- 共享版本增量：10
+
+T = 0：注册 Namespace α，活动集群设置为集群 A
+
+```
+namespace α 的版本为 1
+在此 namespace 中生成的所有 workflow 事件都将带有版本 1
+```
+
+T = 1：注册 namespace β，活动集群设置为集群 B
+
+```
+namespace β 的版本为 2
+在此 namespace 中生成的所有 workflow 事件都将带有版本 2
+```
+
+T = 2：更新 Namespace α，活动集群设置为集群 B
+
+```
+namespace α 的版本为 2
+在此 namespace 中生成的所有 workflow 事件都将带有版本 2
+```
+
+T = 3：更新 Namespace β，活动集群设置为集群 A
+
+```
+namespace β 的版本为 11
+在此 namespace 中生成的所有 workflow 事件都将带有版本 11
+```
+
+</details>
+
+#### 版本历史
+
+版本历史是一个概念，提供关于 Workflow 执行历史版本信息的高级摘要。
+
+每当生成新的 Workflow 执行历史条目时，会附加 Namespace 的版本。
+Workflow 执行的可变状态将跟踪所有历史条目（事件）和相应的版本。
+
+<details>
+    <summary>
+        版本历史示例（无数据冲突）
+    </summary>
+
+- 集群 A 初始版本：1
+- 集群 B 初始版本：2
+- 共享版本增量：10
+
+T = 0：添加事件 ID == 1 & 版本 == 1 的事件
+
+在集群 A 和 B 中查看
+
+```
+| -------- | --------------- | --------------- | ------- |
+| Events   | Version History |                 |         |
+| -------- | --------------- | --------------- | ------- |
+| Event ID | Event Version   | Event ID        | Version |
+| -------- | -------------   | --------------- | ------- |
+| 1        | 1               | 1               | 1       |
+| -------- | -------------   | --------------- | ------- |
+```
+
+T = 1：添加事件 ID == 2 & 版本 == 1 的事件
+
+在集群 A 和 B 中查看
+
+```
+| -------- | --------------- | --------------- | ------- |
+| Events   | Version History |                 |         |
+| -------- | --------------- | --------------- | ------- |
+| Event ID | Event Version   | Event ID        | Version |
+| -------- | -------------   | --------------- | ------- |
+| 1        | 1               | 2               | 1       |
+| 2        | 1               |                 |         |
+| -------- | -------------   | --------------- | ------- |
+```
+
+T = 2：添加事件 ID == 3 & 版本 == 1 的事件
+
+在集群 A 和 B 中查看
+
+```
+| -------- | --------------- | --------------- | ------- |
+| Events   | Version History |                 |         |
+| -------- | --------------- | --------------- | ------- |
+| Event ID | Event Version   | Event ID        | Version |
+| -------- | -------------   | --------------- | ------- |
+| 1        | 1               | 3               | 1       |
+| 2        | 1               |                 |         |
+| 3        | 1               |                 |         |
+| -------- | -------------   | --------------- | ------- |
+```
+
+T = 3：触发 Namespace 故障转移，Namespace 版本现在是 2
+添加事件 ID == 4 & 版本 == 2 的事件
+
+在集群 A 和 B 中查看
+
+```
+| -------- | --------------- | --------------- | ------- |
+| Events   | Version History |                 |         |
+| -------- | --------------- | --------------- | ------- |
+| Event ID | Event Version   | Event ID        | Version |
+| -------- | -------------   | --------------- | ------- |
+| 1        | 1               | 3               | 1       |
+| 2        | 1               | 4               | 2       |
+| 3        | 1               |                 |         |
+| 4        | 2               |                 |         |
+| -------- | -------------   | --------------- | ------- |
+```
+
+T = 4：添加事件 ID == 5 & 版本 == 2 的事件
+
+在集群 A 和 B 中查看
+
+```
+| -------- | --------------- | --------------- | ------- |
+| Events   | Version History |                 |         |
+| -------- | --------------- | --------------- | ------- |
+| Event ID | Event Version   | Event ID        | Version |
+| -------- | -------------   | --------------- | ------- |
+| 1        | 1               | 3               | 1       |
+| 2        | 1               | 5               | 2       |
+| 3        | 1               |                 |         |
+| 4        | 2               |                 |         |
+| 5        | 2               |                 |         |
+| -------- | -------------   | --------------- | ------- |
+```
+
+</details>
+
+由于 Temporal 是 AP 系统，在故障转移（活动 Temporal Cluster Namespace 变更）期间，可能存在多个集群可以修改同一 Workflow 执行的情况，导致 Workflow 执行历史出现分歧。下面显示了在这种情况下版本历史的样子。
+
+<details>
+    <summary>
+    版本历史示例（有数据冲突）
+    </summary>
+
+下面显示了在 2 个不同集群中同一 Workflow 执行的版本历史。
+
+- 集群 A 初始版本：1
+- 集群 B 初始版本：2
+- 集群 C 初始版本：3
+- 共享版本增量：10
+
+T = 0：
+
+在集群 B 和 C 中查看
+
+```
+| -------- | --------------- | --------------- | ------- |
+| Events   | Version History |                 |         |
+| -------- | --------------- | --------------- | ------- |
+| Event ID | Event Version   | Event ID        | Version |
+| -------- | -------------   | --------------- | ------- |
+| 1        | 1               | 2               | 1       |
+| 2        | 1               | 3               | 2       |
+| 3        | 2               |                 |         |
+| -------- | -------------   | --------------- | ------- |
+```
+
+T = 1：在集群 B 中添加事件 ID == 4 & 版本 == 2 的事件
+
+```
+| -------- | --------------- | --------------- | ------- |
+| Events   | Version History |                 |         |
+| -------- | --------------- | --------------- | ------- |
+| Event ID | Event Version   | Event ID        | Version |
+| -------- | -------------   | --------------- | ------- |
+| 1        | 1               | 2               | 1       |
+| 2        | 1               | 4               | 2       |
+| 3        | 2               |                 |         |
+| 4        | 2               |                 |         |
+| -------- | -------------   | --------------- | ------- |
+```
+
+T = 1：namespace 故障转移到集群 C，在集群 C 中添加事件 ID == 4 & 版本 == 3 的事件
+
+```
+| -------- | --------------- | --------------- | ------- |
+| Events   | Version History |                 |         |
+| -------- | --------------- | --------------- | ------- |
+| Event ID | Event Version   | Event ID        | Version |
+| -------- | -------------   | --------------- | ------- |
+| 1        | 1               | 2               | 1       |
+| 2        | 1               | 3               | 2       |
+| 3        | 2               | 4               | 3       |
+| 4        | 3               |                 |         |
+| -------- | -------------   | --------------- | ------- |
+```
+
+T = 2：来自集群 C 的复制任务到达集群 B
+
+注意：下面是树结构
+
+```
+| -------------- | ------------- |
+| Events         |               |
+| -------------- | ------------- |
+| Event ID       | Event Version |
+| -------------  | ------------- |
+| 1              | 1             |
+| 2              | 1             |
+| 3              | 2             |
+| -------------  | ------------- |
+|                |               |
+| -------------  | ------------- |
+|                |               |
+| -------------- | ------------- |  | -------- | ------------- |
+| Event ID       | Event Version |  | Event ID | Event Version |
+| -------------  | ------------- |  | -------- | ------------- |
+| 4              | 2             |  | 4        | 3             |
+| -------------- | ------------- |  | -------- | ------------- |
+
+| --------------- | ----------- |
+| Version History |              |
+| --------------- | ------------ |
+| Event ID        | Version      |
+| --------------- | ------------ |
+| 2               | 1            |
+| 3               | 2            |
+| --------------- | ------------ |
+
+| -------- | ------- |  | -------- | ------- |
+| Event ID | Version |  | Event ID | Version |
+| -------- | ------- |  | -------- | ------- |
+| 4        | 2       |  | 4        | 3       |
+| -------- | ------- |  | -------- | ------- |
+```
+
+T = 2：来自集群 B 的复制任务到达集群 C，与上面相同
+
+</details>
+
+#### 冲突解决
+
+当 Workflow 执行历史出现分歧时，会应用适当的冲突解决。
+
+在多集群复制中，Workflow 执行历史事件被建模为树，如[版本历史](#version-history)中的第二个示例所示。
+
+出现分歧的 Workflow 执行历史将有多于一个的历史分支。
+在所有历史分支中，具有最高版本的历史分支被视为`当前分支`，Workflow 执行的可变状态是当前分支的摘要。
+每当 Workflow 执行历史分支之间发生切换时，都会完全重建 Workflow 执行的可变状态。
+
+Temporal 多集群复制依赖于跨集群的事件异步复制，因此在故障转移的情况下，由于复制任务延迟，可能会再次将 Activity 任务分派到新活动集群。
+这也意味着，只要在故障转移后由新集群更新了 Workflow 执行，该执行之前的任何复制任务都无法再应用。
+这导致 Workflow 执行在先前活动集群中取得的一些进度丢失。
+在这种冲突解决过程中，Temporal 在丢弃复制任务之前将任何外部事件（如信号）重新注入到新事件历史中。
+尽管在故障转移期间某些进度可能会回滚，但 Temporal 保证 Workflow 执行不会卡住并将继续取得进展。
+
+Activity 执行完成不会跨集群转发。
+任何待处理的 Activities 最终都会根据配置超时。
+您的应用程序应该有重试逻辑，以便在故障转移到新集群后重试并再次将 Activity 分派给 Worker。
+处理这类似于处理由 Worker 重启引起的 Activity 任务超时。
+
+#### 僵尸 Workflows
+
+存在一个现有契约：对于任何 Namespace 和 Workflow Id 组合，最多可以有一个运行（Namespace + Workflow Id + Run Id）打开/执行。
+
+多集群复制的目的是在所有参与的集群中尽可能保持 Workflow 执行历史的最新状态。
+
+由于多集群复制的特性（例如，Workflow 执行历史事件是异步复制的），不同的运行（相同的 Namespace 和 Workflow Id）可能在不同时间到达目标集群，有时会乱序，如下所示：
+
+```
++-----------+        +----------------+        +-----------+
+| Cluster A |        | Network Layer  |        | Cluster B |
++-----------+        +----------------+        +-----------+
+      |                       |                        |
+      | Run 1 Replication     |                        |
+      |---------------------> |                        |
+      |                       |                        |
+      | Run 2 Replication     |                        |
+      |---------------------> |                        |
+      |                       |                        |
+      |                       | Run 2 Replication      |
+      |                       |--------------------->  |
+      |                       |                        |
+      |                       | Run 1 Replication      |
+      |                       |--------------------->  |
+      |                       |                        |
+```
+
+因为 Run 2 首先出现在集群 B 中，Run 1 由于规则`最多一个 Run 打开`（见上文）而无法作为"可运行"状态复制，因此引入了"僵尸"Workflow 执行状态。
+"僵尸"状态是指 Workflow 执行不能被集群主动变更的状态（假设相应的 Namespace 在此集群中处于活动状态）。僵尸 Workflow 执行只能通过复制任务变更。
+
+Run 1 的复制方式与 Run 2 类似，只是 Run 1 在达到完成之前会成为"僵尸"。
+
+#### Workflow 任务处理
+
+在多集群复制的上下文中，Workflow 执行的可变状态是一个跟踪所有待处理任务的实体。
+在引入多集群复制之前，Workflow 执行历史条目（事件）来自单一分支，Temporal Server 只会在 Workflow 执行历史中追加新条目（事件）。
+
+引入多集群复制后，一个 Workflow 执行可能拥有多个 Workflow 执行历史分支。
+根据一个历史分支生成的任务可能在冲突解决过程中因切换历史分支而失效。
+
+示例：
+
+T = 0：任务 A 根据事件 Id: 4，版本: 2 生成
+
+```
+| -------- | ------------- |
+| Events   |
+| -------- | ------------- |
+| Event ID | Event Version |
+| -------- | ------------- |
+| 1        | 1             |
+| 2        | 1             |
+| 3        | 2             |
+| -------- | ------------- |
+|          |
+|          |
+| -------- | ------------- |
+| Event ID | Event Version |
+| -------- | ------------- |
+| 4        | 2             | <-- task A belongs to this event
+| -------- | ------------- |
+```
+
+T = 1：发生冲突解决，Workflow 执行的可变状态被重建，事件 Id: 4，版本: 3 被写入持久化
+
+```
+| --------- | ------------- |
+| Events    |
+| --------- | ------------- |
+| Event ID  | Event Version |
+| --------  | ------------- |
+| 1         | 1             |
+| 2         | 1             |
+| 3         | 2             |
+| --------  | ------------- |
+|           |
+| --------- | ------------- |
+|           |                |
+| --------  | ------------- |                                  | -------- | ------------- |
+| Event ID  | Event Version |                                  | Event ID | Event Version |
+| --------  | ------------- |                                  | -------- | ------------- |
+| 4         | 2             | <-- task A belongs to this event | 4        | 3             | <-- current branch / mutable state
+| --------  | ------------- |                                  | -------- | ------------- |
+```
+
+T = 2：任务 A 被加载。
+
+此时，由于 Workflow 执行的可变状态的重建（冲突解决），任务 A 不再相关（任务 A 的相应事件属于非当前分支）。
+任务处理逻辑将根据相应 Workflow 执行的可变状态验证任务的事件 Id 和版本，然后丢弃任务 A。
+
+## 如何设置多集群复制 {#set-up-multi-cluster-replication}
+
+[多集群复制](/self-hosted-guide/multi-cluster-replication) 功能将 Workflow 执行事件历史从活动集群异步复制到其他被动集群，可以通过在配置文件的 `clusterMetadata` 部分设置适当的值来启用。
+
+1. `enableGlobalNamespace` 必须设置为 `true`。
+2. `failoverVersionIncrement` 必须在连接的集群之间相等。
+3. 每个集群中的 `initialFailoverVersion` 必须分配不同的值。
+   连接的集群之间不允许有相同的值。
+
+满足上述条件后，您可以开始配置多集群设置。
+
+#### 在 v1.14 之前设置多集群复制
+
+您可以使用 [`clusterMetadata` 配置](/references/configuration#clustermetadata) 进行设置，但这只是一个概念指南而不是详细教程。
+
+:::tip
+
+如果在设置时需要帮助，请联系我们的[社区 Slack](https://temporalio.slack.com)。
+好的起点包括 **\#support-community** 频道，搜索以前的对话，并询问我们的异常优秀的 Temporal 训练大型语言模型（访问 **\#ask-ai**）。
+
+需要 Slack 邀请吗？
+这是[邀请链接](https://temporal.io/slack)。
+
+:::
+
+例如：
+
+```yaml
+# cluster A
+clusterMetadata:
+  enableGlobalNamespace: true
+  failoverVersionIncrement: 100
+  masterClusterName: "clusterA"
+  currentClusterName: "clusterA"
+  clusterInformation:
+    clusterA:
+      enabled: true
+      initialFailoverVersion: 1
+      rpcAddress: "127.0.0.1:7233"
+    clusterB:
+      enabled: true
+      initialFailoverVersion: 2
+      rpcAddress: "127.0.0.1:8233"
+
+# cluster B
+clusterMetadata:
+  enableGlobalNamespace: true
+  failoverVersionIncrement: 100
+  masterClusterName: "clusterA"
+  currentClusterName: "clusterB"
+  clusterInformation:
+    clusterA:
+      enabled: true
+      initialFailoverVersion: 1
+      rpcAddress: "127.0.0.1:7233"
+    clusterB:
+      enabled: true
+      initialFailoverVersion: 2
+      rpcAddress: "127.0.0.1:8233"
+```
+
+#### 在 v1.14 及更高版本中设置多集群复制
+
+您仍然需要设置本地集群 [`clusterMetadata` 配置](/references/configuration#clustermetadata)
+
+例如：
+
+```yaml
+# cluster A
+clusterMetadata:
+  enableGlobalNamespace: true
+  failoverVersionIncrement: 100
+  masterClusterName: "clusterA"
+  currentClusterName: "clusterA"
+  clusterInformation:
+    clusterA:
+      enabled: true
+      initialFailoverVersion: 1
+      rpcAddress: "127.0.0.1:7233"
+
+# cluster B
+clusterMetadata:
+  enableGlobalNamespace: true
+  failoverVersionIncrement: 100
+  masterClusterName: "clusterB"
+  currentClusterName: "clusterB"
+  clusterInformation:
+    clusterB:
+      enabled: true
+      initialFailoverVersion: 2
+      rpcAddress: "127.0.0.1:8233"
+```
+
+然后您可以使用 Temporal CLI 工具添加集群连接。所有操作都应在两个集群中执行。
+
+{/* tctl -address 127.0.0.1:7233 admin cluster upsert-remote-cluster --frontend_address "localhost:8233" */}
+
+{/* tctl -address 127.0.0.1:8233 admin cluster upsert-remote-cluster --frontend_address "localhost:7233" */}
+
+{/* tctl -address 127.0.0.1:7233 admin cluster upsert-remote-cluster --frontend_address "localhost:8233" --enable_connection false
+tctl -address 127.0.0.1:8233 admin cluster upsert-remote-cluster --frontend_address "localhost:7233" --enable_connection false */}
+
+{/* tctl -address 127.0.0.1:7233 admin cluster remove-remote-cluster --cluster "clusterB"
+tctl -address 127.0.0.1:8233 admin cluster remove-remote-cluster --cluster "clusterA" */}
+
+{/* THIS MUST BE CHECKED FOR ACCURACY */}
+
+```shell
+# 添加集群
+temporal operator cluster upsert --frontend_address="127.0.2.1:8233"
+
+# 禁用连接
+temporal operator cluster upsert --frontend_address="localhost:8233" --enable_connection false
+
+# 删除连接
+temporal operator cluster remove --name="someClusterName"
+```

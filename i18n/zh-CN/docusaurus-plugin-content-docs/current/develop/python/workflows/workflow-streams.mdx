@@ -1,0 +1,556 @@
+---
+id: workflow-streams
+title: Workflow Streams - Python SDK
+sidebar_label: Workflow Streams
+toc_max_heading_level: 4
+keywords:
+  - workflow streams
+  - streaming
+  - signals
+  - updates
+  - queries
+  - python sdk
+tags:
+  - Workflows
+  - Messages
+  - Streaming
+  - Python SDK
+  - Temporal SDKs
+description: 使用 Temporal Python SDK Workflow Streams contrib 模块将事件从 Workflow 流式传输给订阅者。
+---
+
+**Workflow Streams** 是一个 Temporal Python SDK `contrib` 库，赋予 Workflow 一个基于 Temporal 基础消息原语构建的持久化、偏移量寻址的事件通道：Signals、Updates 和 Queries。
+它批量发布事件以分摊每个 Signal 的成本，为日志提供精确一次递送，对批次去重，支持主题过滤，并在 Continue-As-New 场景下跨状态延续，适用于长期运行的流。
+
+当您希望外部观察者跟踪 Workflow 及其 Activities 的进度时使用 Workflow Streams：AI 代理工作时更新 UI，从支付或订单管道显示状态，或报告数据作业的中间结果。它不适合超低延迟场景（如实时语音），目标是中等扇出：每个 Workflow 十几个发布者和订阅者，而不是数千个。
+
+Workflow 托管事件日志。发布者追加事件——Workflow 本身、Activities 或通过 `WorkflowStreamClient` 的外部进程。订阅者附加到 Workflow ID，可选择按 **主题** 过滤（发布时设置的字符串标签；主题是隐式的，在首次发布时创建），并通过从它们存储的偏移量进行长轮询来消费事件。
+
+:::tip 支持、稳定性及依赖信息
+
+`temporalio.contrib.workflow_streams` 模块目前处于 [公开预览版](/evaluate/development-production-features/release-stages#public-preview)。请参阅 [Temporal 产品发布阶段指南](/evaluate/development-production-features/release-stages) 了解更多信息。
+
+跨语言客户端支持已在路线规划中。目前仅 Python 客户端可用。
+
+在正式发布之前，API 可能会发生变化。
+
+:::
+
+**寻找...**
+
+- 可运行的端到端示例（基本发布/订阅、重连订阅者、外部发布者、有界日志）：[Workflow Streams 示例](https://github.com/temporalio/samples-python/tree/main/workflow_streams)。
+- 本页上的完整 LLM 流式传输示例（Activity 发布增量，在重试时重置的终端消费者）：[流式传输 LLM 输出](#stream-llm-output)。
+- 递送保证、排序和重试语义：[递送语义](#delivery-semantics)。
+- 历史大小成本和调优：[架构](#architecture)。
+- 需要 Continue-As-New 的长期运行的流：[Continue-As-New](#continue-as-new)。
+
+## 选择托管流的位置
+
+`WorkflowStream` 托管在 Workflow 内部，因此第一个设计选择是一个 Workflow 处理工作和流，还是存在一个单独的 Workflow 仅用于托管流。选择主要取决于生命周期。
+
+**在执行工作的 Workflow 上托管流** 当事件来自该 Workflow 已经在编排的内容时：代理运行、订单管道、聊天会话。流的生命周期与运行对齐，从运行开始时开始，从返回时结束。您用于启动工作的 Workflow ID 与订阅者附加的 ID 相同。对于 AI 代理和大多数进度流式传输场景，这是常见的形态，流式传输只是 Workflow 作为其工作一部分做的另一件事。
+
+**使用专用 Workflow 仅用于流** 当流应该比任何单个生产者寿命更长、接受来自多个不相关来源的扇入，或在任何工作开始前就可订阅时。生产者从流的 Workflow 外部发布（其他 Workflow 的 Activities 或外部 `WorkflowStreamClient` 实例）。权衡是显式生命周期管理：专用流 Workflow 不会自行终止，因此您需要信号驱动的关闭或 Continue-As-New 策略。
+
+无论您选择哪种形态，Workflow ID 都是订阅者用来附加的地址。多个订阅者可以同时附加到同一个 ID，这是具有多个浏览器标签的 UI 的正常情况。为不相关的流使用不同的 Workflow ID，而不是将它们打包到一个 Workflow 中。
+
+## 在 Workflow 上启用流式传输
+
+该库随 Temporal Python SDK 一起发布；从 `temporalio.contrib.workflow_streams` 导入。从 Workflow 的 `@workflow.init` 方法构造 `WorkflowStream` 来启用流式传输。（如果您只见过 `@workflow.run`，可以将 `@workflow.init` 视为 Workflow 的构造函数：它在 Workflow 创建时运行一次，在任何 Signals 或 Updates 可以传递之前运行。）必须在其中进行构造，因为流的处理程序必须在第一个发布 Signal 到达之前注册；从 `@workflow.run` 执行此操作会引发 `RuntimeError`，并且会错过在运行体开始执行之前到达的任何发布。
+
+```python
+from dataclasses import dataclass
+
+from temporalio import workflow
+from temporalio.contrib.workflow_streams import WorkflowStream
+
+
+@dataclass
+class OrderInput:
+    order_id: str
+
+
+@workflow.defn
+class OrderWorkflow:
+    @workflow.init
+    def __init__(self, input: OrderInput) -> None:
+        self.stream = WorkflowStream()
+```
+
+构造 `WorkflowStream` 会创建内存事件日志，并在当前 Workflow 上动态注册发布 Signal、订阅 Update 和偏移量 Query 处理程序。在同一个 Workflow 上构造多个流也会引发 `RuntimeError`。
+
+如果您的 Workflow 使用 Continue-As-New，请参阅下面的 [Continue-As-New](#continue-as-new) 了解如何跨运行携带流状态，以便订阅者看不到间隙。
+
+## 从 Workflow 发布
+
+通过 `self.stream.topic("name", type=Type)` 绑定主题名称及其事件类型一次，然后调用返回句柄上的 `publish()` 来追加事件。句柄记录每个流的从主题名到值类型的绑定，这样调用站点不必在每次发布时重复类型，读取相同句柄的订阅者可以解码为匹配类型。
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass
+class StatusEvent:
+    state: str
+    progress: int = 0
+    detail: str = ""
+
+
+@workflow.defn
+class OrderWorkflow:
+    @workflow.init
+    def __init__(self, input: OrderInput) -> None:
+        self.stream = WorkflowStream()
+        self.status = self.stream.topic("status", type=StatusEvent)
+
+    @workflow.run
+    async def run(self, input: OrderInput) -> None:
+        self.status.publish(StatusEvent(state="validating", detail="checking inventory"))
+        await validate_order(input.order_id)
+
+        self.status.publish(StatusEvent(state="charging", progress=33, detail="authorizing payment"))
+        await charge_payment(input.order_id)
+
+        self.status.publish(StatusEvent(state="shipping", progress=66, detail="dispatching to warehouse"))
+        await dispatch_order(input.order_id)
+
+        self.status.publish(StatusEvent(state="completed", progress=100))
+```
+
+`publish()` 运行 payload 转换器来编码每个值。编解码器链（加密、压缩等）在携带批次的 Signal 或 Update 信封上运行一次，而不是每个条目运行一次，因此加密和压缩每个方向仅应用一次。
+
+`type=` 参数是可选的，默认为 `Any`。当您想要绑定被记录以便将相同名称重新绑定到不相等类型时引发，或以便订阅者可以从相同句柄获取类型时，传递它。
+
+## 从客户端发布
+
+任何拥有 Temporal `Client` 和目标 Workflow ID 的进程都可以通过构造 `WorkflowStreamClient` 发布到该 Workflow 的流。这是通用模式，涵盖 HTTP 后端、启动器、一次性脚本、其他 Workflow 的 Activities 和独立 Activities。使用 `WorkflowStreamClient.create(client, workflow_id)` 构造它，然后使用与 Workflow 端句柄相同的方式：绑定主题，通过它发布，并让异步上下文管理器在退出时刷新。
+
+当事件源自 Activity 时，直接从 Activity 发布，而不是将它们返回给 Workflow 进行转发。Workflow 托管流但不读取自己的流；它处理 Activity 的返回值并发出自己的生命周期事件。保持 Workflow 状态独立于流输出，这使得重试的 Activity 尝试可以向订阅者公开而不会污染 Workflow 的持久状态——请参阅 [递送语义](#delivery-semantics)。
+
+```python
+from datetime import timedelta
+
+from temporalio.client import Client
+from temporalio.contrib.workflow_streams import WorkflowStreamClient
+
+
+async def publish_status(workflow_id: str) -> None:
+    temporal_client = await Client.connect("localhost:7233")
+    stream_client = WorkflowStreamClient.create(
+        temporal_client,
+        workflow_id=workflow_id,
+        batch_interval=timedelta(milliseconds=200),
+    )
+    async with stream_client:
+        status = stream_client.topic("status", type=StatusEvent)
+        status.publish(StatusEvent(state="started"))
+        ...
+        # 上下文管理器退出时刷新缓冲区。
+```
+
+在由 Workflow 调度的 Activity 内，`WorkflowStreamClient.from_within_activity()` 是一个便捷方法，从 Activity 上下文推断 Temporal `Client` 和父 Workflow ID，这样您就不必通过 Activity 的输入将它们传入：
+
+```python
+from temporalio import activity
+from temporalio.contrib.workflow_streams import WorkflowStreamClient
+
+
+@activity.defn
+async def stream_deltas(order_id: str) -> None:
+    client = WorkflowStreamClient.from_within_activity()
+    async with client:
+        deltas = client.topic("delta", type=Delta)
+        for delta in generate_deltas(order_id):
+            deltas.publish(delta)
+            activity.heartbeat()
+        # 上下文管理器退出时刷新缓冲区。
+```
+
+对于 [独立 Activity](/develop/python/activities/standalone-activities)（直接通过 `Client.start_activity` 启动而不是从 Workflow 启动的），没有父 Workflow 上下文可以推断，因此 `from_within_activity()` 会引发。回退到使用 `activity.client()` 和通过 Activity 输入传入的目标 Workflow Id 的通用模式。
+
+两个操作使应用程序可以显式控制批次发送时间：发布时的 `force_flush=True` 用于延迟敏感场景，以及 `await client.flush()` 用于确认之前的发布已落地。
+
+在发布时传递 `force_flush=True` 以唤醒后台刷新器，以便当前缓冲区无需等待下一个间隔即可发送。刷新器仅在客户端进入时（`async with client`）运行；在那之外，`force_flush=True` 会将唤醒事件排队，但在您进入上下文或调用 `await client.flush()` 之前不会发送任何内容。调用在追加到缓冲区并向刷新器发出信号后立即返回；它不等待递送到 Workflow 或订阅者：
+
+```python
+deltas.publish(delta, force_flush=True)
+```
+
+将其用于延迟敏感事件：响应中的第一个增量，以便用户快速看到某些内容，或 `RETRY` 和 `STATUS_CHANGE` 等标点事件。请参阅 [调优](#tuning) 了解与历史压力的权衡。
+
+当您需要中途屏障时使用 `await client.flush()`。刷新成功完成证明 Temporal 服务器已收到所有之前的发布，因此依赖于这些事件持久化的后续工作可以继续。客户端保持开放以供进一步发布。退出 `async with client` 已经在退出时刷新，因此显式调用仅用于中途屏障：
+
+```python
+async with client:
+    deltas = client.topic("delta", type=Delta)
+    for delta in first_phase():
+        deltas.publish(delta)
+
+    await client.flush()
+    checkpoint_id = await record_phase_one_complete()  # 仅在第一阶段事件在 Workflow 日志中持久化后才能安全进行
+
+    for delta in second_phase(checkpoint_id):
+        deltas.publish(delta)
+```
+
+`publish()` 是非阻塞的，不施加背压。从 Activity 或其他客户端，它追加到客户端的内存缓冲区并返回；从 Workflow 内部，它同步追加到内存日志（无缓冲区，无需刷新）。订阅者按自己的 schedule 从 Workflow 的日志中拉取，因此慢速订阅者不会减慢发布者。如果发布者发出的速度快于批次可以发送到服务器的速度，缓冲区会增长：进程使用更多内存，流进一步落后于实时，接近极限时 Signal 无法跟上。
+
+如果您的应用程序需要绑定此（以限制内存、将流保持在接近实时的状态，或在发布者超出网络时应用策略），请在 `publish()` 的上游应用该策略。选择（阻塞、丢弃、错误、采样）是应用程序特定的，Workflow Streams 不为您选择。
+
+## 订阅
+
+订阅使用与发布相同的客户端构造：`WorkflowStreamClient.create(client, workflow_id)` 从任何拥有 Temporal `Client` 的进程，或在 Activity 内部使用 `from_within_activity()`。从 Activity 订阅在实践中不太常见，因此下面的主要示例是通用客户端情况。
+
+故意不支持从宿主 Workflow 内部订阅。Workflow 仅看到每个 Activity 的成功返回值；流可能携带失败并重试的尝试的 partial 输出。让 Workflow 读取自己的流会混合这两种视图并破坏 Workflow 应该扮演的管道角色。
+
+Workflow 是流状态的单一真实来源，因此任何将事件桥接到外部世界的进程（SSE 代理服务浏览器、转发 Activity）可以保持无状态——存储最后递送的 `item.offset`，重新连接从该偏移量恢复，无需与任何人协调。
+
+拥有客户端后，迭代主题句柄的 `subscribe()`，即 `publish()` 的对应物。句柄的绑定类型驱动解码，因此每个 `item.data` 通过客户端的 payload 转换器作为 `T` 到达。编解码器链在 Update 信封处应用一次，而不是每个条目一次。
+
+```python
+from temporalio.client import Client
+from temporalio.contrib.workflow_streams import WorkflowStreamClient
+
+
+async def watch_order(order_id: str) -> None:
+    temporal_client = await Client.connect("localhost:7233")
+    stream = WorkflowStreamClient.create(temporal_client, workflow_id=order_id)
+
+    status = stream.topic("status", type=StatusEvent)
+    async for item in status.subscribe():
+        evt = item.data
+        print(f"[{evt.progress:3d}%] {evt.state}: {evt.detail}")
+        if evt.state == "completed":
+            break
+```
+
+迭代器处理重新轮询、分页（当轮询响应达到 ~1 MB 上限时）和 Workflow 端日志截断透明化。调用者不需要为常见情况包装迭代器。有两个边缘情况值得了解：无法跟随 Continue-As-New 的 RPC 超时会静默结束迭代器（不引发异常），以及 CAN 交接期间的验证器拒绝可能作为 `WorkflowUpdateFailedError` 出现。请参阅 [API 参考](https://python.temporal.io/temporalio.contrib.workflow_streams.html) 了解详情。
+
+### 异构主题
+
+主题句柄将一个名称绑定到一个类型，因此仅适用于单类型订阅。要消费有效负载类型不同的多个主题，请直接调用 `client.subscribe()` 并传递名称列表（或 `subscribe([])` 用于每个主题）并传递 `result_type=temporalio.common.RawValue`，以便每个条目作为底层 `Payload` 包装在 `RawValue` 中到达。按 `item.topic` 分派并使用客户端的 payload 转换器解码包装的有效负载：
+
+```python
+from temporalio.common import RawValue
+
+converter = temporal_client.data_converter.payload_converter
+
+async for item in stream.subscribe(["status", "progress"], result_type=RawValue):
+    if item.topic == "status":
+        evt = converter.from_payload(item.data.payload, StatusEvent)
+        print(f"[status] {evt.state}: {evt.detail}")
+    elif item.topic == "progress":
+        evt = converter.from_payload(item.data.payload, ProgressEvent)
+        print(f"[progress] {evt.message}")
+```
+
+对多个主题的单个迭代器也避免了两个并发订阅者会产生的取消竞争。`RawValue` 也是当您想将字节转发到另一个系统而不解码时的正确形态。
+
+完全省略 `result_type` 或传递 `result_type=None` 使用转换器的默认规则解码每个条目。对于库存 JSON 转换器，这意味着 Python 原语、`dict` 或 `list`。这适用于完全同构的流，但不适用于上面的按主题分派模式，每个主题都有自己具体的 dataclass。
+
+### 关闭流 {#closing-the-stream}
+
+订阅者的 `async for` 不知道发布者何时完成。流结束是应用程序级别的问题；Workflow Streams 不施加标记。在没有协调的情况下，订阅者会持续轮询直到 Workflow 达到终态，并且在工作完成后立即返回的 Workflow 可能会在其轮询往返中丢失最后一个发布。
+
+如何关闭取决于应用程序的需要。作为一个例子，一个常见模式结合了两部分：
+
+1. **一个带内终止符。** Workflow（或其 Activity）发布订阅者识别并在其上中断的哨兵事件。在上面的 `watch_order` 示例中，`StatusEvent(state="completed")` 是最小形式，消费者的 `if evt.state == "completed": break` 是匹配的一半。每个订阅决定其自己的流结束标记是什么。
+2. **在 Workflow 返回之前的短暂重叠。** 当 Workflow 返回时仍在飞行中的轮询 Update 会作为 `AcceptedUpdateCompletedWorkflow` 向客户端显示，并且 Workflow 退出后没有新的轮询可以完成。如果 Workflow 在发布终止符后立即返回，订阅者可能会错过它。
+
+有两种方法可以提供该重叠。
+
+**固定睡眠（最简单）。** 在终止符和返回之间睡眠，以便任何飞行中的轮询有时间为终止符时间到达服务器，包括任何客户端冷却和网络往返。在现实条件下几百毫秒很紧；三十秒是一个宽松的默认值。成本很小：Workflow Run 在该持续时间内保持开放但不执行其他工作。
+
+**确认握手。** 订阅者在获得终止符后发送一个 Signal；Workflow 等待最多一个超时，一旦 ack 到达立即返回：
+
+```python
+@workflow.signal
+async def subscriber_acknowledged_terminator(self) -> None:
+    self.subscriber_done = True
+
+@workflow.run
+async def run(self, input: ChatInput) -> str:
+    ...
+    try:
+        await workflow.wait_condition(
+            lambda: self.subscriber_done,
+            timeout=timedelta(seconds=30),
+        )
+    except TimeoutError:
+        pass  # 没有订阅者附加；运行仍然正常完成。
+    return result
+```
+
+超时仍然是必需的，因为订阅者可能没有附加或已经离开。有了 ack，典型情况（订阅者在线）一旦订阅者确认接收就退出，无论回退超时有多长。完整模式在下面 [流式传输 LLM 输出](#stream-llm-output) 示例中进行了连线。
+
+**检查终态。** `subscribe()` 在 Workflow 达到 `COMPLETED`、`FAILED`、`CANCELED`、`TERMINATED` 或 `TIMED_OUT` 时正常退出，但不区分它们。如果您的应用程序需要知道哪一个（向用户显示成功或失败、记录结果、或决定是否重试），在循环返回后调用 `await temporal_client.get_workflow_handle(workflow_id).describe()` 来检查 Workflow 的状态。
+
+## Continue-As-New {#continue-as-new}
+
+如果您的 Workflow 运行几分钟并完成（单个聊天完成、订单管道、一次性代理），您可以跳过本节。Continue-As-New 与运行数小时或累积数千个事件的流相关，您需要滚动运行以保持历史有界。
+
+订阅者自动跟随 Continue-As-New 链，因此长期运行的 Workflow 可以滚动而不会中断活跃消费者。Workflow ID 在 Continue-As-New 中保持稳定，因此迭代器只需为相同的 Workflow Id 获取一个新句柄并从携带的偏移量继续轮询。CAN 跟随需要从 `WorkflowStreamClient.create()` 或 `from_within_activity()` 保留的客户端；直接用单个句柄构造的客户端无法重新定位到新运行。
+
+要在订阅者看不到间隙的情况下滚动长期运行的流式 Workflow，请将您的应用程序状态和流状态跨边界携带。将 `WorkflowStreamState | None` 字段添加到您的 Workflow 输入，传递给构造函数，并调用 `WorkflowStream.continue_as_new(build_args)` 来调用滚动。辅助方法排空等待中的订阅者，等待飞行中的处理程序完成，然后使用 `build_args(post_drain_state)` 产生的参数调用 `workflow.continue_as_new`：
+
+```python
+from dataclasses import dataclass, field
+
+from temporalio import workflow
+from temporalio.contrib.workflow_streams import WorkflowStream, WorkflowStreamState
+
+
+@dataclass
+class AppState:
+    items_processed: int = 0
+
+
+@dataclass
+class WorkflowInput:
+    app_state: AppState = field(default_factory=AppState)
+    stream_state: WorkflowStreamState | None = None
+
+
+@workflow.defn
+class LongRunningWorkflow:
+    @workflow.init
+    def __init__(self, input: WorkflowInput) -> None:
+        self.app_state = input.app_state
+        self.stream = WorkflowStream(prior_state=input.stream_state)
+
+    @workflow.run
+    async def run(self, input: WorkflowInput) -> None:
+        while True:
+            await do_one_iteration(self)
+            if workflow.info().is_continue_as_new_suggested():
+                await self.stream.continue_as_new(
+                    lambda stream_state: [
+                        WorkflowInput(
+                            app_state=self.app_state,
+                            stream_state=stream_state,
+                        )
+                    ]
+                )
+```
+
+`stream_state` 字段类型上的 `| None` 是必需的：`prior_state` 在全新启动时为 `None`，在滚动后为 `WorkflowStreamState` 实例。始终使用具体类型，而不是 `Any`。使用 `Any`，数据转换器会将字段重建为普通 `dict`，`WorkflowStream(prior_state=...)` 在访问 dict 上的 `.log` / `.base_offset` / `.publishers` 时引发 `AttributeError`。
+
+要传递其他 Continue-As-New 参数（如 `task_queue`、`retry_policy`、`run_timeout`），请使用显式配方：
+
+```python
+self.stream.detach_pollers()
+await workflow.wait_condition(workflow.all_handlers_finished)
+workflow.continue_as_new(
+    args=[WorkflowInput(app_state=self.app_state, stream_state=self.stream.get_state())],
+    task_queue="other-tq",
+)
+```
+
+携带的 `WorkflowStreamState` 包括前一个运行的整个内存日志，因此携带大条目的流可能会在滚动时命中 Temporal 的每个有效负载大小限制。（单独的发布 Signal 和订阅 Update 响应也可能超过限制，但携带的状态是最尖锐的情况，因为它累积了完整的日志窗口。）通过 [外部存储](/external-storage) 卸载字节，以便每个条目是一个小引用而不是完整有效负载，并结合 `truncate()` 以保持携带的日志本身很小。
+
+## 调优
+
+调优时最重要的问题是：您希望多久更新一次 UI？这决定了用户感知延迟与 Workflow 累积的历史事件数量之间的权衡。库默认值假定慢速移动的 UI；LLM 令牌流和其他交互式用例需要更低的延迟，这意味着需要调优。
+
+权衡是直接的。每个批量发布是一个 Signal，每个订阅者轮询是一个 Update。每个 Signal 和每个 Update 都会累积到 Workflow 的历史中。更具响应性的 UI 意味着每秒更多消息和更多历史；消息驱动工作负载（在按量付费的部署中也是计费的），而历史累积针对 Temporal 的每运行限制。对于长期运行的流，从一开始就计划一个 [Continue-As-New](#continue-as-new) 策略。
+
+### 最重要的设置
+
+- **`batch_interval`**（默认 2 秒）。从客户端自动刷新的最大时间间隔。降低它使流感觉更活跃；提高它以分摊 Signal 成本。对于为聊天 UI 提供信息的 LLM 令牌流，200 毫秒是一个很好的起点：用户感觉它是实时的，而 30 秒的响应生成大约 150 个发布 Signal 而不是几百个。低于 100 毫秒时，每个 Signal 的 RPC 开销开始占主导地位。
+
+对于单个特定事件需要低于批次间隔的延迟的每发布覆盖（例如，响应的第一个增量以便用户快速看到某些内容，或 `RETRY` 和 `STATUS_CHANGE` 等标点事件），请在该发布上传递 `force_flush=True`。不要将其作为默认模式：在 500 令牌完成上每个令牌 `force_flush=True` 会产生 500 个发布 Signal，这是有意义的但可控；每个字符 `force_flush=True` 则不行。
+
+### 其他设置
+
+通常您不需要触碰这些，但当基本设置不够时它们可用：
+
+- **`max_batch_size`**（默认无界）。限制每个批次的条目数量。默认情况下，只有 `batch_interval` 限制批次大小，因此热发布者可以在间隔之间累积足够的条目，导致生成的 Signal 超过 Temporal 的每消息 gRPC 有效负载限制。设置 `max_batch_size` 按条目数量限制，或在每个逻辑块后调用 `force_flush=True` 以按应用程序边界限制（例如，在 TTS Activity 中每个生成的句子发布，以便每个 Signal 携带一个音频块）。对于大条目，通过 [外部存储](/external-storage) 卸载，以便每个条目是一个小引用。
+- **`poll_cooldown`**（订阅者端，默认 100 毫秒）。订阅者在轮询之间休眠此间隔。仅当轮询响应达到 ~1 MB gRPC 限制且有更多条目剩余（响应中的 `more_ready` 标志）时才跳过冷却，因此下一次轮询可以立即排空剩余内容。那条路径是突发生产者的优化；在稳态下，每次轮询等待冷却后才进行下一次。保持单个迭代器并从中消费，而不是在循环中打开和关闭订阅。
+- **`max_retry_duration`**（默认 10 分钟）。客户端在放弃并引发 `TimeoutError` 之前重试失败批次多长时间。如果您的应用程序可以在发布者通过暂时性故障重试时容忍更长的停机时间，则调高；如果您希望故障快速浮出水面，则调低。
+- **`publisher_ttl`**（默认 15 分钟）。Workflow 保留每个发布者去重状态的时间。在每次 Continue-As-New 时，超过此时间的条目被丢弃。如果您的发布者可以沉默很长时间，则调高。
+
+最后两个设置是相关的。保持 `max_retry_duration < publisher_ttl`，以便长期重试不会超过其去重记录并在最终成功时产生重复。如果您调优一个，也要调优另一个。请参阅 [递送语义](#delivery-semantics) 了解完整故障模型。
+
+## 递送语义
+
+**在执行层精确一次。** 每个 `(publisher_id, sequence)` 批次在 Workflow 的事件日志中最多落地一次，即使发布者的底层 Signal 被 SDK 或网络重试。一旦事件在日志中，每个轮询超过其偏移量的订阅者都会看到它，去重状态跨 Continue-As-New 携带，因此重试的发布在滚动后到达仍然最多落地一次。
+
+**排序。** 日志对所有事件施加单一全序，写入后固定：偏移量 N 处的事件在每次读取时保持在偏移量 N。在一个发布者内（一个 `WorkflowStreamClient` 实例，或 Workflow 本身），事件按发布顺序出现。在并发发布者之间，交织是 Workflow 在序列化入站 Signal 时看到的任何内容；顺序一旦记录就固定但不在应用程序控制下。如果事件 A 必须先于事件 B，请从同一发布者发布它们。
+
+**Activity 重试对订阅者可见。** 当发布事件的 Activity 部分失败并被 Temporal 重试时，*两个*尝试的事件都会出现在流中。具体来说：发布三个 `TEXT_DELTA` 事件然后出错，然后重试并发布其完整输出的 Activity 将传递三个 partial 事件 followed by the complete sequence。Workflow 本身仅看到成功尝试的返回值（这是持久执行隐藏的内容），但订阅流的 UI 除非进行去重，否则会看到 partial 输出。消费者必须在重试事件上重置或注释；库不会自动执行此操作。
+
+常规模式是检测到正在重试尝试的 Activity 发布带有 `force_flush=True` 的 `RETRY` 事件，而消费者在看到时清除或注释先前的尝试输出。Treat the stream as an append-only log of attempts and let an idempotent consumer reducer reconcile them: overwrite on terminal events like `STATUS_CHANGE` or `TEXT_COMPLETE`, or reset an accumulator on a sentinel like `AGENT_START` before deltas resume。因为 Workflow 仅处理 Activity 返回值而不是读取自己的流，它自己的状态独立于这些重试事件。
+
+这就是在事件发生时流式传输事件而不是等待 Workflow 的持久视图 settled 的代价。如果库在暴露任何内容之前等待 Activity 成功返回，就没有什么可以流的。
+
+**其他故障模式。** 仍在发布者内存中客户端缓冲区中的事件如果进程在它们发送前崩溃则会丢失。处理条目但在持久化下一个偏移量前崩溃的订阅者将在恢复时重新处理该条目。 Both 都要牢记在心。
+
+去重窗口有两个限制值得了解：
+
+- **`publisher_ttl`**（默认 15 分钟）。每个发布者去重状态的保留期。在每次 Continue-As-New 时，`last_seen` 早于此的条目被丢弃。`last_seen` 在每次 *成功* 发布时更新（而不是每次重试尝试），因此通过长时间分区重试而没有成功的发布者仍然可以老化。如果发布者在更长暂停后返回，可能产生重复。通过 `WorkflowStream.continue_as_new(publisher_ttl=...)` 向上调优，如果您的发布者可以沉默很长时间。
+- **`max_retry_duration`**（默认 10 分钟）。`WorkflowStreamClient` 重试失败批次最多此长时间。如果持续时间流逝而批次仍待处理（例如，在持续的网络分区期间），客户端放弃，待处理批次被丢弃，并引发 `TimeoutError`。
+
+在超时时，丢弃的批次最多一次：它可能或可能没有到达 Workflow。后续发布干净地使用下一个序列恢复。一个操作注意事项：`TimeoutError` 从后台刷新器任务内部引发并终止它。直到您调用 `await client.flush()` 或退出 `async with` 块，后续发布在缓冲区中累积，没有刷新器发送它们。
+
+**两个限制必须满足 `max_retry_duration < publisher_ttl`。** 如果发布者的重试窗口超过去重保留，则发布者的去重状态可以老化（在下次 Continue-As-New 时），然后重试才落地。重试在其去重记录被修剪后到达被视为全新发布，如果原始递送也成功了，相同的逻辑批次会落地两次。默认值（10 分钟 < 15 分钟）满足这一点；如果您调优一个，也要调优另一个以保持关系。
+
+## 架构
+
+用户面向的 API 隐藏了三部分机制，在您调优吞吐量、调试递送或推理历史大小时值得了解。
+
+**Workflow 内的仅追加日志。** `WorkflowStream` 在 Workflow 状态内保持一个 `(topic, data)` 条目的内存列表，每个条目都有一个单调递增的全局偏移量。订阅者维护自己的游标，每次长轮询接收超出它的下一个范围。因为日志存在于 Workflow 状态中，所以它是重放安全的，并通过 `WorkflowStreamState` 跨 Continue-As-New 携带。
+
+两个机制 bound log growth，它们做不同的工作：
+
+- **`truncate(up_to_offset)`** 从内存日志中删除条目（因此也从携带的 Continue-As-New 有效负载中删除）。它不会删除已记录在历史中的发布 Signal。
+- **Continue-As-New** 开始一个 fresh history。这是唯一缩小历史的方法；truncate alone cannot。
+
+偏移量在新基础之后被 `truncate()` 的订阅者被静默提前。内部，轮询引发 `ApplicationError("TruncatedOffset")`；Python 客户端捕获它并重置到偏移量 0，Workflow 将其读为"从当前基础开始"。迭代器不引发，但订阅者可能会重新接收日志中已在新基础之后的条目。依赖精确一次看到每个事件的应用程序必须保持订阅者领先于截断，或使用 `item.offset` 实现自己的间隙和重新递送处理。
+
+**有线级处理程序。** 构造 `WorkflowStream` 时注册的三个处理程序是 `__temporal_workflow_stream_publish`（接收批量发布的 Signal）、`__temporal_workflow_stream_poll`（订阅者使用的长轮询 Update）和 `__temporal_workflow_stream_offset`（报告当前头偏移量的 Query）。轮询响应通过累积条目直到下一个超过预算来限制在约 1 MB，因此高产生产者看到稳定的小批次流。超过 1 MB 的单个条目无条件 admitted；通过 [外部存储](/external-storage) 卸载大条目，以便每个条目是一个小引用。
+
+**批处理和去重。** 每个批次携带一个唯一标识符（客户端 id 配对一个单调批次序列号），因此由 SDK 或网络重试的 Signal 去重为 Workflow 事件日志中的单个落地。去重状态是 Workflow 携带状态的一部分，因此保证跨 Continue-As-New（受 `publisher_ttl` 约束）。
+
+此去重在 Signal 层应用，而不是 Activity 层。*Activity 重试* 是与*发布重试* 不同的概念：当 Temporal 重试 Activity 时，重试的执行构造一个新的 `WorkflowStreamClient` 具有自己的客户端 id，因此从流的角度来看，每次尝试都是一个新鲜发布者，其批次不会与先前尝试的去重。这就是为什么重试尝试的事件与成功尝试的输出一起出现在流中的原因。
+
+### 注意事项
+
+有一些值得了解的细节，主要如果您正在编写自定义消息处理程序或 pushing the library to its limits。
+
+- **`WorkflowStreamClient` 是仅限 asyncio 的。** 客户端缓冲区在发布路径上被修改，并在单个事件循环内的刷新器中读取。不要从工作线程调用 `publish()`。
+- **Custom handlers reading stream state on the first activation.** `WorkflowStream` 从 `__init__` 动态注册其发布 Signal 处理程序，因此在非常第一次激活时，发布 Signal 可以在类级别的 `@workflow.signal` 或 `@workflow.update` 处理程序运行之前排队。处理程序在同一激活中观察流初始化设置的状态可能会看到预发布状态。修复方法是使处理程序 `async def` 并在读取状态之前 `await` 一次。`asyncio.sleep(0)` 是一个无操作让步，足够了，不添加历史事件。（不要替换 `workflow.sleep(0)`，它会记录一个计时器事件。）一旦第一次激活完成，处理程序是永久的，race 不会重现。
+- **类型绑定不在发布者之间共享。** 每个 `WorkflowStream` 和每个 `WorkflowStreamClient` 仅为其自己的实例记录主题类型。如果两个发布者将相同的主题名称绑定到不同类型，发布时不会捕获不匹配，订阅者在处理来自不匹配发布者的事件时会遇到解码错误。
+
+## 应用：流式传输 LLM 输出 {#stream-llm-output}
+
+The headline use case fits the publish/subscribe shapes documented above. An Activity calls the model and publishes deltas as they arrive; the Workflow kicks off the Activity and waits for the consumer to acknowledge end-of-stream; the consumer subscribes, accumulates the deltas, and clears its accumulated state on `RETRY` before continuing. The shape works for a terminal client, a desktop UI, or a Server-Sent Events (SSE) endpoint forwarding to a browser; whatever holds the displayed state calls `render()` to display it.
+
+如果您的 Activity 可以重试，消费者端必须考虑它：重试的尝试是一个新鲜发布者，因此其输出与先前尝试的输出一起出现在流中。在下面的 LLM 流模式中，这意味着失败尝试的 partial deltas 和重试尝试的完整输出都到达订阅的 UI，除非 UI 在 `RETRY` 事件上重置。该示例连接了该模式；请参阅 [递送语义](#delivery-semantics) 了解精确保证。
+
+```python
+# activity.py
+from openai import AsyncOpenAI
+
+
+@dataclass
+class TextDelta:
+    text: str
+
+
+@activity.defn
+async def stream_completion(prompt: str) -> str:
+    stream_client = WorkflowStreamClient.from_within_activity(
+        batch_interval=timedelta(milliseconds=200),
+    )
+    # 禁用提供者端重试；让 Temporal 在 Activity 层拥有重试策略。
+    openai_client = AsyncOpenAI(max_retries=0)
+
+    async with stream_client:
+        deltas = stream_client.topic("delta", type=TextDelta)
+        retry = stream_client.topic("retry", type=dict)
+        close = stream_client.topic("close")
+
+        # 告诉消费者早期尝试的 deltas 已过时。
+        if activity.info().attempt > 1:
+            retry.publish({"attempt": activity.info().attempt}, force_flush=True)
+
+        full: list[str] = []
+        first = True
+        oai_stream = await openai_client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[{"role": "user", "content": prompt}],
+            stream=True,
+        )
+        async for chunk in oai_stream:
+            if not chunk.choices:
+                continue
+            text = chunk.choices[0].delta.content
+            if not text:
+                continue
+            # 仅在第一个 delta 上 force_flush 以便用户立即看到一些内容；
+            # 后续 deltas 按 200 毫秒间隔批量处理。
+            deltas.publish(TextDelta(text=text), force_flush=first)
+            first = False
+            full.append(text)
+        close.publish({})
+    return "".join(full)
+```
+
+```python
+# workflow.py
+@workflow.defn
+class ChatWorkflow:
+    @workflow.init
+    def __init__(self, input: ChatInput) -> None:
+        self.stream = WorkflowStream()
+        self.subscriber_done: bool = False
+
+    @workflow.signal
+    async def subscriber_acknowledged_terminator(self) -> None:
+        self.subscriber_done = True
+
+    @workflow.run
+    async def run(self, input: ChatInput) -> str:
+        result = await workflow.execute_activity(
+            stream_completion,
+            input.prompt,
+            start_to_close_timeout=timedelta(minutes=5),
+        )
+        # 等待订阅者 ack 终止 `close` 事件。
+        # 超时是没有订阅者附加时的回退；
+        # 有了 ack，典型情况一旦订阅者确认就退出。
+        try:
+            await workflow.wait_condition(
+                lambda: self.subscriber_done,
+                timeout=timedelta(seconds=30),
+            )
+        except TimeoutError:
+            pass  # 没有订阅者；运行仍然正常完成。
+        return result
+```
+
+```python
+# consumer.py: 累积模型的输出并在重试时重置
+async def stream_chat(chat_id: str) -> str:
+    # 仅订阅；不需要 `async with`，因为刷新器仅为发布者运行。
+    stream = WorkflowStreamClient.create(temporal_client, workflow_id=chat_id)
+    converter = temporal_client.data_converter.payload_converter
+    output: list[str] = []
+
+    def render() -> None:
+        ...  # 显示累积的输出（终端重绘、UI 更新等）
+
+    async for item in stream.subscribe(
+        ["delta", "retry", "close"], result_type=RawValue
+    ):
+        if item.topic == "retry":
+            # 早期尝试的 deltas 已过时；丢弃我们已显示的。
+            output.clear()
+            render()
+        elif item.topic == "delta":
+            delta = converter.from_payload(item.data.payload, TextDelta)
+            output.append(delta.text)
+            render()
+        elif item.topic == "close":
+            # 确认，以便 Workflow 可以在没有睡眠的情况下返回。
+            await temporal_client.get_workflow_handle(chat_id).signal(
+                ChatWorkflow.subscriber_acknowledged_terminator
+            )
+            break
+
+    return "".join(output)
+```
+
+此形态中的一些选择是 deliberate：
+
+- Activity 是发布者，因为它拥有非确定性的 LLM 调用。Workflow 仅处理 Activity 的返回值，从不读取自己的流——请参阅 [从客户端发布](#publish-from-a-client) 了解原因。
+- Activity 在 `activity.info().attempt > 1` 时发布 `RETRY` 事件。这让 UI 适当响应失败，通常在下一个尝试的 deltas 到达之前清除累积的 deltas（请参阅 [递送语义](#delivery-semantics)）。
+- 终止使用 *ack 握手*：消费者一旦收到 `close` 事件就向 Workflow 发信号，以便 Workflow 可以在订阅者确认后立即返回。当没有订阅者附加时，`wait_condition` 超时是回退（请参阅 [关闭流](#closing-the-stream) 了解更简单的固定睡眠替代方案）。
+- `force_flush=True` 仅在第一个 delta 和 `RETRY` 哨兵上使用，那里延迟很重要。后续 deltas 按 200 毫秒 `batch_interval` 批量处理；每个 delta `force_flush=True` 会为每个令牌生成一个 Signal（请参阅 [调优](#tuning) 了解权衡）。
+
+## 另请参阅
+
+- [Workflow Streams 示例 (samples-python)](https://github.com/temporalio/samples-python/tree/main/workflow_streams)：四个可运行的场景，涵盖基本发布/订阅、重连订阅者、外部发布者和有界日志。
+- [`temporalio.contrib.workflow_streams` API 参考](https://python.temporal.io/temporalio.contrib.workflow_streams.html)。
+- [Workflow 消息传递](/develop/python/workflows/message-passing)：Workflow Streams 构建在其上的 Signals、Updates 和 Queries。
+- [有效负载转换](/develop/python/data-handling/data-conversion)：转换器和编解码器。

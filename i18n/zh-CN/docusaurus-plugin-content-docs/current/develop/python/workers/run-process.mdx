@@ -1,0 +1,89 @@
+---
+id: run-worker-process
+title: Worker 进程 - Python SDK
+description: 展示如何使用 Python SDK 运行 Worker 进程
+sidebar_label: Worker 进程
+slug: /develop/python/workers/run-worker-process
+toc_max_heading_level: 3
+tags:
+  - Python SDK
+  - Temporal SDKs
+  - Worker
+---
+
+## 运行 Worker 进程 {#run-a-dev-worker}
+
+**如何使用 Temporal Python SDK 运行 Worker 进程。**
+
+[Worker 进程](/workers#worker-process) 是执行 Workflow 函数和 Activity 函数的地方。
+
+- Worker 进程中的每个 [Worker 实例](/workers#worker-entity) 必须注册其可能执行的所有 Workflow 类型和 Activity 类型。
+- 每个 Worker 实例还必须将自己关联到一个 [任务队列](/task-queue)。
+- 轮询同一任务队列的每个 Worker 实例必须使用相同的 Workflow 类型和 Activity 类型进行注册。
+
+[Worker 实例](/workers#worker-entity) 是 Worker 进程中监听特定任务队列的组件。
+
+虽然单个 Worker 进程中可以有多个 Worker 实例，但单个 Worker 实例的 Worker 进程可能完全足够。更多信息请参阅 [Worker 调优指南](/develop/worker-performance)。
+
+Worker 实例包含 Workflow Worker 和/或 Activity Worker，它们分别推进 Workflow 执行和 Activity 执行。
+
+要开发 Worker，请使用 `Worker()` 构造函数，并将 Client、任务队列、Workflow 和 Activity 作为参数传入。以下代码示例创建了一个从任务队列轮询任务并执行 Workflow 的 Worker。创建 Worker 时，它接受 `workflows` 参数中的 Workflow 列表、`activities` 参数中的 Activity 列表，或两者同时接受。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/run_worker_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+from temporalio.client import Client
+from temporalio.worker import Worker
+# ...
+# ...
+async def main():
+    client = await Client.connect("localhost:7233")
+    worker = Worker(
+        client,
+        task_queue="your-task-queue",
+        workflows=[YourWorkflow],
+        activities=[your_activity],
+    )
+    await worker.run()
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+### 注册类型 {#register-types}
+
+**如何使用 Temporal Python SDK 注册类型。**
+
+所有监听同一任务队列名称的 Worker 必须注册以处理完全相同的 Workflow 类型和 Activity 类型。
+
+如果 Worker 轮询到它不知道的 Workflow 类型或 Activity 类型的任务，该任务将失败。但是，任务的失败不会导致关联的 Workflow 执行失败。
+
+创建 `Worker` 时，它接受 `workflows` 参数中的 Workflow 列表、`activities` 参数中的 Activity 列表，或两者同时接受。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_app/run_worker_dacx.py">
+    查看源代码
+  </a>{' '}
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+async def main():
+    client = await Client.connect("localhost:7233")
+    worker = Worker(
+        client,
+        task_queue="your-task-queue",
+        workflows=[YourWorkflow],
+        activities=[your_activity],
+    )
+    await worker.run()
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```

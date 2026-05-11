@@ -1,0 +1,129 @@
+---
+id: server-options
+title: Temporal Server 选项参考
+sidebar_label: Server 选项
+description: 通过引入 go.temporal.io/server/temporal 包将 Temporal Server 作为 Go 应用程序运行。可自定义 Config、Authorization 和 TLS 等服务器选项。
+toc_max_heading_level: 4
+keywords:
+  - reference
+  - web-ui
+tags:
+  - Reference
+---
+
+你可以通过引入服务器包 `go.temporal.io/server/temporal` 并使用它来创建和启动 Temporal Server，将 [Temporal Server](/temporal-service/temporal-server) 作为 Go 应用程序运行。
+
+Temporal Server 服务可以通过多种方式运行。
+我们建议在有限的情况下使用这种方法。
+
+```go
+s, err := temporal.NewServer()
+if err != nil {
+	log.Fatal(err)
+}
+err = s.Start()
+if err != nil{
+	log.Fatal(err)
+}
+```
+
+`NewServer()` 接受函数作为参数。
+每个函数返回一个 `ServerOption`，应用于实例。
+参数参考的源代码位于：https://github.com/temporalio/temporal/blob/main/temporal/server_option.go
+
+### WithConfig
+
+要启动 Temporal 服务器，需要配置文件。服务器在启动时自动搜索默认位置 ./config/development.yaml 中的此配置。
+如果需要使用自定义配置，你可以通过服务器的 configuration 选项指定它。
+有关配置参数和结构的详细信息，请参阅[官方配置文档](https://pkg.go.dev/go.temporal.io/server/common/config)。
+
+```go
+s, err := temporal.NewServer(
+	temporal.WithConfig(cfg),
+)
+```
+
+### WithConfigLoader
+
+从文件加载自定义配置。
+
+```go
+s, err := temporal.NewServer(
+	temporal.WithConfigLoader(configDir, env, zone),
+)
+```
+
+### ForServices
+
+设置所有有效 temporal 服务的列表。
+默认值可从 `go.temporal.io/server/temporal` 包获取。
+
+```go
+s, err := temporal.NewServer(
+	temporal.ForServices(temporal.Services),
+)
+```
+
+### InterruptOn
+
+此选项提供一个 channel，用于在该 channel 收到信号时中断服务器。
+
+- 如果未传递 `temporal.InterruptOn()`，`server.Start()` 永远不会阻塞，你需要在某处调用 `server.Stop()`。
+- 如果传递 `temporal.InterruptOn(nil)`，`server.Start()` 会无限阻塞，直到进程被终止。
+- 如果传递 `temporal.InterruptOn(temporal.InterruptCh())`，`server.Start()` 会阻塞直到你使用 Ctrl+C，然后优雅地关闭服务器。
+- 如果传递 `temporal.Interrupt(someCustomChan)`，`server.Start()` 会阻塞，直到向 `someCustomChan` 发送信号。
+
+```go
+s, err := temporal.NewServer(
+	temporal.InterruptOn(temporal.InterruptCh()),
+)
+```
+
+### WithAuthorizer
+
+设置低级 [授权机制](/self-hosted-guide/security#authorizer-plugin)，用于确定是否允许或拒绝入站 API 调用。
+
+```go
+s, err := temporal.NewServer(
+	temporal.WithAuthorizer(myAuthorizer),
+)
+```
+
+### WithTLSConfigFactory
+
+覆盖默认 TLS 配置提供程序。
+`TLSConfigProvider` 在 `go.temporal.io/server/common/rpc/encryption` 包中定义。
+
+```go
+s, err := temporal.NewServer(
+	temporal.WithTLSConfigFactory(yourTLSConfigProvider),
+)
+```
+
+### WithClaimMapper
+
+配置将角色 [映射到 `Claims`](/self-hosted-guide/security#claim-mapper) 以进行授权的机制。
+
+```go
+s, err := temporal.NewServer(
+  temporal.WithClaimMapper(func(cfg *config.Config) authorization.ClaimMapper {
+  		logger := getYourLogger() // Replace with how you retrieve or initialize your logger
+  	return authorization.NewDefaultJWTClaimMapper(
+  		authorization.NewDefaultTokenKeyProvider(cfg, logger),
+  		cfg
+  	)
+  }),
+)
+```
+
+### WithCustomMetricsReporter
+
+设置自定义 tally 指标报告器。
+
+```go
+s, err := temporal.NewServer(
+	temporal.WithCustomMetricsReporter(myReporter),
+)
+```
+
+你可以查看 [Uber tally 文档关于自定义报告器](https://github.com/uber-go/tally#report-your-metrics) 和 [Datadog `dogstatsd` 格式报告器的社区实现](https://github.com/temporalio/temporal/pull/998#issuecomment-857884983)。

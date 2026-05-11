@@ -1,0 +1,75 @@
+---
+id: nexus-patterns
+title: Nexus 模式
+sidebar_label: Nexus 模式
+description: 构建 Nexus Services 的常见模式，包括并置模式和路由器队列模式，以实现灵活的部署拓扑。
+slug: /nexus/patterns
+keywords:
+  - nexus patterns
+  - collocated pattern
+  - router queue pattern
+  - nexus task queue routing
+  - nexus deployment topology
+  - nexus worker architecture
+  - temporal nexus
+tags:
+  - Nexus
+  - Concepts
+---
+
+:::tip 支持、稳定性及依赖信息
+
+Temporal Nexus 现已面向 [Temporal Cloud](/cloud/nexus) 和 [自托管部署](/production-deployment/self-hosted-guide/nexus) 正式发布[全面可用](/evaluate/development-production-features/release-stages#general-availability)。
+
+:::
+
+构建和部署 [Nexus Services](/nexus/services) 有两种常见模式：
+- **[并置模式](#collocated-pattern)**：在与现有工作流和活动相同的 Worker 上运行。默认使用。
+- **[路由器模式](#router-queue-pattern)**：将 Nexus 路由与工作流执行分离。专用 Nexus Worker 在"路由器"任务队列上，将 Operations 路由到其他任务队列上的工作流。
+当您需要独立扩展、需要不同的 IAM 权限或希望在现有 Worker 不修改的情况下添加 Nexus 时使用。
+
+## 并置模式（默认）{#collocated-pattern}
+
+**并置模式**在与底层工作流相同的 Worker 和相同任务队列上运行 Nexus Operation 处理器。
+这是默认且最简单的部署方式。
+
+Nexus Endpoint 指向底层工作流使用的相同任务队列。
+单个 Worker 同时注册 Nexus Services 和工作流类型，因此所有内容一起运行。
+
+### 为什么从这里开始
+
+- **最简单的设置：** 一个 Worker、一个任务队列、一个部署。无需额外基础设施。
+- **热工作流启动：** 当处理器在同一 Worker 中启动工作流时，您可以使用[热工作流启动](/develop/worker-performance#eager-workflow-start)在不额外调用 Temporal Server 的情况下本地执行第一个工作流任务——同时仍记录持久状态。如果进程崩溃，工作流会在另一个 Worker 上恢复。
+- **简洁的门面：** Operations 充当稳定的契约。您可以更改底层实现（今天是 Signal，明天是工作流），而不会影响调用者。
+
+### 何时使用此模式
+
+- 开始使用 Nexus。
+- 同一团队同时拥有 Nexus Service 和底层工作流。
+- 不需要将 Nexus 路由与工作流执行分开缩放。
+- 设置简单的测试环境
+
+除非有充分理由使用下面的路由器队列模式，否则默认使用此模式。
+
+## 路由器队列模式
+
+**路由器队列模式**将 Nexus 路由与工作流执行分离。专用 Nexus Worker 在"路由器"任务队列上，将 Operations 路由到同一命名空间中其他任务队列上的工作流。
+
+### 何时使用此模式
+
+- **独立缩放：** 将 Nexus 路由与工作流执行独立缩放。
+- **专用路由层：** 单个 Nexus Worker 将请求路由到多个不同任务队列上的工作流类型。
+- **不同的 IAM 权限：** 不同任务队列后面的 Worker fleet 可能对不同的底层资源有不同的 IAM 权限。
+- **避免修改现有 Worker：** 在不更改任何现有 Worker 或工作流的情况下向命名空间添加路由器 Worker。
+
+### 工作原理
+
+1. 注册一个轮询专用"路由器"任务队列的 Nexus Worker。
+2. 将 Nexus Endpoint 的目标任务队列配置为指向此路由器任务队列。
+3. 在每个 Nexus Operation 处理器中，在工作流启动选项中指定不同的目标任务队列。
+4. 现有 Worker 继续轮询自己的任务队列并执行由路由器启动的工作流。
+
+### 生产使用
+
+自托管平台的生产使用案例：一个中央网关将请求路由到特定领域的命名空间和任务队列。
+路由器 Worker 是轻量级的——只处理路由逻辑。

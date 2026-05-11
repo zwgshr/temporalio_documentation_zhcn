@@ -1,0 +1,812 @@
+---
+id: feature-guide
+slug: /develop/java/nexus/feature-guide
+title: Temporal Nexus - Java SDK feature guide
+sidebar_label: Feature Guide
+description: 在 Java SDK 中使用 Temporal Nexus 通过 Nexus Endpoint、Nexus Service 契约和 Nexus Operations 连接 Namespace 内外 Durable Executions。
+toc_max_heading_level: 4
+keywords:
+  - temporal
+  - nexus
+  - java
+  - sdk
+tags:
+  - Nexus
+  - Java SDK
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+:::tip 支持、稳定性及依赖信息
+
+Temporal Java SDK 对 Nexus 的支持为[正式可用](/evaluate/development-production-features/release-stages#general-availability)。
+
+:::
+
+使用 [Temporal Nexus](/evaluate/nexus) 通过 Nexus Endpoint、Nexus Service 契约和 Nexus Operations 连接 Namespace 内外 Temporal 应用程序。
+
+本页面介绍如何执行以下操作：
+
+- [运行启用了 Nexus 的开发 Temporal Service](#run-the-temporal-nexus-development-server)
+- [创建调用者和处理程序 Namespace](#create-caller-handler-namespaces)
+- [创建从调用者到处理程序的路由 Nexus Endpoint](#create-nexus-endpoint)
+- [定义 Nexus Service 契约](#define-nexus-service-contract)
+- [开发 Nexus Service 和 Operation Handler](#develop-nexus-service-operation-handlers)
+- [开发使用 Nexus Service 的调用者 Workflow](#develop-caller-workflow-nexus-service)
+- [使用开发服务器跨 Namespace 进行 Nexus 调用](#nexus-calls-across-namespaces-dev-server)
+- [在 Temporal Cloud 中跨 Namespace 进行 Nexus 调用](#nexus-calls-across-namespaces-temporal-cloud)
+
+:::note
+
+本文档使用源自 [Java Nexus 示例](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/nexus)的源代码。
+
+:::
+
+## 运行启用了 Nexus 的 Temporal 开发服务器 {#run-the-temporal-nexus-development-server}
+
+前置条件：
+
+- [安装最新版本的 Temporal CLI](https://learn.temporal.io/getting_started/java/dev_environment/#set-up-a-local-temporal-service-for-development-with-temporal-cli)
+  （推荐 v1.3.0 或更高版本）
+- [安装最新版本的 Temporal Java SDK](https://learn.temporal.io/getting_started/java/dev_environment/#add-temporal-java-sdk-dependencies)
+  （推荐 v1.28.0 或更高版本）
+
+使用 Temporal Nexus 的第一步是启动启用了 Nexus 的 Temporal 服务器。
+
+```
+temporal server start-dev
+```
+
+此命令自动启动带 Web UI 的 Temporal 开发服务器，并创建 `default` Namespace。
+它使用内存数据库，因此不要将其用于实际用例。
+
+Temporal Web UI 现在应该可以在 [http://localhost:8233](http://localhost:8233) 访问，Temporal Server
+现在应该可以在 `localhost:7233` 上接受客户端连接。
+
+## 创建调用者和处理程序 Namespace {#create-caller-handler-namespaces}
+
+在设置 Nexus 端点之前，为调用者和处理程序创建独立的 Namespace。
+
+```
+temporal operator namespace create --namespace my-target-namespace
+temporal operator namespace create --namespace my-caller-namespace
+```
+
+`my-target-namespace` 将包含 Nexus Operation handler，我们将使用 `my-caller-namespace` 中的 Workflow 来
+调用该 Operation handler。我们使用不同的 namespace 来演示跨 Namespace Nexus 调用。
+
+## 创建从调用者到处理程序的路由 Nexus Endpoint {#create-nexus-endpoint}
+
+建立调用者和处理程序 Namespace 后，下一步是创建路由请求的 Nexus Endpoint。
+
+```
+temporal operator nexus endpoint create \
+  --name my-nexus-endpoint-name \
+  --target-namespace my-target-namespace \
+  --target-task-queue my-handler-task-queue
+```
+
+您也可以使用 Web UI 创建 Namespace 和 Nexus 端点。
+
+## 定义 Nexus Service 契约 {#define-nexus-service-contract}
+
+为 Nexus Service 定义清晰的契约对于顺畅的通信至关重要。
+
+在此示例中，有一个服务包描述了 Service 和 Operation 名称以及输入/输出类型
+供调用者 Workflow 使用 Nexus Endpoint。
+
+每个 [Temporal SDK 都包含并使用默认 Data Converter](https://docs.temporal.io/dataconversion)。默认
+数据转换器按以下顺序编码有效载荷：Null、Byte array、Protobuf JSON 和 JSON。在多语言
+环境中（使用多种语言和 SDK 开发 Temporal 解决方案的地方），Protobuf 和
+JSON 是常见选择。此示例使用序列化为 JSON 的 Java 类。
+
+<!--SNIPSTART samples-java-nexus-service-->
+
+[core/src/main/java/io/temporal/samples/nexus/service/NexusService.java](https://github.com/temporalio/samples-java/blob/nexus-snip-sync/core/src/main/java/io/temporal/samples/nexus/service/NexusService.java)
+
+```java
+@Service
+public interface SampleNexusService {
+  enum Language {
+    EN,
+    FR,
+    DE,
+    ES,
+    TR
+  }
+
+  class HelloInput {
+    private final String name;
+    private final Language language;
+
+    @JsonCreator(mode = JsonCreator.Mode.PROPERTIES)
+    public HelloInput(
+        @JsonProperty("name") String name, @JsonProperty("language") Language language) {
+      this.name = name;
+      this.language = language;
+    }
+
+    @JsonProperty("name")
+    public String getName() {
+      return name;
+    }
+
+    @JsonProperty("language")
+    public Language getLanguage() {
+      return language;
+    }
+  }
+
+  class HelloOutput {
+    private final String message;
+
+    @JsonCreator(mode = JsonCreator.Mode.PROPERTIES)
+    public HelloOutput(@JsonProperty("message") String message) {
+      this.message = message;
+    }
+
+    @JsonProperty("message")
+    public String getMessage() {
+      return message;
+    }
+  }
+
+  class EchoInput {
+    private final String message;
+
+    @JsonCreator(mode = JsonCreator.Mode.PROPERTIES)
+    public EchoInput(@JsonProperty("message") String message) {
+      this.message = message;
+    }
+
+    @JsonProperty("message")
+    public String getMessage() {
+      return message;
+    }
+  }
+
+  class EchoOutput {
+    private final String message;
+
+    @JsonCreator(mode = JsonCreator.Mode.PROPERTIES)
+    public EchoOutput(@JsonProperty("message") String message) {
+      this.message = message;
+    }
+
+    @JsonProperty("message")
+    public String getMessage() {
+      return message;
+    }
+  }
+
+  @Operation
+  HelloOutput hello(HelloInput input);
+
+  @Operation
+  EchoOutput echo(EchoInput input);
+}
+```
+
+<!--SNIPEND-->
+
+## 开发 Nexus Service 和 Operation Handler {#develop-nexus-service-operation-handlers}
+
+Nexus Operation handler 通常在与它们抽象的底层 Temporal 原语相同的 Worker 中定义。
+Operation handler 可以决定给定的 Nexus Operation 是同步还是异步。它们可以使用 Temporal SDK Client 调用底层
+Temporal 原语（如 Query、Signal 或 Update），或运行其他可靠代码。
+Handler 应该是可靠的，因为[断路器](/nexus/operations#circuit-breaking)在 5 次连续
+可重试错误后跳闸，阻止该 Endpoint 上调用者到该处理程序的所有 Operation。
+
+`io.temporal.nexus.*` 包有实用工具来帮助创建 Nexus Operations：
+
+- `Nexus.getOperationContext().getWorkflowClient()` \- 获取 Worker 初始化时用于
+  同步处理程序（由 Temporal 原语（如 Signals 和 Queries）支持）的 Temporal Client
+- `WorkflowRunOperation.fromWorkflowMethod` \- 将 Workflow 作为异步 Nexus Operation 运行
+
+此示例首先使用 `OperationHandler.sync` 方法展示同步 Operation handler 示例，然后展示如何创建使用 `WorkflowRunOperation.fromWorkflowMethod` 从 Nexus Operation 启动处理程序 Workflow 的异步 Operation handler。
+
+### 开发同步 Nexus Operation Handler
+
+`OperationHandler.sync` 方法用于公开简单的 RPC handler。使用
+`Nexus.getOperationContext().getWorkflowClient(ctx)` 获取用于发信号、查询和列出
+Workflow 的 Temporal Client。实现也可以进行其他调用，但处理程序应该是可靠的，以避免触发
+[断路器](/nexus/operations#circuit-breaking)。
+
+{/* SNIPSTART samples-java-nexus-handler {"selectedLines": ["1-16", "43"]} */}
+[core/src/main/java/io/temporal/samples/nexus/handler/NexusServiceImpl.java](https://github.com/temporalio/samples-java/blob/nexus-snip-sync/core/src/main/java/io/temporal/samples/nexus/handler/NexusServiceImpl.java)
+
+```java
+// To create a service implementation, annotate the class with @ServiceImpl and provide the
+// interface that the service implements. The service implementation class should have methods that
+// return OperationHandler that correspond to the operations defined in the service interface.
+@ServiceImpl(service = SampleNexusService.class)
+public class SampleNexusServiceImpl {
+  @OperationImpl
+  public OperationHandler<SampleNexusService.EchoInput, SampleNexusService.EchoOutput> echo() {
+    // OperationHandler.sync is a meant for exposing simple RPC handlers.
+    return OperationHandler.sync(
+        // The method is for making arbitrary short calls to other services or databases, or
+        // perform simple computations such as this one. Users can also access a workflow client by
+        // calling
+        // Nexus.getOperationContext().getWorkflowClient(ctx) to make arbitrary calls such as
+        // signaling, querying, or listing workflows.
+        (ctx, details, input) -> new SampleNexusService.EchoOutput(input.getMessage()));
+  }
+// ...
+}
+```
+
+{/* SNIPEND */}
+
+### 使用 Temporal Client 发送信号、查询和更新
+
+一种常见模式是从同步 handler 内部使用 Temporal Client 向 Workflow 发送信号、查询或更新。您
+也可以使用 Signal-With-Start 或 Update-With-Start 来确保 Workflow 已启动并向其发送信号或更新。
+所有调用必须在 [Nexus 请求超时](/cloud/limits#nexus-operation-request-timeout) 内完成。更新
+应该是短命的以保持在此截止日期内。
+
+[nexus_messaging](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/nexusmessaging) 示例展示如何创建使用同步操作发送更新和查询的 Nexus Service。
+
+使用下面的 Nexus 库获取初始化 Worker 时附带的 Client。在此示例中，Workflow Id 派生自客户端 Id，使用 "getWorkflowId" 方法。这将给定的客户端 Id（在这种情况下，客户端传入用户 Id）转换为其生成的 Workflow Id。
+这样客户端只需要它关心的标识符。
+
+[nexusmessaging/callerpattern/handler/NexusGreetingServiceImpl.java](https://github.com/temporalio/samples-java/blob/main/core/src/main/java/io/temporal/samples/nexusmessaging/callerpattern/handler/NexusGreetingServiceImpl.java)
+```java
+static final String WORKFLOW_ID_PREFIX = "GreetingWorkflow_for_";
+
+  public static String getWorkflowId(String userId) {
+    return WORKFLOW_ID_PREFIX + userId;
+  }
+
+  private GreetingWorkflow getWorkflowStub(String userId) {
+    return Nexus.getOperationContext()
+        .getWorkflowClient()
+        .newWorkflowStub(GreetingWorkflow.class, getWorkflowId(userId));
+  }
+    ...
+```
+
+示例代码中有两个通过 Nexus 传递消息的示例，[调用者模式](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/nexusmessaging/callerpattern/)和[按需模式](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/nexusmessaging/ondemandpattern/)。
+调用者模式展示如何向现有 Workflow 发送消息，而按需模式展示如何通过 Nexus 启动 Workflow 然后向其发送信号。
+
+### 开发异步 Nexus Operation Handler 以启动 Workflow
+
+使用 `WorkflowRunOperation.fromWorkflowMethod` 方法，这是将 Workflow 公开为操作的最简单方法。
+
+<!--SNIPSTART samples-java-nexus-handler {"selectedLines": ["1-5", "18-40"]}-->
+
+[core/src/main/java/io/temporal/samples/nexus/handler/NexusServiceImpl.java](https://github.com/temporalio/samples-java/blob/nexus-snip-sync/core/src/main/java/io/temporal/samples/nexus/handler/NexusServiceImpl.java)
+
+```java
+// To create a service implementation, annotate the class with @ServiceImpl and provide the
+// interface that the service implements. The service implementation class should have methods that
+// return OperationHandler that correspond to the operations defined in the service interface.
+@ServiceImpl(service = SampleNexusService.class)
+public class SampleNexusServiceImpl {
+// ...
+  @OperationImpl
+  public OperationHandler<SampleNexusService.HelloInput, SampleNexusService.HelloOutput> hello() {
+    // Use the WorkflowRunOperation.fromWorkflowMethod constructor, which is the easiest
+    // way to expose a workflow as an operation. To expose a workflow with a different input
+    // parameters then the operation or from an untyped stub, use the
+    // WorkflowRunOperation.fromWorkflowHandler constructor and the appropriate constructor method
+    // on WorkflowHandle.
+    return WorkflowRunOperation.fromWorkflowMethod(
+        (ctx, details, input) ->
+            Nexus.getOperationContext()
+                    .getWorkflowClient()
+                    .newWorkflowStub(
+                        HelloHandlerWorkflow.class,
+                        // Workflow IDs should typically be business meaningful IDs and are used to
+                        // dedupe workflow starts.
+                        // For this example, we're using the request ID allocated by Temporal when
+                        // the
+                        // caller workflow schedules
+                        // the operation, this ID is guaranteed to be stable across retries of this
+                        // operation.
+                        //
+                        // Task queue defaults to the task queue this operation is handled on.
+                        WorkflowOptions.newBuilder().setWorkflowId(details.getRequestId()).build())
+```
+
+<!--SNIPEND-->
+
+Workflow Id 通常应该是业务有意义的 Id，用于去重 Workflow 启动。通常，Id
+应该作为 Nexus Service 契约的一部分在 Operation 输入中传递。
+
+:::tip 资源
+
+使用 Use-Existing 的 Conflict-Policy [将多个 Nexus 调用者附加到处理程序 Workflow](/nexus/operations#attaching-multiple-nexus-callers)。
+
+:::
+
+#### 将 Nexus Operation 输入映射到多个 Workflow 参数
+
+Nexus Operation 只能接受一个输入参数。如果您想让 Nexus Operation 启动一个带有多个参数的 Workflow，请使用 `WorkflowRunOperation.fromWorkflowHandle` 方法。
+
+<!--SNIPSTART samples-java-nexus-handler-multiargs-->
+
+[core/src/main/java/io/temporal/samples/nexusmultipleargs/handler/NexusServiceImpl.java](https://github.com/temporalio/samples-java/blob/nexus-snip-sync/core/src/main/java/io/temporal/samples/nexusmultipleargs/handler/NexusServiceImpl.java)
+
+```java
+// To create a service implementation, annotate the class with @ServiceImpl and provide the
+// interface that the service implements. The service implementation class should have methods that
+// return OperationHandler that correspond to the operations defined in the service interface.
+@ServiceImpl(service = SampleNexusService.class)
+public class SampleNexusServiceImpl {
+  @OperationImpl
+  public OperationHandler<SampleNexusService.EchoInput, SampleNexusService.EchoOutput> echo() {
+    // OperationHandler.sync is a meant for exposing simple RPC handlers.
+    return OperationHandler.sync(
+        // The method is for making arbitrary short calls to other services or databases, or
+        // perform simple computations such as this one. Users can also access a workflow client by
+        // calling
+        // Nexus.getOperationContext().getWorkflowClient(ctx) to make arbitrary calls such as
+        // signaling, querying, or listing workflows.
+        (ctx, details, input) -> new SampleNexusService.EchoOutput(input.getMessage()));
+  }
+
+  @OperationImpl
+  public OperationHandler<SampleNexusService.HelloInput, SampleNexusService.HelloOutput> hello() {
+    // If the operation input parameters are different from the workflow input parameters,
+    // use the WorkflowRunOperation.fromWorkflowHandler constructor and the appropriate constructor
+    // method on WorkflowHandle to map the Nexus input to the workflow parameters.
+    return WorkflowRunOperation.fromWorkflowHandle(
+        (ctx, details, input) ->
+            WorkflowHandle.fromWorkflowMethod(
+                Nexus.getOperationContext()
+                        .getWorkflowClient()
+                        .newWorkflowStub(
+                            HelloHandlerWorkflow.class,
+                            // Workflow IDs should typically be business meaningful IDs and are used
+                            // to
+                            // dedupe workflow starts.
+                            // For this example, we're using the request ID allocated by Temporal
+                            // when
+                            // the
+                            // caller workflow schedules
+                            // the operation, this ID is guaranteed to be stable across retries of
+                            // this
+                            // operation.
+                            //
+                            // Task queue defaults to the task queue this operation is handled on.
+                            WorkflowOptions.newBuilder()
+                                .setWorkflowId(details.getRequestId())
+                                .build())
+                    ::hello,
+                input.getName(),
+                input.getLanguage()));
+  }
+}
+```
+
+<!--SNIPEND-->
+
+### 在 Worker 中注册 Nexus Service {#register-nexus-service-in-worker}
+
+开发了异步 Nexus Operation handler 以启动 Workflow 后，下一步是在 Worker 中注册 Nexus Service。
+
+<!--SNIPSTART samples-java-nexus-handler-worker-->
+
+[core/src/main/java/io/temporal/samples/nexus/handler/HandlerWorker.java](https://github.com/temporalio/samples-java/blob/nexus-snip-sync/core/src/main/java/io/temporal/samples/nexus/handler/HandlerWorker.java)
+
+```java
+package io.temporal.samples.nexus.handler;
+
+import io.temporal.client.WorkflowClient;
+import io.temporal.samples.nexus.options.ClientOptions;
+import io.temporal.worker.Worker;
+import io.temporal.worker.WorkerFactory;
+
+public class HandlerWorker {
+  public static final String DEFAULT_TASK_QUEUE_NAME = "my-handler-task-queue";
+
+  public static void main(String[] args) {
+    WorkflowClient client = ClientOptions.getWorkflowClient(args);
+
+    WorkerFactory factory = WorkerFactory.newInstance(client);
+
+    Worker worker = factory.newWorker(DEFAULT_TASK_QUEUE_NAME);
+    worker.registerWorkflowImplementationTypes(HelloHandlerWorkflowImpl.class);
+    worker.registerNexusServiceImplementation(new SampleNexusServiceImpl());
+
+    factory.start();
+  }
+}
+```
+
+<!--SNIPEND-->
+
+## 开发使用 Nexus Service 的调用者 Workflow {#develop-caller-workflow-nexus-service}
+
+导入服务 API 包，其中包含必要的服务和操作名称以及输入/输出类型以从调用者 Workflow 执行 Nexus Operation：
+
+<!--SNIPSTART samples-java-nexus-caller-echo-workflow-->
+
+[core/src/main/java/io/temporal/samples/nexus/caller/EchoCallerWorkflowImpl.java](https://github.com/temporalio/samples-java/blob/nexus-snip-sync/core/src/main/java/io/temporal/samples/nexus/caller/EchoCallerWorkflowImpl.java)
+
+```java
+package io.temporal.samples.nexus.caller;
+
+import io.temporal.samples.nexus.service.SampleNexusService;
+import io.temporal.workflow.NexusOperationOptions;
+import io.temporal.workflow.NexusServiceOptions;
+import io.temporal.workflow.Workflow;
+import java.time.Duration;
+
+public class EchoCallerWorkflowImpl implements EchoCallerWorkflow {
+  SampleNexusService sampleNexusService =
+      Workflow.newNexusServiceStub(
+          SampleNexusService.class,
+          NexusServiceOptions.newBuilder()
+              .setOperationOptions(
+                  NexusOperationOptions.newBuilder()
+                      .setScheduleToCloseTimeout(Duration.ofSeconds(10))
+                      .build())
+              .build());
+
+  @Override
+  public String echo(String message) {
+    return sampleNexusService.echo(new SampleNexusService.EchoInput(message)).getMessage();
+  }
+}
+```
+
+<!--SNIPEND-->
+
+<!--SNIPSTART samples-java-nexus-caller-hello-workflow-->
+
+[core/src/main/java/io/temporal/samples/nexus/caller/HelloCallerWorkflowImpl.java](https://github.com/temporalio/samples-java/blob/nexus-snip-sync/core/src/main/java/io/temporal/samples/nexus/caller/HelloCallerWorkflowImpl.java)
+
+```java
+package io.temporal.samples.nexus.caller;
+
+import io.temporal.samples.nexus.service.SampleNexusService;
+import io.temporal.workflow.NexusOperationHandle;
+import io.temporal.workflow.NexusOperationOptions;
+import io.temporal.workflow.NexusServiceOptions;
+import io.temporal.workflow.Workflow;
+import java.time.Duration;
+
+public class HelloCallerWorkflowImpl implements HelloCallerWorkflow {
+  SampleNexusService sampleNexusService =
+      Workflow.newNexusServiceStub(
+          SampleNexusService.class,
+          NexusServiceOptions.newBuilder()
+              .setOperationOptions(
+                  NexusOperationOptions.newBuilder()
+                      .setScheduleToCloseTimeout(Duration.ofSeconds(10))
+                      .build())
+              .build());
+
+  @Override
+  public String hello(String message, SampleNexusService.Language language) {
+    NexusOperationHandle<SampleNexusService.HelloOutput> handle =
+        Workflow.startNexusOperation(
+            sampleNexusService::hello, new SampleNexusService.HelloInput(message, language));
+    // Optionally wait for the operation to be started. NexusOperationExecution will contain the
+    // operation token in case this operation is asynchronous.
+    handle.getExecution().get();
+    return handle.getResult().get().getMessage();
+  }
+```
+
+<!--SNIPEND-->
+
+### 在 Worker 中注册调用者 Workflow {#register-caller-workflow-in-worker}
+
+开发调用者 Workflow 后，下一步是将其注册到 Worker。
+
+<!--SNIPSTART samples-java-nexus-caller-worker-->
+
+[core/src/main/java/io/temporal/samples/nexus/caller/CallerWorker.java](https://github.com/temporalio/samples-java/blob/nexus-snip-sync/core/src/main/java/io/temporal/samples/nexus/caller/CallerWorker.java)
+
+```java
+package io.temporal.samples.nexus.caller;
+
+import io.temporal.client.WorkflowClient;
+import io.temporal.samples.nexus.options.ClientOptions;
+import io.temporal.worker.Worker;
+import io.temporal.worker.WorkerFactory;
+import io.temporal.worker.WorkflowImplementationOptions;
+import io.temporal.workflow.NexusServiceOptions;
+import java.util.Collections;
+
+public class CallerWorker {
+  public static final String DEFAULT_TASK_QUEUE_NAME = "my-caller-workflow-task-queue";
+
+  public static void main(String[] args) {
+    WorkflowClient client = ClientOptions.getWorkflowClient(args);
+
+    WorkerFactory factory = WorkerFactory.newInstance(client);
+
+    Worker worker = factory.newWorker(DEFAULT_TASK_QUEUE_NAME);
+    worker.registerWorkflowImplementationTypes(
+        WorkflowImplementationOptions.newBuilder()
+            .setNexusServiceOptions(
+                Collections.singletonMap(
+                    "SampleNexusService",
+                    NexusServiceOptions.newBuilder().setEndpoint("my-nexus-endpoint-name").build()))
+            .build(),
+        EchoCallerWorkflowImpl.class,
+        HelloCallerWorkflowImpl.class);
+
+    factory.start();
+  }
+}
+```
+
+<!--SNIPEND-->
+
+### 开发启动调用者 Workflow 的启动器
+
+要启动调用者 Workflow，请使用启动器程序。
+
+<!--SNIPSTART samples-java-nexus-caller-starter-->
+
+[core/src/main/java/io/temporal/samples/nexus/caller/CallerStarter.java](https://github.com/temporalio/samples-java/blob/nexus-snip-sync/core/src/main/java/io/temporal/samples/nexus/caller/CallerStarter.java)
+
+```java
+package io.temporal.samples.nexus.caller;
+
+import io.temporal.api.common.v1.WorkflowExecution;
+import io.temporal.client.WorkflowClient;
+import io.temporal.client.WorkflowOptions;
+import io.temporal.samples.nexus.options.ClientOptions;
+import io.temporal.samples.nexus.service.SampleNexusService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class CallerStarter {
+  private static final Logger logger = LoggerFactory.getLogger(CallerStarter.class);
+
+  public static void main(String[] args) {
+    WorkflowClient client = ClientOptions.getWorkflowClient(args);
+
+    WorkflowOptions workflowOptions =
+        WorkflowOptions.newBuilder().setTaskQueue(CallerWorker.DEFAULT_TASK_QUEUE_NAME).build();
+    EchoCallerWorkflow echoWorkflow =
+        client.newWorkflowStub(EchoCallerWorkflow.class, workflowOptions);
+    WorkflowExecution execution = WorkflowClient.start(echoWorkflow::echo, "Nexus Echo 👋");
+    logger.info(
+        "Started EchoCallerWorkflow workflowId: {} runId: {}",
+        execution.getWorkflowId(),
+        execution.getRunId());
+    logger.info("Workflow result: {}", echoWorkflow.echo("Nexus Echo 👋"));
+    HelloCallerWorkflow helloWorkflow =
+        client.newWorkflowStub(HelloCallerWorkflow.class, workflowOptions);
+    execution = WorkflowClient.start(helloWorkflow::hello, "Nexus", SampleNexusService.Language.EN);
+    logger.info(
+        "Started HelloCallerWorkflow workflowId: {} runId: {}",
+        execution.getWorkflowId(),
+        execution.getRunId());
+    logger.info("Workflow result: {}", helloWorkflow.hello("Nexus", SampleNexusService.Language.ES));
+  }
+}
+```
+
+<!--SNIPEND-->
+
+## 使用开发服务器跨 Namespace 进行 Nexus 调用 {#nexus-calls-across-namespaces-dev-server}
+
+按照以下步骤运行 Nexus 处理程序 Worker、Nexus 调用者 Worker 和启动器应用程序。
+
+### 运行连接到本地开发服务器的 Worker
+
+运行 Nexus 处理程序 Worker：
+
+```bash
+./gradlew -q execute -PmainClass=io.temporal.samples.nexus.handler.HandlerWorker \
+    --args="-target-host localhost:7233 -namespace my-target-namespace"
+```
+
+在另一个终端窗口中，运行 Nexus 调用者 Worker：
+
+```bash
+./gradlew -q execute -PmainClass=io.temporal.samples.nexus.caller.CallerWorker \
+    --args="-target-host localhost:7233 -namespace my-caller-namespace"
+```
+
+### 启动调用者 Workflow
+
+Worker 运行后，本地开发过程的最后一步是启动调用者 Workflow。
+
+运行启动器：
+
+```bash
+./gradlew -q execute -PmainClass=io.temporal.samples.nexus.caller.CallerStarter \
+    --args="-target-host localhost:7233 -namespace my-caller-namespace"
+```
+
+这将产生：
+
+```
+[main] INFO  i.t.s.nexus.caller.CallerStarter - Started workflow workflowId: 9b3de8ba-28ae-42fb-8087-bdedf4cecd39 runId: 404a2529-764d-4d1d-9de5-8a9475e40fba
+[main] INFO  i.t.s.nexus.caller.CallerStarter - Workflow result: Nexus Echo 👋
+[main] INFO  i.t.s.nexus.caller.CallerStarter - Started workflow workflowId: 9cb29897-356a-4714-87b7-aa2f00784a46 runId: 7e71e62a-db50-49da-b081-24b61016a0fc
+[main] INFO  i.t.s.nexus.caller.CallerStarter - Workflow result: ¡Hola! Nexus 👋
+```
+
+### 取消 Nexus Operation {#canceling-a-nexus-operation}
+
+要从 Workflow 内取消 Nexus Operation，请使用 `Workflow.newCancellationScope` API 创建 `CancellationScope`。`Workflow.newCancellationScope` 接受 `Runnable`。在此可运行对象中启动的任何 SDK 方法（如 Nexus 操作）都将与此范围关联。`Workflow.newCancellationScope` 返回一个新范围，当调用 `cancel()` 方法时，会取消该上下文和在该范围内启动的任何 SDK 方法。
+`Workflow.startNexusOperation` 返回的 promise 在操作完成时解析，无论操作是成功、失败、超时还是取消。
+
+在 Nexus 中，只能取消异步操作，因为取消是使用操作令牌发送的。备份操作的 Workflow 或
+其他资源可以选择忽略取消请求。如果被忽略，操作可能会进入终止状态。
+
+启动 Nexus 操作时，调用者可以指定不同的取消类型来控制调用者对取消的反应：
+
+- `ABANDON` - 不请求取消操作。
+- `TRY_CANCEL` - 发起取消请求并立即向调用者报告取消。请注意，如果调用者在传递完成之前退出，此类型不保证取消被传递到操作处理程序。
+- `WAIT_REQUESTED` - 请求取消操作并等待确认请求已被接收。不等待实际取消。
+- `WAIT_COMPLETED` - 等待操作完成。操作可能会或不会以取消状态完成。
+
+默认值为 `WAIT_COMPLETED`。用户可以在 `NexusServiceOptions` 上调用 `.setCancellationType()` 来设置不同的选项。
+
+一旦调用者 Workflow 完成，调用者的 Nexus 机制会停止尝试取消尚未取消的操作，让它们运行完成。
+
+在某些用例中让操作运行是可以的。为了确保取消被传递，请在退出 Workflow 之前等待所有待处理操作传递其取消请求。
+
+请参阅
+[Nexus 取消示例](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/nexuscancellation) 作为参考。
+
+## 在 Temporal Cloud 中跨 Namespace 进行 Nexus 调用 {#nexus-calls-across-namespaces-temporal-cloud}
+
+本节假设您已经熟悉[如何将 Worker 连接到 Temporal Cloud](/develop/java/client/temporal-client#start-workflow-execution)。本节使用相同的[源代码](https://github.com/temporalio/samples-go/tree/main/nexus)，但 `tcld` CLI 将用于创建 Namespace 和 Nexus Endpoint，mTLS 客户端证书将用于安全地将调用者和处理程序 Worker 连接到各自的 Temporal Cloud Namespace。
+
+### 安装最新版本的 `tcld` CLI 并生成证书
+
+要安装最新版本的 `tcld` CLI，请运行以下命令（在 MacOS 上）：
+
+```
+brew install temporalio/brew/tcld
+```
+
+如果您还没有证书，可以使用以下命令为 mTLS Worker 身份验证生成证书：
+
+```
+tcld gen ca --org $YOUR_ORG_NAME --validity-period 1y --ca-cert ca.pem --ca-key ca.key
+```
+
+这些证书将有效期为一年。
+
+### 创建调用者和处理程序 Namespace
+
+在部署到 Temporal Cloud 之前，确保为调用者和处理程序创建适当的 Namespace。
+如果您已经有这些 Namespace，则不需要执行此操作。
+
+```
+tcld login
+
+tcld namespace create \
+	--namespace <your-caller-namespace> \
+	--cloud-provider aws \
+	--region us-west-2 \
+	--ca-certificate-file 'path/to/your/ca.pem' \
+	--retention-days 1
+
+tcld namespace create \
+	--namespace <your-target-namespace> \
+	--cloud-provider aws \
+	--region us-west-2 \
+	--ca-certificate-file 'path/to/your/ca.pem' \
+	--retention-days 1
+```
+
+或者，您可以通过 UI 创建 Namespace：
+[https://cloud.temporal.io/Namespaces](https://cloud.temporal.io/Namespaces)。
+
+### 创建从调用者到处理程序的路由 Nexus Endpoint
+
+要创建 Nexus Endpoint，您必须具有 Developer 账户角色或更高角色，并在
+`--target-namespace` 上具有 NamespaceAdmin 权限。
+
+```
+tcld nexus endpoint create \
+  --name <my-nexus-endpoint-name> \
+  --target-task-queue my-handler-task-queue \
+  --target-namespace <my-target-namespace.account> \
+  --allow-namespace <my-caller-namespace.account> \
+  --description-file ./core/src/main/java/io/temporal/samples/nexus/service/description.md
+```
+
+`--allow-namespace` 用于构建调用者 Namespace 允许列表，这些调用者可以使用 Nexus Endpoint，如
+运行时访问控制中所述。
+
+或者，您可以通过 UI 创建 Nexus Endpoint：
+[https://cloud.temporal.io/nexus](https://cloud.temporal.io/nexus)。
+
+### 运行连接到 Temporal Cloud 的 Worker
+
+运行处理程序 Worker：
+
+```
+./gradlew -q execute -PmainClass=io.temporal.samples.nexus.handler.HandlerWorker \
+  --args="-target-host <your-target-namespace.account>.tmprl.cloud:7233 \
+  -namespace <your-target-namespace.account> \
+  -client-cert 'path/to/your/ca.pem' \
+  -client-key 'path/to/your/ca.key'"
+```
+
+运行调用者 Worker：
+
+```
+./gradlew -q execute -PmainClass=io.temporal.samples.nexus.caller.CallerWorker \
+  --args="-target-host <your-caller-namespace.account>.tmprl.cloud:7233 \
+  -namespace <your-caller-namespace.account> \
+  -client-cert 'path/to/your/ca.pem' \
+  -client-key 'path/to/your/ca.key'"
+```
+
+### 启动调用者 Workflow
+
+```
+./gradlew -q execute -PmainClass=io.temporal.samples.nexus.caller.CallerStarter \
+  --args="-target-host <your-caller-namespace.account>.tmprl.cloud:7233 \
+  -namespace <your-caller-namespace.account> \
+  -client-cert 'path/to/your/ca.pem' \
+  -client-key 'path/to/your/ca.key'"
+```
+
+这将产生：
+
+```
+[main] INFO  i.t.s.nexus.caller.CallerStarter - Started workflow workflowId: 9b3de8ba-28ae-42fb-8087-bdedf4cecd39 runId: 404a2529-764d-4d1d-9de5-8a9475e40fba
+[main] INFO  i.t.s.nexus.caller.CallerStarter - Workflow result: Nexus Echo 👋
+[main] INFO  i.t.s.nexus.caller.CallerStarter - Started workflow workflowId: 9cb29897-356a-4714-87b7-aa2f00784a46 runId: 7e71e62a-db50-49da-b081-24b61016a0fc
+[main] INFO  i.t.s.nexus.caller.CallerStarter - Workflow result: ¡Hola! Nexus 👋
+```
+
+## 可观测性
+
+### Web UI
+
+同步 Nexus Operation 在调用者 Workflow 中显示如下，其历史记录中仅包含 `NexusOperationScheduled` 和
+`NexusOperationCompleted` 事件：
+
+<CaptionedImage src="/img/cloud/nexus/go-sdk-observability-sync.png" title="Observability Sync" />
+
+异步 Nexus Operation 在调用者 Workflow 中显示如下，其历史记录中包含 `NexusOperationScheduled`、
+`NexusOperationStarted` 和 `NexusOperationCompleted`：
+
+<CaptionedImage src="/img/cloud/nexus/go-sdk-observability-async.png" title="Observability Async" />
+
+### Temporal CLI
+
+使用 `workflow describe` 命令显示调用者 Workflow 中的待处理 Nexus Operations 以及处理程序 Workflow 上的任何附加回调：
+
+```
+temporal workflow describe -w <ID>
+```
+
+Nexus 事件包含在调用者的 Workflow 历史中：
+
+```
+temporal workflow show -w <ID>
+```
+
+对于**异步 Nexus Operations**，以下内容会在调用者历史中报告：
+
+- `NexusOperationScheduled`
+- `NexusOperationStarted`
+- `NexusOperationCompleted`
+
+对于**同步 Nexus Operations**，以下内容会在调用者历史中报告：
+
+- `NexusOperationScheduled`
+- `NexusOperationCompleted`
+
+:::note
+
+`NexusOperationStarted` 不会在同步操作的调用者历史中报告。
+
+:::
+
+## 了解更多
+
+- 阅读 [Temporal Nexus 功能](/evaluate/nexus)的高级描述并观看
+  [Nexus 主题演讲和演示](https://youtu.be/qqc2vsv1mrU?feature=shared&t=2082)。
+- 在 [Nexus 深度探讨讲座](https://www.youtube.com/watch?v=izR9dQ_eIe4)和
+  [百科全书](/nexus)中了解 Nexus 的工作原理。
+- 使用 [Temporal Cloud](/cloud/nexus) 在生产中部署 Nexus Endpoints。

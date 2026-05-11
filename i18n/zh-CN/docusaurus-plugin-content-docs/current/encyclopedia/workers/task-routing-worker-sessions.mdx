@@ -1,0 +1,99 @@
+---
+id: task-routing-worker-sessions
+title: 任务路由和 Worker 会话
+sidebar_label: 任务路由和 Worker 会话
+description: 了解路由任务和 Worker 会话。
+slug: /task-routing
+toc_max_heading_level: 4
+keywords:
+  - task routing
+  - sticky execution
+tags:
+  - Workers
+  - Task Queues
+---
+
+本页面涵盖以下内容：
+
+- [任务路由](#task-routing)
+- [Worker 会话](#worker-session)
+
+## 什么是任务路由？ {#task-routing}
+
+任务路由简单来说就是将任务队列与一个或多个 Worker 配对，主要用于 Activity 任务执行。
+
+这也可以意味着使用多个任务队列，每个任务队列与一个 Worker Process 配对。
+
+任务路由有许多适用的用例。
+
+某些 SDK 提供了 [Session API](#worker-session)，它提供了一种直接的方法来确保 Activity 任务使用相同的 Worker 执行，而无需您手动指定任务队列名称。
+它还包括并发会话限制和 Worker 失败检测等功能。
+
+### 流量控制
+
+从任务队列消费的 Worker 仅在有可用容量时请求 Activity 任务，因此绝不会因请求峰值而超载。
+如果 Activity 任务的创建速度快于 Worker 处理它们的速度，它们会在任务队列中积压。
+
+### 节流
+
+每个 Worker 轮询和处理 Activity 任务的速率是按 Worker 可配置的。
+即使有备用容量，Worker 也不会超过此速率。
+还支持全局任务队列速率限制。
+此限制适用于给定任务队列的所有 Worker。
+它经常用于限制 Activity 调用到的下游服务的负载。
+
+### 特定环境
+
+在某些情况下，您可能需要在专用环境中执行 Activity。
+要将 Activity 任务发送到此环境，请使用专用任务队列。
+
+#### 将 Activity 任务路由到特定主机
+
+在某些用例中，例如文件处理或机器学习模型训练，Activity 任务必须路由到特定的 Worker Process 或 Worker Entity。
+
+例如，假设您有一个包含以下三个独立 Activity 的 Workflow：
+
+- 下载文件。
+- 以某种方式处理文件。
+- 将文件上传到另一个位置。
+
+第一个 Activity（下载文件）可以在任何主机上的任何 Worker 上执行。
+但是，第二个和第三个 Activity 必须在与第一个 Activity 下载文件的主机上运行的 Worker 执行。
+
+在现实场景中，您可能有许多 Worker Process 扩展在许多主机上。
+您需要开发 Temporal Application 以在需要时将任务路由到特定的 Worker Process。
+
+代码示例：
+
+- [Go 文件处理示例](https://github.com/temporalio/samples-go/tree/main/fileprocessing)
+- [Java 文件处理示例](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/fileprocessing)
+- [PHP 文件处理示例](https://github.com/temporalio/samples-php/tree/master/app/src/FileProcessing)
+
+#### 将 Activity 任务路由到特定进程
+
+某些 Activity 加载大型数据集并将其缓存在进程。
+依赖这些数据集的 Activity 应该被路由到同一进程。
+
+在这种情况下，每个参与的 Worker Process 会有一个单独的任务队列。
+
+#### 具有不同能力的 Worker
+
+某些 Worker 可能存在于 GPU 机器与非 GPU 机器上。
+在这种情况下，每种类型的机器都有自己的任务队列，Workflow 可以选择一个发送 Activity 任务。
+
+### 多个优先级
+
+如果您的用例涉及多个优先级，您可以每个优先级创建一个任务队列，每个优先级一个 Worker 池。
+
+### 版本控制
+
+任务路由是版本化代码的最简单方式。
+
+如果您有新的向后不兼容的 Activity 定义，请开始使用不同的任务队列。
+
+## 什么是 Worker 会话？ {#worker-session}
+
+Worker 会话是某些 SDK 提供的一项功能，它为 [任务路由](#task-routing) 提供了一个直接的 API，以确保 Activity 任务使用相同的 Worker 执行，而无需您手动指定任务队列名称。
+它还包括并发会话限制和 Worker 失败检测等功能。
+
+- [如何使用 Worker 会话](/develop/go/workers/sessions)

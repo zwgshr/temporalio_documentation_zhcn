@@ -1,0 +1,30 @@
+{
+  "logo.alt": {
+    "message": "Temporal 标志",
+    "description": "The alt text of navbar logo"
+  },
+  "item.label.Home": {
+    "message": "首页",
+    "description": "Navbar item with label Home"
+  },
+  "item.label.Courses": {
+    "message": "课程",
+    "description": "Navbar item with label Courses"
+  },
+  "item.label.SDKs": {
+    "message": "SDK 开发套件",
+    "description": "Navbar item with label SDKs"
+  },
+  "item.label.AI Cookbook": {
+    "message": "AI Cookbook",
+    "description": "Navbar item with label AI Cookbook"
+  },
+  "item.label.Code Exchange": {
+    "message": "代码广场",
+    "description": "Navbar item with label Code Exchange"
+  },
+  "item.label.Temporal Cloud": {
+    "message": "Temporal Cloud",
+    "description": "Navbar item with label Temporal Cloud"
+  }
+}

@@ -1,0 +1,141 @@
+---
+id: enriching-ui
+title: Enriching the user interface - TypeScript SDK
+sidebar_label: 丰富 UI 内容
+description: 使用 TypeScript SDK 向 Temporal UI 中的工作流和事件添加上下文信息。
+toc_max_heading_level: 3
+keywords:
+  - ui enrichment
+  - workflow context
+  - static summary
+  - static details
+  - activity summary
+  - timer summary
+tags:
+  - UI Enrichment
+  - TypeScript SDK
+  - Temporal SDKs
+---
+
+Temporal 支持使用元数据向工作流和事件添加上下文。
+这有助于用户识别和理解工作流及其操作。
+
+## 为工作流添加摘要和详情
+
+### 启动工作流
+
+启动工作流时，您可以提供静态摘要和详情，以帮助在 UI 中识别工作流：
+
+```typescript
+import { Client } from '@temporalio/client';
+
+const client = new Client();
+
+// 使用静态摘要和详情启动工作流
+const handle = await client.workflow.start(yourWorkflow, {
+  args: ['workflow input'],
+  taskQueue: 'your-task-queue',
+  workflowId: 'your-workflow-id',
+  staticSummary: 'Order processing for customer #12345',
+  staticDetails: 'Processing premium order with expedited shipping'
+});
+```
+
+`staticSummary` 是单行描述，出现在工作流列表视图中，限制为 200 字节。
+`staticDetails` 可以是多行的，提供更全面的信息，显示在工作流详情视图中，更大限制为 20K 字节。
+
+输入格式为标准 Markdown，不包括图片、HTML 和脚本。
+
+您也可以使用 `execute` 方法和相同的参数：
+
+```typescript
+const result = await client.workflow.execute(yourWorkflow, {
+  args: ['workflow input'],
+  taskQueue: 'your-task-queue',
+  workflowId: 'your-workflow-id',
+  staticSummary: 'Order processing for customer #12345',
+  staticDetails: 'Processing premium order with expedited shipping'
+});
+```
+
+### 在工作流内部
+
+在工作流内部，您可以获取和设置当前工作流详情。
+与启动时设置的静态摘要/详情不同，此值可以在工作流生命周期内更新。
+当前工作流详情也采用 Markdown 格式（不包括图片、HTML 和脚本），可以跨越多行。
+
+```typescript
+import { getCurrentDetails, setCurrentDetails } from '@temporalio/workflow';
+
+export async function yourWorkflow(input: string): Promise<string> {
+  // 获取当前详情
+  const currentDetails = getCurrentDetails();
+  console.log(`Current details: ${currentDetails}`);
+  
+  // 设置/更新当前详情
+  setCurrentDetails('Updated workflow details with new status');
+  
+  return 'Workflow completed';
+}
+```
+
+### 为活动和计时器添加摘要
+
+您可以通过在调用活动时使用 `executeWithOptions` 来附加摘要：
+
+```typescript
+import { proxyActivities } from '@temporalio/workflow';
+import type * as activities from './activities';
+
+const { yourActivity } = proxyActivities<typeof activities>({
+  startToCloseTimeout: '10 seconds'
+});
+
+export async function yourWorkflow(input: string): Promise<string> {
+  // 使用 executeWithOptions 执行带摘要的活动
+  const result = await yourActivity.executeWithOptions(
+    {
+      staticSummary: 'Processing user data'
+    },
+    [input] // 注意：参数必须作为数组传递
+  );
+  
+  return result;
+}
+```
+
+同样，您可以向工作流内的计时器附加摘要：
+
+```typescript
+import { sleep } from '@temporalio/workflow';
+
+export async function yourWorkflow(input: string): Promise<string> {
+  // 创建带摘要的计时器
+  await sleep('5 minutes', { summary: 'Waiting for payment confirmation' });
+  
+  return 'Timer completed';
+}
+```
+
+`summary` 的输入格式为字符串，限制为 200 字节。
+
+## 在 UI 中查看摘要和详情
+
+一旦您为工作流、活动和计时器添加了摘要和详情，即可在 Temporal Web UI 中查看这些丰富的信息。
+导航到工作流的详情页面，可以看到元数据显示在两个关键位置：
+
+### 工作流概览部分
+
+在工作流详情页面的顶部，您可以找到工作流级别的元数据：
+
+- **摘要和详情** - 显示启动工作流时设置的静态摘要和静态详情
+- **当前详情** - 显示可在工作流执行期间更新的动态详情
+
+所有工作流详情都支持标准 Markdown 格式（不包括图片、HTML 和脚本），允许您创建丰富的结构化信息显示。
+
+### 事件历史
+
+工作流事件历史中的各个事件在可用时显示其关联的摘要。
+
+工作流、活动和计时器摘要以紫色文本显示在其对应事件旁边，无需展开事件详情即可提供即时上下文。
+展开事件时，摘要也会突出显示在详细视图中。

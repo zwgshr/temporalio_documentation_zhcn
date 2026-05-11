@@ -1,0 +1,38 @@
+---
+id: timers
+title: 计时器 - .NET SDK
+description: 使用 Temporal .NET SDK 设置持久计时器。暂停 Workflow 执行数天或数月。计时器是持久的，使用 Workflow.DelayAsync 非常资源高效。
+sidebar_label: 计时器
+keywords:
+  - sdk
+  - dotnet
+  - 持久计时器
+  - 睡眠
+  - 时间跳跃
+tags:
+  - Workflows
+  - 持久计时器
+  - .Net SDK
+  - Temporal SDKs
+---
+
+本页面描述如何使用 Temporal .NET SDK 设置持久计时器。
+
+[持久计时器](/workflow-execution/timers-delays)用于暂停 Workflow 执行一段指定的持续时间。
+Workflow 可以睡眠数天甚至数月。
+计时器是持久的，因此即使您的 Worker 或 Temporal Service 在时间段完成时关闭，一旦您的 Worker 和 Temporal Service 重新启动，持久计时器调用就会解决，您的代码将继续执行。
+
+睡眠是一种轻量级资源操作：它不会占用进程，您可以运行数百万个计时器而只占用单个 Worker。
+
+要在 Workflow 中添加计时器，请使用 `Workflow.DelayAsync`。这就像 `Task.Delay` 的确定性形式。
+
+```csharp
+// 睡眠 3 天
+await Workflow.DelayAsync(TimeSpan.FromDays(3));
+```
+
+<!--  ## 在测试中跳过时间 {#testing-skip-time}
+
+**如何使用 .NET SDK 在测试 Workflow 时跳过时间**
+
+TODO(cretz)：这不应该在持久计时器部分下 -->

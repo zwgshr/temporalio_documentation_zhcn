@@ -1,0 +1,69 @@
+---
+id: execution
+title: Activity 执行 - TypeScript SDK
+description: 展示如何使用 TypeScript SDK 执行 Activity
+sidebar_label: Activity 执行
+slug: /develop/typescript/activities/execution
+toc_max_heading_level: 3
+tags:
+  - TypeScript SDK
+  - Temporal SDKs
+  - Activity
+---
+
+## 如何启动 Activity 执行 {#activity-execution}
+
+调用启动 [Activity 执行](/activity-execution) 的代码写在 [Workflow 定义](/workflow-definition) 中。在 TypeScript 中，您从不直接调用 Activity 函数。相反，您将 Activity 的**类型**和 Activity 选项传递给 `proxyActivities` 函数。这会为您提供一个 **Activity Handle**，这是一个类型安全的代理对象，具有与真实 Activity 相同的函数名和签名。您可以从 Activity Handle 像调用普通异步函数一样调用您的 Activity。
+
+```typescript
+import { proxyActivities } from '@temporalio/workflow';
+// Only import the activity types, not the functions themselves
+import type * as activities from './activities';
+
+// Retrieve the Activity Handle by passing in the Activity types and options
+const activityHandle = proxyActivities<typeof activities>({
+  startToCloseTimeout: '1 minute',
+});
+
+// Deconstruct the individual Activity functions from the Activity Handle
+const { greet } = activityHandle;
+
+// A workflow that calls an activity
+export async function example(name: string): Promise<string> {
+  return await greet(name);
+}
+```
+
+当您调用代理函数时，Workflow 不直接执行 Activity 代码。相反，它会调度一个 Activity Task。Activity Task 被调度后，Worker 就可以拾取并执行它。这会在您的 Workflow 执行事件历史中产生三个 [Activity Task](/tasks#activity-task) 相关事件：
+[ActivityTaskScheduled](/references/events#activitytaskscheduled)、
+[ActivityTaskStarted](/references/events#activitytaskstarted) 和
+[ActivityTaskCompleted](/references/events#activitytaskcompleted)。
+
+Worker 可以同时运行许多 Activity 执行，都使用相同的 Activity 函数代码。如果 Activity 失败或超时，Temporal 也可以重试 Activity。因此，您应该将 Activity 编写为 [幂等的](/encyclopedia/activities/activity-definition.mdx#idempotency)：多次使用相同输入调用它们应该与调用一次产生相同的效果。
+
+:::tip 您进行的每次 Activity 调用都会记录在 Workflow 的执行历史中，包括您传入的参数和返回的值。这个历史记录是 Temporal 能够在故障后恢复 Workflow 的原因。因为整个历史记录必须被存储和重放，所以避免将大对象作为 Activity 输入或返回值传递。保持较小的 Payload 有助于您的 Workflow 高效地重放和恢复。 :::
+
+## 如何设置必需的 Activity 超时 {#required-timeout}
+
+Activity 执行语义依赖于几个参数。唯一需要设置的是 [Schedule-To-Close Timeout](/encyclopedia/detecting-activity-failures#schedule-to-close-timeout) 或 [Start-To-Close Timeout](/encyclopedia/detecting-activity-failures#start-to-close-timeout)。这些值在 Activity 选项中设置。
+
+## 如何获取 Activity 执行的结果 {#get-activity-results}
+
+调用启动 [Activity 执行](/activity-execution) 会生成 [ScheduleActivityTask](/references/commands#scheduleactivitytask) 命令，并为 Workflow 提供一个 Awaitable。Workflow 执行可以阻塞进度直到结果通过 Awaitable 可用，或者继续执行，在结果可用时利用结果。
+
+因为 Activity 通过其字符串名称引用，您可以通过动态引用来获取 Activity 执行的结果。
+
+```typescript
+export async function DynamicWorkflow(activityName, ...args) {
+  const acts = proxyActivities(/* activityOptions */);
+
+  // these are equivalent
+  await acts.activity1();
+  await acts['activity1']();
+
+  let result = await acts[activityName](...args);
+  return result;
+}
+```
+
+`proxyActivities()` 返回一个调用 Activity 的对象。`acts[activityName]()` 使用 Activity 名称引用 Activity，然后返回结果。

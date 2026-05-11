@@ -1,0 +1,165 @@
+---
+id: namespaces
+title: Namespaces - Go SDK
+sidebar_label: 命名空间
+toc_max_heading_level: 4
+keywords:
+  - namespaces
+tags:
+  - Namespaces
+  - Go SDK
+  - Temporal SDKs
+description: 使用 CLI 或 SDK API 在 Temporal 中注册和管理命名空间。隔离工作流执行、匹配开发生命周期，以及保护命名空间工作流的安全。
+---
+
+本页面展示如何执行以下操作：
+
+- [注册命名空间](#register-namespace)
+- [管理命名空间](#manage-namespaces)
+
+您可以使用 Temporal CLI 或 SDK API 创建、更新、弃用或删除您的[命名空间](/namespaces)。
+
+使用命名空间根据您的需要隔离您的工作流执行。
+例如，您可以使用命名空间通过拥有单独的 `dev` 和 `prod` 命名空间来匹配开发生命周期。
+您还可以使用它们来确保不同团队之间的工作流执行永远不会通信——例如，确保 `teamA` 命名空间永远不会影响 `teamB` 命名空间。
+
+在 Temporal Cloud 上，使用 [Temporal Cloud UI](/cloud/namespaces#create-a-namespace) 从 UI 创建和管理命名空间，或使用 [tcld 命令](https://docs.temporal.io/cloud/tcld/namespace/) 从命令行界面管理命名空间。
+
+在自托管 Temporal Service 上，您可以使用 Temporal CLI（推荐）或以编程方式使用 API 注册和管理您的命名空间。
+请注意，这些 API 和 Temporal CLI 命令不适用于 Temporal Cloud。
+
+在 Temporal Service 的前端服务上使用自定义[授权器](/self-hosted-guide/security#authorizer-plugin)来设置谁可以创建、更新或弃用命名空间的限制。
+
+在将命名空间设置到 Temporal 客户端之前，您必须先向 Temporal Service 注册该命名空间。
+
+### 如何注册命名空间 {#register-namespace}
+
+注册命名空间会在 Temporal Service 或 Temporal Cloud 上创建一个命名空间。
+
+在 Temporal Cloud 上，使用 [Temporal Cloud UI](/cloud/namespaces#create-a-namespace) 或 [tcld 命令](https://docs.temporal.io/cloud/tcld/namespace/) 创建命名空间。
+
+在自托管 Temporal Service 上，您可以使用 Temporal CLI（推荐）或以编程方式使用 API 注册您的命名空间。
+请注意，这些 API 和 Temporal CLI 命令不适用于 Temporal Cloud。
+
+在 Temporal Service 的前端服务上使用自定义[授权器](/self-hosted-guide/security#authorizer-plugin)来设置谁可以创建、更新或弃用命名空间的限制。
+
+使用 [`Register` API](https://pkg.go.dev/go.temporal.io/sdk/client#NamespaceClient) 与 `NamespaceClient` 接口注册[命名空间](/namespaces)并为命名空间的工作流执行事件历史设置[保留期](/temporal-service/temporal-server#retention-period)。
+
+您也可以[使用 Temporal CLI 命令行工具注册命名空间](/cli/operator#create)。
+
+```go
+client, err := client.NewNamespaceClient(client.Options{HostPort: ts.config.ServiceAddr})
+        //...
+    err = client.Register(ctx, &workflowservice.RegisterNamespaceRequest{
+        Namespace: your-namespace-name,
+        WorkflowExecutionRetentionPeriod: &retention,
+    })
+```
+
+使用 `WorkflowExecutionRetentionPeriod` 设置的保留期是必填项。
+您可以为此周期设置的最小值是 1 天。
+
+注册后，使用工作流客户端中的 `Dial` 设置命名空间，以在该命名空间内运行您的工作流执行。
+有关详细信息，请参阅[如何在 Go 中在客户端中设置命名空间](/develop/go/client/temporal-client#connect-to-temporal-cloud)。
+
+请注意，使用此 API 注册命名空间最多需要 10 秒才能完成。
+在开始针对该命名空间的工作流执行之前，请确保等待此注册完成。
+
+要更新您的命名空间，请使用 `NamespaceClient` 的 [`Update` API](https://pkg.go.dev/go.temporal.io/sdk/client#NamespaceClient)。
+
+要使用 Temporal CLI 更新您的命名空间，请使用 [temporal operator namespace update](/cli/operator#update) 命令。
+
+### 如何管理命名空间 {#manage-namespaces}
+
+您可以获取命名空间的详细信息、更新命名空间配置，以及弃用或删除您的命名空间。
+
+在 Temporal Cloud 上，使用 [Temporal Cloud UI](/cloud/namespaces#create-a-namespace) 或 [tcld 命令](https://docs.temporal.io/cloud/tcld/namespace/) 管理命名空间。
+
+在自托管 Temporal Service 上，您可以使用 Temporal CLI（推荐）或以编程方式使用 API 管理您注册的命名空间。
+请注意，这些 API 和 Temporal CLI 命令不适用于 Temporal Cloud。
+
+在 Temporal Service 的前端服务上使用自定义[授权器](/self-hosted-guide/security#authorizer-plugin)来设置谁可以创建、更新或弃用命名空间的限制。
+
+在将命名空间设置到 Temporal 客户端之前，您必须先向 Temporal Service 注册该命名空间。
+
+在 Temporal Cloud 上，使用 [Temporal Cloud UI](/cloud/namespaces) 或 [tcld 命令](/cloud/tcld/namespace/) 管理命名空间。
+
+在自托管 Temporal Service 上，您可以使用 Temporal CLI（推荐）或以编程方式使用 API 管理您注册的命名空间。
+请注意，这些 API 和 Temporal CLI 命令不适用于 Temporal Cloud。
+
+- 更新 Temporal Service 上已注册命名空间的信息和配置：
+
+  - 使用 Temporal CLI：[`temporal operator namespace update`](/cli/operator#update)
+    示例
+  - 使用 [`UpdateNamespace` API](https://pkg.go.dev/go.temporal.io/sdk/client#NamespaceClient) 更新命名空间上的配置。
+    示例
+
+    ```go
+    //...
+      err = client.Update(context.Background(), &workflowservice.UpdateNamespaceRequest{
+      Namespace:         "your-namespace-name",
+      UpdateInfo:        &namespace.UpdateNamespaceInfo{ //更新命名空间 "your-namespace-name" 的信息
+          Description:   "updated namespace description",
+          OwnerEmail:    "newowner@mail.com",
+          //Data:        nil,
+          //State:       0,
+      },
+      /*其他您可以更新的详细信息：
+      Config:            &namespace.NamespaceConfig{ //使用以下选项更新命名空间的配置
+          //WorkflowExecutionRetentionTtl: nil,
+          //BadBinaries:                   nil,
+          //HistoryArchivalState:          0,
+          //HistoryArchivalUri:            "",
+          //VisibilityArchivalState:       0,
+          //VisibilityArchivalUri:         "",
+      },
+      ReplicationConfig: &replication.NamespaceReplicationConfig{ //更新命名空间的复制配置
+          //ActiveClusterName: "",
+          //Clusters:          nil,
+          //State:             0,
+      },
+      SecurityToken:     "",
+      DeleteBadBinary:   "",
+      PromoteNamespace:  false,
+      })/*
+    //...
+    ```
+
+- 获取 Temporal Service 上已注册命名空间的详细信息：
+
+  - 使用 Temporal CLI：[`temporal operator namespace describe`](/cli/operator#describe)
+  - 使用 [`DescribeNamespace` API](https://pkg.go.dev/go.temporal.io/sdk/client#NamespaceClient) 返回已注册命名空间的信息和配置详细信息。
+    示例
+
+    ```go
+    //...
+      client, err := client.NewNamespaceClient(client.Options{})
+      //...
+      client.Describe(context.Background(), "default")
+    //...
+    ```
+
+- 获取 Temporal Service 上所有已注册命名空间的详细信息：
+
+  - 使用 Temporal CLI：[`temporal operator namespace list`](/cli/operator#list)
+  - 使用 [`ListNamespace` API](https://github.com/temporalio/api/blob/f0350f8032ad2f0c60c539b3b61ea37f412f1cf7/temporal/api/operatorservice/v1/service.proto) 返回 Temporal Service 上所有已注册命名空间的信息和配置详细信息。
+    示例
+
+  ```go
+  //...
+      namespace.Handler.ListNamespaces(context.Context(), &workflowservice.ListNamespacesRequest{ //列出活跃 Temporal Service 上的 1 页（1-100）命名空间。您可以设置较大的 PageSize 或循环直到 NextPageToken 为 nil
+          //PageSize:        0,
+          //NextPageToken:   nil,
+          //NamespaceFilter: nil,
+          })
+  //...
+  ```
+
+- 删除命名空间：[`DeleteNamespace` API](https://github.com/temporalio/api/blob/f0350f8032ad2f0c60c539b3b61ea37f412f1cf7/temporal/api/operatorservice/v1/service.proto) 删除命名空间。删除命名空间会删除该命名空间上所有正在运行和已完成的工作流执行，并将其从持久性存储和可见性存储中删除。
+  示例：
+
+  ```go
+  //...
+  client.OperatorService().DeleteNamespace(ctx, &operatorservice.DeleteNamespaceRequest{...
+  //...
+  ```

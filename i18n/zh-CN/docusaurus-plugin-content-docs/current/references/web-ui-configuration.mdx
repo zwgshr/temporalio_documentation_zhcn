@@ -1,0 +1,250 @@
+---
+id: web-ui-configuration
+title: Temporal Web UI 配置参考
+sidebar_label: Web UI 配置
+description: 使用 development.yaml 高效管理 Temporal Server。设置 Auth、TLS、端口等参数。
+toc_max_heading_level: 4
+keywords:
+  - reference
+  - web-ui
+tags:
+  - Reference
+  - Temporal Web UI
+---
+
+Temporal Web UI Server 使用配置文件来设置 UI 的许多设置。
+
+可以在 [temporalio/ui-server repo](https://github.com/temporalio/ui-server/blob/main/config/development.yaml) 中找到示例 development.yaml 文件。
+
+可以为 UI 的特定区域（如 Auth 或 TLS）创建多个配置文件。
+
+## auth
+
+为 Temporal Server 配置授权。
+启用 Auth 时应用设置。
+
+```yaml
+auth:
+  enabled: true
+  providers:
+    label: sso # for internal use; in future may expose as button text
+    type: oidc
+    providerUrl: https://accounts.google.com
+    issuerUrl:
+    clientId: xxxxx-xxxx.apps.googleusercontent.com
+    clientSecret: xxxxxxxxxxxxxxxxxxxx
+    callbackUrl: https://xxxx.com:8080/auth/sso/callback
+    scopes:
+      - openid
+      - profile
+      - email
+```
+
+## batchActionsDisabled
+
+阻止执行批量操作。
+
+```yaml
+batchActionsDisabled: false
+```
+
+## cloudUi
+
+启用 Cloud UI。
+
+```yaml
+cloudUi: false
+```
+
+## codec
+
+Codec Server 配置。
+
+```yaml
+codec:
+  endpoint: http://your-codec-server-endpoint
+  passAccessToken: false
+  includeCredentials: false
+  decodeEventHistoryDownload: false
+```
+
+## cors
+
+`cors` 字段名称代表跨域资源共享。
+使用此字段提供授权访问 UI Server API 的域名列表。
+
+```yaml
+cors:
+  cookieInsecure: false
+  allowOrigins:
+    - http://localhost:3000 # used at development by https://github.com/temporalio/ui
+```
+
+## defaultNamespace
+
+UI 加载数据的默认命名空间。
+默认为 `default`。
+
+```yaml
+defaultNamespace: default
+```
+
+## disableWriteActions
+
+阻止用户在 Web UI 上执行 Workflow 操作。
+
+此选项影响最近 Workflow 的批量操作以及 Workflow 详情页面上的 Workflow 操作。
+
+```yaml
+disableWriteActions: false
+```
+
+:::note
+`disableWriteActions` 会覆盖每个单独 Workflow 操作配置的值。
+将此变量设置为 `true` 会禁用 Web UI 上的所有 Workflow 操作。
+:::
+
+## enableUi
+
+启用浏览器 UI。
+此配置可以使用 [TEMPORAL_UI_ENABLED](/references/web-ui-environment-variables#temporal_ui_enabled) 环境变量动态设置。
+如果禁用——即设置为 `false`——UI server API 仍然可用。
+
+```yaml
+enableUi: true
+```
+
+## feedbackUrl
+
+用户点击 UI 中的 Feedback 按钮时定向到的 URL。
+如果未指定，默认为 UI 的 GitHub Issue 页面。
+
+```yaml
+feedbackUrl: https://github.com/temporalio/ui/issues/new/choose
+```
+
+## forwardHeaders
+
+配置转发的 headers。
+
+```yaml
+forwardHeaders:
+  -
+```
+
+## hideLogs
+
+如果启用，阻止任何服务器日志打印到控制台。
+
+```yaml
+hideLogs: true
+```
+
+## hideWorkflowQueryErrors
+
+隐藏对 Workflow 的查询产生的任何错误。
+
+```yaml
+hideWorkflowQueryErrors: false
+```
+
+## notifyOnNewVersion
+
+当启用——即设置为 `true`——时，当有较新版本的 [Temporal Server](/temporal-service/temporal-server) 可用时，UI 中会显示通知。
+
+```yaml
+notifyOnNewVersion: true
+```
+
+## port
+
+Temporal Web UI Server 和任何 API 使用的端口。
+
+```yaml
+port: 8080
+```
+
+## publicPath
+
+Temporal Web UI Server 和任何 API 使用的路径。
+
+```yaml
+publicPath: ''
+```
+
+## refreshInterval
+
+配置 UI Server 读取配置文件获取新值的频率。
+目前，只有 [tls](#tls) 配置值在刷新时传播。
+
+```yaml
+refreshInterval: 1m
+```
+
+## showTemporalSystemNamespace
+
+当启用——即设置为 `true`——时，Temporal System 命名空间在 UI 中变得可见。
+Temporal System 命名空间列出了 Temporal Platform 使用的 Workflow Executions。
+
+```yaml
+showTemporalSystemNamespace: false
+```
+
+## temporalGrpcAddress
+
+Temporal Cluster 的前端地址。
+
+默认地址是 localhost (127.0.0.1:7233)。
+
+```yaml
+temporalGrpcAddress: default
+```
+
+## tls
+
+Temporal Server 的传输层安全性 (TLS) 配置。
+启用 TLS 时应用设置。
+
+```yaml
+tls:
+  caFile: ../ca.cert
+  certFile: ../cluster.pem
+  keyFile: ../cluster.key
+  caData:
+  certData:
+  keyData:
+  enableHostVerification: true
+  serverName: tls-server
+```
+
+## workflowCancelDisabled
+
+阻止用户从 Web UI 取消 Workflow Executions。
+
+```yaml
+workflowCancelDisabled: false
+```
+
+## workflowResetDisabled
+
+阻止用户从 Web UI 重置 Workflows。
+
+```yaml
+workflowResetDisabled: false
+```
+
+## workflowSignalDisabled
+
+阻止用户从 Web UI 向 Workflow Executions 发送信号。
+
+```yaml
+workflowSignalDisabled: false
+```
+
+## workflowTerminateDisabled
+
+阻止用户从 Web UI 终止 Workflow Executions。
+
+```yaml
+workflowTerminateDisabled: false
+```

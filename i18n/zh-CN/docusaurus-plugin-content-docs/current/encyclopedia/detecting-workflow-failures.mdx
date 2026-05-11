@@ -1,0 +1,114 @@
+---
+id: detecting-workflow-failures
+title: 检测工作流失败
+sidebar_label: 工作流
+description: 了解 Temporal 中的工作流执行超时、工作流运行超时和工作流任务超时。最大化工作流效率并有效管理持续时间。
+toc_max_heading_level: 4
+keywords:
+  - workflows
+  - failures
+  - timeouts
+tags:
+  - Concepts
+  - Workflows
+  - Failures
+  - Timeouts
+---
+
+import { RelatedReadContainer, RelatedReadItem, CaptionedImage } from '@site/src/components';
+
+每个工作流超时控制工作流执行不同方面的最大持续时间。工作流超时在启动工作流执行时设置。
+
+在继续之前，我们想指出，我们通常不建议设置工作流超时，因为工作流被设计为长期运行且具有弹性。相反，设置超时可能会限制其处理意外延迟或长期运行进程的能力。如果您需要在工作流中的特定时间段后执行操作，我们建议使用定时器。
+
+- [工作流执行超时](#workflow-execution-timeout)
+- [工作流运行超时](#workflow-run-timeout)
+- [工作流任务超时](#workflow-task-timeout)
+
+## 工作流执行超时 {#workflow-execution-timeout}
+
+**什么是 Temporal 中的工作流执行超时？**
+
+工作流执行超时是工作流执行可以运行（具有打开状态）的最长时间，包括重试和任何使用继续为新的情况。
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/go/workflows/timeouts" text="使用 Go SDK 设置工作流执行超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/timeouts" text="使用 Java SDK 设置工作流执行超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/timeouts#workflow-timeouts" text="使用 PHP SDK 设置工作流执行超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/timeouts" text="使用 Python SDK 设置工作流执行超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/timeouts" text="使用 TypeScript SDK 设置工作流执行超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/timeouts" text="使用 .NET SDK 设置工作流执行超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/timeouts" text="使用 Rust SDK 设置工作流执行超时" archetype="feature-guide" />
+</RelatedReadContainer>
+
+<CaptionedImage
+    src="/diagrams/workflow-execution-timeout.svg"
+    title="Workflow Execution Timeout period" />
+
+**默认值为 ∞（无限）。** 如果达到此超时，工作流执行将变为超时状态。此超时不同于[工作流运行超时](#workflow-run-timeout)。此超时最常用于在一定时间后停止 [Temporal Cron 作业](/cron-job) 的执行。
+
+## 工作流运行超时 {#workflow-run-timeout}
+
+**什么是 Temporal 中的工作流运行超时？**
+
+工作流运行是特定工作流执行的实例。
+
+由于可能存在工作流重试或继续为新，工作流执行可能具有多个工作流运行。例如，如果指定重试策略的工作流最初失败，然后在下次重试时成功，则存在跨两个工作流运行的单个工作流执行。两个运行将共享相同的工作流 ID，但具有唯一的运行 ID 来区分它们。
+
+工作流运行超时限制单个工作流运行的最大持续时间。如果达到工作流运行超时，工作流执行将超时。因为此超时仅适用于单个工作流运行，所以不包括重试或继续为新。
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/go/workflows/timeouts" text="使用 Go SDK 设置工作流运行超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/timeouts" text="使用 Java SDK 设置工作流运行超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/timeouts#workflow-timeouts" text="使用 PHP SDK 设置工作流运行超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/timeouts" text="使用 Python SDK 设置工作流运行超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/timeouts" text="使用 TypeScript SDK 设置工作流运行超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/timeouts" text="使用 .NET SDK 设置工作流超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/timeouts" text="使用 Rust SDK 设置工作流超时" archetype="feature-guide" />
+</RelatedReadContainer>
+
+<CaptionedImage
+    src="/diagrams/workflow-run-timeout.svg"
+    title="Workflow Run Timeout period" />
+
+**默认设置为与[工作流执行超时](#workflow-execution-timeout)相同的值。** 此超时最常用于限制单个[ Temporal Cron 作业执行](/cron-job) 的执行时间。
+
+如果达到工作流运行超时，工作流执行将超时。
+
+## 工作流任务超时 {#workflow-task-timeout}
+
+**什么是 Temporal 中的工作流任务超时？**
+
+工作流任务超时是 Worker 从[任务队列](/task-queue)中拉取[工作流任务](/tasks#workflow-task)后允许执行的最长时间。
+
+此超时主要用于识别 Worker 是否已宕机，以便可以在不同的 Worker 上恢复工作流执行。
+
+<RelatedReadContainer>
+    <RelatedReadItem path="/develop/go/workflows/timeouts" text="使用 Go SDK 设置工作流任务超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/java/workflows/timeouts" text="使用 Java SDK 设置工作流任务超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/php/workflows/timeouts#workflow-timeouts" text="使用 PHP SDK 设置工作流任务超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/python/workflows/timeouts" text="使用 Python SDK 设置工作流任务超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/typescript/workflows/timeouts" text="使用 TypeScript SDK 设置工作流任务超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/dotnet/workflows/timeouts" text="使用 .NET SDK 设置工作流任务超时" archetype="feature-guide" />
+    <RelatedReadItem path="/develop/rust/workflows/timeouts" text="使用 Rust SDK 设置工作流任务超时" archetype="feature-guide" />
+</RelatedReadContainer>
+
+<CaptionedImage
+    src="/diagrams/workflow-task-timeout.svg"
+    title="Workflow Task Timeout period" />
+
+**默认值为 10 秒。** 此超时主要用于识别 Worker 是否已宕机，以便可以在不同的 Worker 上恢复工作流执行。增加默认值的主要原因是适应具有大量工作流执行历史的工作流执行，需要超过 10 秒才能加载。值得注意的是，虽然您可以将超时延长到最大 120 秒，但不建议超过默认值。
+
+## 检测工作流任务失败
+
+使用 `TemporalReportedProblems` 搜索属性检测工作流任务失败的工作流。失败的工作流任务不会导致工作流失败。工作流中的某些任务可能有意失败。例如，工作流任务可能检查远程数据源以获取新消息。如果没有，任务将按预期失败。如果您的任务有处理失败的代码，工作流将继续。但是，如果您的工作流有一个失败且失败未被处理的任务，工作流将继续运行，但不会完成。检测处于此状态的工作流是常见的故障排除问题。
+
+要识别工作流任务失败的工作流，您可以使用 Temporal Web UI。请参阅[任务失败视图](/web-ui/#task-failures-view)了解更多详情。
+
+您还可以通过使用可观测性工具搜索 `TemporalReportedProblems` 搜索属性来检测工作流任务失败的工作流。
+
+:::warning 激活工作流任务失败
+
+要在命名空间上启用任务失败视图，您需要更新该命名空间的动态配置。请参阅[激活任务失败视图](/web-ui/#activate-task-failures-view)。
+
+:::

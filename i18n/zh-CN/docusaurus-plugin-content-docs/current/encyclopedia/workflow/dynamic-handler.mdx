@@ -1,0 +1,49 @@
+---
+id: dynamic-handler
+title: 动态处理程序
+sidebar_label: 动态处理程序
+description: 动态处理程序可以作为备用机制，用于处理未按名称注册的工作流、活动、信号、查询或更新。
+slug: /dynamic-handler
+toc_max_heading_level: 4
+keywords:
+  - dynamic-handler
+tags:
+  - Concepts
+  - Workflows
+
+---
+
+本页面讨论 [动态处理程序](#dynamic-handler)。
+
+## 什么是动态处理程序？ {#dynamic-handler}
+
+Temporal 支持动态工作流、活动、信号和查询。
+
+:::note
+
+目前支持动态处理程序的 Temporal SDK 有：
+
+- [Java](/develop/java/workflows/message-passing#dynamic-handler)
+- [Python](/develop/python/workflows/message-passing#dynamic-handler)
+- [.NET](/develop/dotnet/workflows/message-passing#dynamic-handler)
+- [Go](/develop/go/workflows/dynamic-workflow)
+- [Ruby](/develop/ruby/workflows/message-passing#dynamic-handler)
+
+:::
+
+这些是无名处理程序，如果不存在具有给定名称的其他静态定义处理程序，则会调用它们。
+
+动态处理程序提供灵活性来处理在工作流执行时不知道名称的工作流、活动、信号或查询。
+
+:::caution
+
+动态处理程序应谨慎用作备用机制，而不是主要方法。
+过度使用它们会导致可维护性和调试问题。
+
+相反，工作流、活动、信号和查询应尽可能静态定义，具有清晰表明其目的的名称。
+使用静态定义作为构建工作流的主要方式。
+
+将动态处理程序保留用于处理在编译时不知道处理程序名称且需要在运行时动态查找的情况。
+它们旨在处理边缘情况并作为总括，而不是调用逻辑的主要方式。
+
+:::

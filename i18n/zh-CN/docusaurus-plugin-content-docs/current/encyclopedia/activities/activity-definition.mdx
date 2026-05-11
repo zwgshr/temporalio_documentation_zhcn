@@ -1,0 +1,152 @@
+---
+id: activity-definition
+title: 活动定义
+sidebar_label: 活动定义
+description: 了解如何定义 Temporal 活动，包括活动类型、参数和实现细节。
+slug: /activity-definition
+toc_max_heading_level: 4
+keywords:
+  - explanation
+  - term
+  - timeouts
+tags:
+  - Concepts
+  - Activities
+  - Durable Execution
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+本页面讨论以下内容：
+
+- [活动定义](#activity-definition)
+- [幂等性](#idempotency)
+- [约束](#activity-constraints)
+- [参数](#activity-parameters)
+- [活动类型](#activity-type)
+
+在日常对话中，术语"活动"表示[活动定义](/activity-definition)、[活动类型](/activity-definition#activity-type)或[活动执行](/activity-execution)。Temporal 文档力求明确区分它们。
+
+## 什么是活动定义？ {#activity-definition}
+
+活动定义是定义[活动任务执行](/tasks#activity-task-execution)约束的代码。活动封装了容易失败的业务逻辑，允许在出现问题时自动重试。
+
+- [如何使用 Go SDK 开发活动定义](/develop/go/activities/basics)
+- [如何使用 Java SDK 开发活动定义](/develop/java/activities/basics)
+- [如何使用 PHP SDK 开发活动定义](/develop/php/activities/basics)
+- [如何使用 Python SDK 开发活动定义](/develop/python/activities/basics)
+- [如何使用 TypeScript SDK 开发活动定义](/develop/typescript/activities/basics)
+- [如何使用 .NET SDK 开发活动定义](/develop/dotnet/activities/basics)
+
+"活动定义"一词用于指代任何给定语言 SDK 中提供访问活动函数定义入口的完整原语集——即被调用进行[活动任务执行](/tasks#activity-task-execution)的方法或函数。因此，术语"活动函数"和"活动方法"指的是执行的实例的源代码。
+
+活动定义通过其[活动类型](/activity-definition#activity-type)在代码中命名和引用。
+
+<CaptionedImage
+    src="/diagrams/activity-definition.svg"
+    title="Activity Definition"
+    />
+
+### 幂等性 {#idempotency}
+
+Temporal 建议活动应该是幂等的。
+
+幂等性意味着多次执行操作与执行一次具有相同的结果。在 Temporal 的上下文中，活动应该被设计为可以安全地多次执行而不会导致意外或不良的副作用。
+
+考虑一下笔记本电脑上的电源按钮。当您按下它时，机器从一个状态变为另一个状态，从开到关，反之亦然。这不是一个幂等操作。每次调用都会导致不同的状态。然而，假设您修改了笔记本电脑，使其具有独立的开和关按钮。多次按下"开"按钮不会有超出首次调用之外的效果，因为笔记本电脑已经开机了。这个操作被认为是幂等的。
+
+<CaptionedImage
+  src="/diagrams/idempotence-image.png"
+/>
+
+幂等性也是软件应用程序中的重要设计考虑因素。您可能已经在工作中遇到过幂等操作。
+
+幂等操作至关重要的几个例子：
+
+- **基础设施即代码（IaC）工具** - 在云中配置基础设施时，节约资源很重要。如果没有考虑幂等性设计的 IaC 系统，如果配置新服务器的功能被意外多次调用，可能导致高成本。考虑幂等性的 IaC 工具确保多次调用该工具不会导致创建意外的实例。
+- **支付处理系统** - 支付处理系统必须仅为给定购买向客户收费一次。如果系统设计不是幂等的，重复请求将导致额外收费和不满的客户。设计为幂等的支付处理系统确保客户不会为同一交易多次收费，防止财务差异。
+
+:::info
+
+设计上来说，完成的活动不会作为[工作流重放](/workflow-execution#replay)的一部分重新执行。然而，活动在返回或产生错误之前不会记录到[事件历史](/encyclopedia/retry-policies#event-history)。如果活动未能向服务器报告，它将被重试。设计幂等性，特别是如果您有[全局命名空间](/global-namespace)，将提高可重用性和可靠性。
+
+:::
+
+如果多个[活动任务执行](/tasks#activity-task-execution)不会改变超过第一个活动任务执行的系统状态，则活动是幂等的。
+
+缺乏幂等性可能影响应用程序的正确性，但不影响 Temporal 平台。换句话说，缺乏幂等性不会导致平台错误。
+
+在某些情况下，某事物是否是幂等的并不影响应用程序的正确性。例如，如果您有一个单调递增的计数器，您可能不关心重试会递增计数器，因为您不关心实际值，只关心当前值大于先前的值。
+
+您应该始终在 Temporal 中使您的业务逻辑活动具有幂等性。因为活动可能会被重试，这些函数可能会被执行多次。非幂等活动可能会对系统状态产生不利影响。
+
+活动是 Temporal 中的原子执行单元。它们被调用后要么成功完成，要么不完成。在设计活动时请考虑这一点。
+
+例如，考虑一个具有以下三个步骤的活动：
+
+1. 执行数据库查找
+2. 使用从数据库检索的参数调用微服务
+3. 将微服务调用的结果写入文件系统
+
+想象前两个步骤成功，但第三个步骤由于权限问题失败。在重试时，整个活动——因此三个步骤中的每一个——都会重新执行。为了保持幂等性，将您的活动设计得更细粒度。在这种情况下，您可以有三个活动，每个步骤一个。这样，只有失败的步骤会重新执行。但是，您必须平衡这与可能产生更大的事件历史的权衡，因为现在有三个活动执行而不是一个。
+
+活动的幂等性也很重要，因为分布式计算中存在一个固有的边缘情况。考虑一个场景，其中 Worker 轮询 Temporal Service，接受活动任务，并开始执行活动。活动函数成功完成，但 Worker 在通知 Temporal Service 之前崩溃。在这种情况下，事件历史不会反映任务的成功完成，因此活动将被重试。如果活动不是幂等的，这可能会产生负面后果，例如支付处理场景中的重复收费。
+
+您可以通过使用唯一标识符（称为幂等性密钥）来实现应用程序的幂等性，这些标识符用于检测重复请求。这些由您从活动中调用的服务强制执行，而不是由活动本身执行。
+
+例如，大多数支付处理器提供的 API 允许客户端在请求中包含幂等性密钥。当支付服务收到请求时，它会检查数据库以确定是否已经存在带有此密钥的请求。如果是这样，重复请求被忽略，不会导致另一次收费。如果没有，那么它会使用此密钥向数据库写入新记录，使其能够识别未来的重复请求。
+
+在 Temporal 中，对支付服务的请求将从活动内部发出。您可以使用工作流运行 ID 和活动 ID 的组合作为幂等性密钥，因为可以保证在重试尝试中保持一致，但在工作流执行之间是唯一的。
+
+有关 Temporal 中幂等性的更多信息，请参阅以下文章：
+
+[幂等性和持久执行](https://temporal.io/blog/idempotency-and-durable-execution)
+
+### 活动重试策略
+
+活动重试机制为应用程序提供了持久执行的好处。例如，即使 Worker 崩溃，Temporal 也会跟踪[指数退避延迟](/encyclopedia/retry-policies#backoff-coefficient)。由于 Temporal 无法判断 Worker 何时崩溃，工作流依赖[开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)来知道在假设活动不活跃之前要等待多长时间。
+
+对于具有允许重试的[重试策略](/encyclopedia/retry-policies)的活动，Temporal 保证活动将被恰好一次地视为完成。但是，活动可能会被执行多次，并且在此过程中甚至可能部分完成多次。这可能导致活动在成功完成之前某些部分被执行多次的场景。
+
+:::caution
+
+在活动内部进行重试时要小心，因为这会延长所需的活动超时。这种内部重试还会阻止用户计算失败指标，并使在 Temporal UI 中调试问题时更加困难。
+
+:::
+
+### 约束 {#activity-constraints}
+
+活动定义作为普通函数执行。
+
+在发生故障时，函数在重试时从其初始状态开始（除非建立了活动心跳）。
+
+因此，活动定义对其包含的代码没有限制。
+
+### 参数 {#activity-parameters}
+
+活动定义可以支持任意数量的参数。
+
+通过这些参数传递的所有值都记录在工作流执行的事件历史中。返回值也被捕获到调用工作流执行的事件历史中。
+
+活动定义必须包含以下参数：
+
+- 上下文：一个可选参数，在多个 API 中提供活动上下文。
+- 心跳：从 Worker 到 Temporal Service 的通知，表示活动执行正在取得进展。只有在活动定义允许心跳的情况下才允许取消。
+- 超时：控制活动任务执行执行和重试的间隔。
+
+其他参数，如[重试策略](/encyclopedia/retry-policies)和返回值，可以在实现指南中看到，列在下一节中。
+
+## 什么是活动类型？ {#activity-type}
+
+活动类型是将名称映射到活动定义。
+
+活动类型通过任务队列进行作用域限定。
+
+## 定义活动的最佳实践
+
+以下是您在为工作流创建活动时可以采用的一些最佳实践：
+
+- 活动参数和返回值应该是可序列化的。
+- 执行写操作的活动应该是幂等的。
+- 活动有[超时](/develop/python/activities/timeouts#activity-heartbeats)和[重试策略](/encyclopedia/retry-policies)。对于活动，您的操作要么在几分钟内完成，要么应该支持心跳或轮询结果的能力。这样，工作流就能清楚地知道活动仍在取得进展。
+- 您需要至少指定一个超时，通常是[开始到关闭超时](/encyclopedia/detecting-activity-failures#start-to-close-timeout)。请记住，超时越短，Temporal 在失败时重试的速度就越快。请参阅[活动重试策略部分](#activity-retry-policy)了解更多。

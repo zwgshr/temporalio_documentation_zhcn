@@ -1,0 +1,357 @@
+---
+id: retry-policies
+title: 什么是 Temporal 重试策略？
+sidebar_label: 重试策略
+description:
+  使用 Temporal 上的自定义重试策略优化您的工作流和活动任务执行。了解错误处理的默认重试、间隔、退避和最大尝试次数。
+toc_max_heading_level: 4
+keywords:
+  - activities
+  - retry policy
+tags:
+  - Activities
+  - Concepts
+---
+
+import { CaptionedImage, RelatedReadContainer, RelatedReadItem } from '@site/src/components';
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+重试策略是一个设置集合，告诉 Temporal 在工作流执行或活动任务执行中某事物失败后如何以及何时重试。
+
+## 概述
+
+Temporal 的默认行为是自动重试失败的活动，因此瞬态或间歇性故障无需您采取任何行动。此行为由重试策略定义。
+
+重试策略是声明式的。您不需要实现自己的逻辑来处理重试；您只需要指定所需的行为，Temporal 将提供它。
+
+与它包含的活动相比，工作流执行本身默认不与重试策略关联。这似乎违反直觉，但工作流和活动执行不同的角色。活动用于可能失败的操作，因此具有默认重试策略会增加它们最终成功完成的可能性，即使初始尝试失败。
+
+另一方面，工作流代码必须是确定性的以支持重放，容易失败或非确定性的操作（API 调用、LLM 调用等）应该放在活动中，而活动具有内置的重试支持。虽然可以为工作流执行分配重试策略，但这不是默认的，而且很少这样做。
+
+重试策略不适用于工作流任务执行，工作流任务执行会重试直到工作流执行超时（默认情况下是无限的），使用指数退避，最大间隔为 10 分钟。重试策略指示 Temporal Service 如何重试[工作流执行](/workflow-execution)或[活动任务执行](/tasks#activity-task-execution)失败的。
+
+尝试[活动重试模拟器](/develop/activity-retry-simulator)以可视化重试策略的工作方式。
+
+---
+
+<RelatedReadContainer>
+  <RelatedReadItem
+    path="/develop/go/activities/timeouts#activity-retries"
+    text="在 Go 中为活动设置自定义重试策略"
+    archetype="feature-guide"
+  />
+  <RelatedReadItem
+    path="/develop/java/activities/timeouts#activity-retries"
+    text="在 Java 中为活动设置自定义重试策略"
+    archetype="feature-guide"
+  />
+  <RelatedReadItem
+    path="/develop/php/activities/timeouts#activity-retries"
+    text="在 PHP 中为活动设置自定义重试策略"
+    archetype="feature-guide"
+  />
+  <RelatedReadItem
+    path="/develop/python/activities/timeouts#activity-retries"
+    text="在 Python 中为活动设置自定义重试策略"
+    archetype="feature-guide"
+  />
+  <RelatedReadItem
+    path="/develop/typescript/activities/timeouts#activity-retries"
+    text="在 TypeScript 中为活动设置自定义重试策略"
+    archetype="feature-guide"
+  />
+  <RelatedReadItem
+    path="/develop/rust/activities/timeouts#activity-retries"
+    text="在 Rust 中为活动设置自定义重试策略"
+    archetype="feature-guide"
+  />
+</RelatedReadContainer>
+
+---
+
+<RelatedReadContainer>
+  <RelatedReadItem
+    path="/develop/go/workflows/timeouts#workflow-retries"
+    text="在 Go 中为工作流设置重试策略"
+    archetype="feature-guide"
+  />
+  <RelatedReadItem
+    path="/develop/java/workflows/timeouts#workflow-retries"
+    text="在 Java 中为工作流设置重试策略"
+    archetype="feature-guide"
+  />
+  <RelatedReadItem
+    path="/develop/php/workflows/timeouts#workflow-retries"
+    text="在 PHP 中为工作流设置重试策略"
+    archetype="feature-guide"
+  />
+  <RelatedReadItem
+    path="/develop/python/workflows/timeouts#workflow-retries"
+    text="在 Python 中为工作流设置重试策略"
+    archetype="feature-guide"
+  />
+  <RelatedReadItem
+    path="/develop/typescript/workflows/timeouts#workflow-retries"
+    text="在 TypeScript 中为工作流设置重试策略"
+    archetype="feature-guide"
+  />
+  <RelatedReadItem
+    path="/develop/rust/workflows/timeouts#workflow-retries"
+    text="在 Rust 中为工作流设置重试策略"
+    archetype="feature-guide"
+  />
+</RelatedReadContainer>
+
+## 默认行为
+
+Temporal 中的活动默认与重试策略关联，而工作流则不是。Temporal SDK 提供了一个具有默认行为的重试策略实例。虽然此对象不特定于工作流或活动，但您将使用不同的方法将其应用于每个的执行。
+
+本节详细介绍了活动和工作的默认重试行为，为任何进一步的自定义提供上下文。
+
+### 活动执行
+
+Temporal 的默认行为是自动重试活动，两次尝试之间有短延迟并呈指数增长，直到它成功或被取消。当后续请求成功时，您的工作流代码将恢复正常执行，仿佛失败从未发生。
+
+当活动任务执行被重试时，Temporal Service 将一个新的[活动任务](/tasks#activity-task)放入其各自的[活动任务队列](/task-queue)中，这会产生一个新的活动任务执行。
+
+默认重试策略使用指数退避，退避系数为 2.0，初始间隔为 1 秒，最大间隔为 100 秒。默认情况下，最大重试次数设置为零，评估为无限，不可重试错误默认为无。有关所有重试策略属性及其默认值的详细信息，请参阅[属性](#properties)部分。
+
+### 工作流执行
+
+与活动不同，工作流执行默认不重试。当生成工作流执行时，它不与默认重试策略关联，因此默认不重试。
+
+Temporal 为活动代码的幂等性提供指导，期望活动在失败时需要重新执行；工作流通常不是这种情况。在大多数用例中，工作流失败表明您的应用程序设计或部署存在问题；例如，可能需要不同输入数据的永久性失败。
+
+不建议重试整个工作流执行，因为工作流重放的确定性性质。由于工作流重放相同的事件序列以达到相同的状态，重试整个工作流会重复相同的逻辑而无法解决导致失败的根本问题。这种重复不能解决与外部依赖或不变条件相关的问题，可能导致不必要的资源消耗和更高的成本。
+
+相反，重试工作流中的失败活动，这是 Temporal 的默认行为。这种方法针对特定的故障点，允许工作流在不进行冗余操作的情况下取得进展，从而节省资源并确保更有针对性和有效的错误恢复过程。如果需要重试工作流定义的部分，我们建议您在工作流代码中实现此功能。
+
+## 自定义重试策略
+
+要使用自定义重试策略，请在启动工作流执行或活动执行时将其作为选项参数提供。只有某些场景需要使用自定义重试策略启动工作流执行，例如：
+
+- [Temporal Cron 作业](/cron-job) 或其他无状态、始终运行的工作流执行，可以从重试中受益。
+- 文件处理或媒体编码工作流执行，将文件下载到主机。
+
+## 属性
+
+### 重试策略的默认值
+
+```
+Initial Interval     = 1 second
+Backoff Coefficient  = 2.0
+Maximum Interval     = 100 × Initial Interval
+Maximum Attempts     = ∞
+Non-Retryable Errors = []
+```
+
+### 初始间隔
+
+- **描述：** 必须经过的时间量，然后才能进行第一次重试。
+  - **默认值为 1 秒。**
+- **用例：** 用作[退避系数](#backoff-coefficient)乘以的基准间隔时间。
+
+### 退避系数
+
+- **描述：** 该值决定_重试间隔_增加多少。
+  - **默认值为 2.0。**
+  - 退避系数为 1.0 意味着重试间隔始终等于[初始间隔](#initial-interval)。
+- **用例：** 使用此属性增加重试之间的间隔。通过使退避系数大于 1.0，前几次重试相对较快地发生以克服间歇性故障，但后续重试间隔越来越远，以解决更长的中断。使用[最大间隔](#maximum-interval)属性来防止系数将重试间隔增加过多。
+
+### 最大间隔
+
+- **描述：** 指定重试之间的最大间隔。
+  - **默认值为[初始间隔](#initial-interval)的 100 倍。**
+- **用例：** 此属性对于大于 1.0 的[退避系数](#backoff-coefficient)很有用，因为它可以防止重试间隔无限增长。
+
+### 最大尝试次数
+
+- **描述：** 指定在存在故障的情况下可以进行的最大执行尝试次数。
+  - **默认值为无限。**
+  - 如果超过此限制，执行将失败而不会再重试。发生这种情况时返回错误。
+  - 将值设置为 0 也意味着无限。
+  - 将值设置为 1 意味着单次执行尝试，无重试。
+  - 将值设置为负整数会在调用执行时返回错误。
+- **用例：** 使用此属性确保重试不会无限期继续。在大多数情况下，我们建议使用工作流执行的超时来限制[工作流](/workflows)或使用调度到关闭超时来限制活动的总重试持续时间，而不是使用此属性。
+
+### 不可重试的错误 {#non-retryable-errors}
+
+不可重试的错误指定不应重试的错误。默认情况下，没有指定任何错误。错误与[应用程序失败](/references/failures#application-failure)的 `type` 字段匹配。如果发生这些错误之一，则不会重试。如果知道有不应该触发重试的错误，您可以指定这些错误，如果它们发生，执行将不会重试。
+
+#### 活动的不可重试错误
+
+在编写软件应用程序时，您会遇到三种类型的失败：瞬态、间歇性和永久性。瞬态和间歇性失败可能在重试时自行解决，无需进一步干预，但永久性失败不会。永久性失败，根据定义，需要您更改逻辑或输入。因此，最好将它们表现出来，而不是重试它们。
+
+不可重试的错误是不会被重试的错误，无论重试策略如何。
+
+<Tabs groupId="sdk-language" queryString>
+<TabItem value="ruby" label="Ruby">
+
+要引发不可重试的错误，请在引发 `ApplicationError` 时指定 `non_retryable` 标志：
+
+```ruby
+raise Temporalio::Error::ApplicationError.new(
+  "Invalid credit card number: #{credit_card_number}",
+  type: 'InvalidChargeAmount',
+  non_retryable: true
+)
+```
+
+这将把 `ApplicationError` 指定为不可重试。
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+要引发不可重试的错误，请在引发 `ApplicationError` 时指定 `non_retryable` 标志：
+
+```python
+raise ApplicationError(
+    f"Invalid credit card number: {credit_card_number}",
+    type="InvalidChargeAmount",
+    non_retryable=True,
+)
+```
+
+这将把 `ApplicationError` 指定为不可重试。
+
+</TabItem>
+<TabItem value="typescript" label="TypeScript">
+
+要抛出不可重试的错误，请在 `ApplicationFailure.create({})` 中添加 `nonRetryable: true`：
+
+```typescript
+throw ApplicationFailure.create({
+  message: `Invalid charge amount: ${chargeAmount} (must be above zero)`,
+  details: [chargeAmount],
+  nonRetryable: true,
+});
+```
+
+这将把该错误指定为不可重试。
+
+</TabItem>
+<TabItem value="java" label="Java">
+
+要抛出不可重试的错误，请使用 `newNonRetryableFailure` 方法：
+
+```java
+throw ApplicationFailure.newNonRetryableFailure(
+    "Invalid credit card number: " + creditCardNumber,
+    InvalidChargeAmountException.class.getName()
+);
+```
+
+这将把 `ApplicationFailure` 指定为不可重试。
+
+</TabItem>
+<TabItem value="go" label="Go">
+
+要返回不可重试的错误，请将您的 `NewApplicationError()` 调用替换为 `NewNonRetryableApplicationError()`：
+
+```go
+temporal.NewNonRetryableApplicationError("Credit Card Charge Error", "CreditCardError", nil, nil)
+```
+
+这将把该错误指定为不可重试。
+
+</TabItem>
+<TabItem value="dotnet" label=".NET">
+
+要抛出不可重试的错误，请在引发 `ApplicationFailureException` 时指定 `nonRetryable` 标志：
+
+```csharp
+var attempt = ActivityExecutionContext.Current.Info.Attempt;
+
+throw new ApplicationFailureException(
+    $"Something bad happened on attempt {attempt}",
+    errorType: "my_failure_type",
+    nonRetryable: true
+);
+```
+
+这将把 `ApplicationFailureException` 指定为不可重试。
+
+</TabItem>
+</Tabs>
+
+在代码中谨慎使用不可重试的错误。
+
+<Tabs groupId="sdk-language" queryString>
+<TabItem value="ruby" label="Ruby">
+
+如果您没有在定义中将失败指定为不可重试，您始终可以在活动的重试策略中将该错误类型标记为不可重试，但带有 `non_retryable` 关键字参数设置为 `true` 的 `ApplicationError` 将始终不可重试。
+
+</TabItem>
+<TabItem value="python" label="Python">
+
+如果您没有在定义中将失败指定为不可重试，您始终可以在活动的重试策略中将该错误类型标记为不可重试，但带有 `non_retryable` 关键字参数设置为 `True` 的 `ApplicationError` 将始终不可重试。
+
+</TabItem>
+<TabItem value="typescript" label="TypeScript">
+
+如果您没有在定义中将失败指定为不可重试，您始终可以在活动的重试策略中将该错误类型标记为不可重试，但带有 `nonRetryable: true` 设置的错误将始终不可重试。
+
+</TabItem>
+<TabItem value="java" label="Java">
+
+如果您抛出一个常规的 `newFailure()`，您始终可以在活动的重试策略中将该错误_类型_标记为不可重试，但 `newNonRetryableFailure()` 将始终不可重试。
+
+</TabItem>
+<TabItem value="go" label="Go">
+
+如果您返回一个常规的 `NewApplicationError()`，您始终可以在活动的重试策略中将该错误_类型_标记为不可重试，但 `NewNonRetryableApplicationError()` 将始终不可重试。
+
+</TabItem>
+<TabItem value="dotnet" label=".NET">
+
+如果您没有在定义中将失败指定为不可重试，您始终可以在活动的重试策略中将该错误类型标记为不可重试，但带有 `nonRetryable` 参数设置为 `true` 的 `ApplicationFailureException` 将始终不可重试。
+
+</TabItem>
+</Tabs>
+
+例如，检查坏输入数据是使用不可重试错误的合理时机。如果活动无法使用它拥有的输入继续，则应立即显示该错误，以便可以在下次尝试时更正输入。
+
+如果您的应用程序的责任分布在多个维护者之间，或者如果您正在开发集成到其他人应用程序中的库，您可以将决定硬编码不可重试错误视为遵循"调用者与实现者"的二分法。任何调用您的活动的人都能够对其重试策略做出决定，但只有实现者才能决定错误是否应该在开箱即用时永远不可重试。
+
+## 重试间隔
+
+重试之前的等待时间是_重试间隔_。重试间隔是两个值中较小的：
+
+- [初始间隔](#initial-interval)乘以[退避系数](#backoff-coefficient)的重试次数次方。
+- [最大间隔](#maximum-interval)。
+
+<CaptionedImage
+  src="/img/info/retry-interval-diagram.png"
+  title="Diagram that shows the retry interval and its formula"
+/>
+
+### 每错误下一个重试延迟
+
+有时，您的活动或工作流会引发需要与重试策略不同的重试间隔的特殊异常。为此，您可以抛出一个设置了下一个重试延迟字段的[应用程序失败](/references/failures#application-failure)。此值将替换并覆盖重试策略上的任何重试间隔。请注意，您的重试仍将在重试策略的最大尝试次数以及总体超时下封顶。对于活动，应用其调度到关闭超时。对于工作流，执行超时适用。
+
+<RelatedReadContainer>
+  <RelatedReadItem
+    path="/develop/java/activities/timeouts#activity-next-retry-delay"
+    text="在 Java SDK 中自定义每个错误重试延迟。"
+    archetype="feature-guide"
+  />
+  <RelatedReadItem
+    path="/develop/typescript/activities/timeouts#activity-next-retry-delay"
+    text="在 TypeScript SDK 中自定义每个错误重试延迟"
+    archetype="feature-guide"
+  />
+  <RelatedReadItem
+    path="/develop/rust/activities/timeouts#next-retry-delay"
+    text="在 Rust SDK 中自定义每个错误重试延迟"
+    archetype="feature-guide"
+  />
+</RelatedReadContainer>
+
+## 事件历史
+
+当重试策略生效时，事件如何记录到事件历史中有一些微妙的细微差别。
+
+- 对于活动执行，[ActivityTaskStarted](/references/events#activitytaskstarted) 事件在活动执行完成或失败（耗尽所有重试）之前不会出现在工作流执行事件历史中。这是为了避免用噪音填充事件历史。使用 Describe API 获取待处理活动执行的尝试次数。
+
+- 当工作流失败并具有重试策略时，失败的运行以 `WorkflowExecutionFailed` 结束，`retryState=IN_PROGRESS` 和 `newExecutionRunId` 设置，并且 Temporal Service 启动一个新的工作流执行。新的工作流执行立即创建，但第一个工作流任务不会被调度，直到退避时间耗尽。该持续时间记录为新运行的 `WorkflowExecutionStartedEventAttributes` 上的 `first_workflow_task_backoff` 字段。

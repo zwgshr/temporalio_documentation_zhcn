@@ -1,0 +1,368 @@
+---
+id: schedules
+title: 调度 - Python SDK
+sidebar_label: 调度
+description: 调度、创建、补充、删除、描述、列出、暂停、触发和更新调度的 Workflow，以及 Temporal Cron 作业和启动延迟选项。
+slug: /develop/python/workflows/schedules
+toc_max_heading_level: 2
+keywords:
+  - temporal python schedule workflow
+  - create scheduled workflow
+  - backfill scheduled workflow
+  - delete scheduled workflow
+  - describe scheduled workflow
+  - list scheduled workflows
+  - pause scheduled workflow
+  - trigger scheduled workflow
+  - update scheduled workflow
+  - temporal cron jobs
+  - workflow start delay
+tags:
+  - Workflows
+  - Schedules
+  - Python SDK
+  - Temporal SDKs
+---
+
+本页面展示如何执行以下操作：
+
+- [调度 Workflow](#schedule-a-workflow)
+  - [创建调度的 Workflow](#create)
+  - [补充调度的 Workflow](#backfill)
+  - [删除调度的 Workflow](#delete)
+  - [描述调度的 Workflow](#describe)
+  - [列出调度的 Workflow](#list)
+  - [暂停调度的 Workflow](#pause)
+  - [触发调度的 Workflow](#trigger)
+  - [更新调度的 Workflow](#update)
+- [Temporal Cron 作业](#temporal-cron-jobs)
+- [启动延迟](#start-delay)
+
+## 调度 Workflow {#schedule-a-workflow}
+
+**如何调度 Workflow 执行**
+
+调度 Workflow 是任何自动化过程的关键方面，特别是在处理时间敏感的任务时。
+通过调度 Workflow，您可以自动化重复性任务，减少人工干预的需要，并确保业务过程的及时执行。
+
+使用以下任何操作来帮助调度 Workflow 执行并控制您的自动化过程。
+
+### 创建调度的 Workflow {#create}
+
+**如何创建调度的 Workflow**
+
+创建操作使您能够创建新的计划。创建新计划时，会生成一个唯一的计划 ID，您可以使用它在其他计划命令中引用该计划。
+
+要在 Python 中创建调度的 Workflow 执行，请在 Client 上使用 [create_schedule()](https://python.temporal.io/temporalio.client.Client.html#create_schedule) 异步方法。
+然后将计划 ID 和计划对象传递给该方法以创建调度的 Workflow 执行。
+将 `action` 参数设置为 `ScheduleActionStartWorkflow` 以启动 Workflow 执行。
+或者，您可以将 `spec` 参数设置为 `ScheduleSpec` 以指定计划，或将 `intervals` 参数设置为 `ScheduleIntervalSpec` 以指定间隔。
+其他选项包括：`cron_expressions`、`skip`、`start_at` 和 `jitter`。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/schedule_your_workflow/start_schedule_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+async def main():
+    client = await Client.connect("localhost:7233")
+
+    await client.create_schedule(
+        "workflow-schedule-id",
+        Schedule(
+            action=ScheduleActionStartWorkflow(
+                YourSchedulesWorkflow.run,
+                "my schedule arg",
+                id="schedules-workflow-id",
+                task_queue="schedules-task-queue",
+            ),
+            spec=ScheduleSpec(
+                intervals=[ScheduleIntervalSpec(every=timedelta(minutes=2))]
+            ),
+            state=ScheduleState(note="Here's a note on my Schedule."),
+        ),
+    )
+```
+
+:::tip 计划自动删除
+
+一旦计划完成创建其所有 Workflow 执行，Temporal Service 会将其删除，因为它不会再触发。
+Temporal Service 不能保证何时会发生此删除。
+
+:::
+
+### 补充调度的 Workflow {#backfill}
+
+**如何补充调度的 Workflow**
+
+补充操作提前执行其指定时间范围的操作。当您需要执行错过或延迟的操作，或想在计划时间之前测试 Workflow 时，此命令很有用。
+
+要在 Python 中补充调度的 Workflow 执行，请在计划句柄上使用 [backfill()](https://python.temporal.io/temporalio.client.ScheduleHandle.html#backfill) 异步方法。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/schedule_your_workflow/backfill_schedule_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+import asyncio
+from datetime import datetime, timedelta
+
+from temporalio.client import Client, ScheduleBackfill, ScheduleOverlapPolicy
+
+
+
+async def main():
+    client = await Client.connect("localhost:7233")
+    handle = client.get_schedule_handle(
+        "workflow-schedule-id",
+    )
+    now = datetime.utcnow()
+    (
+        await handle.backfill(
+            ScheduleBackfill(
+                start_at=now - timedelta(minutes=10),
+                end_at=now - timedelta(minutes=9),
+                overlap=ScheduleOverlapPolicy.ALLOW_ALL,
+            ),
+        ),
+    )
+```
+
+### 删除调度的 Workflow {#delete}
+
+**如何删除调度的 Workflow**
+
+删除操作使您能够删除计划。删除计划不会影响由该计划启动的任何 Workflow。
+
+要在 Python 中删除调度的 Workflow 执行，请在计划句柄上使用 [delete()](https://python.temporal.io/temporalio.client.ScheduleHandle.html#delete) 异步方法。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/schedule_your_workflow/delete_schedule_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+async def main():
+    client = await Client.connect("localhost:7233")
+    handle = client.get_schedule_handle(
+        "workflow-schedule-id",
+    )
+
+    await handle.delete()
+```
+
+### 描述调度的 Workflow {#describe}
+
+**如何描述调度的 Workflow**
+
+描述操作显示当前计划配置，包括有关过去、当前和未来 Workflow 运行的信息。当您想要获取计划及其相关 Workflow 运行的详细视图时，此命令很有用。
+
+要在 Python 中描述调度的 Workflow 执行，请在计划句柄上使用 [describe()](https://python.temporal.io/temporalio.client.ScheduleHandle.html#delete) 异步方法。
+您可以从 [ScheduleDescription](https://python.temporal.io/temporalio.client.ScheduleDescription.html) 类获取调度的 Workflow 执行的完整属性列表。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/schedule_your_workflow/describe_schedule_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+async def main():
+    client = await Client.connect("localhost:7233")
+    handle = client.get_schedule_handle(
+        "workflow-schedule-id",
+    )
+
+    desc = await handle.describe()
+
+    print(f"Returns the note: {desc.schedule.state.note}")
+```
+
+### 列出调度的 Workflow {#list}
+
+**如何列出调度的 Workflow**
+
+列出操作列出所有可用的计划。当您想要查看所有计划及其各自计划 ID 的列表时，此命令很有用。
+
+要列出所有计划，请在 Client 上使用 [list_schedules()](https://python.temporal.io/temporalio.client.Client.html#list_schedules) 异步方法。
+如果添加或删除了计划，它可能不会立即在列表中可用。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/schedule_your_workflow/list_schedule_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+async def main() -> None:
+    client = await Client.connect("localhost:7233")
+    async for schedule in await client.list_schedules():
+        print(f"List Schedule Info: {schedule.info}.")
+```
+
+### 暂停调度的 Workflow {#pause}
+
+**如何暂停调度的 Workflow**
+
+暂停操作使您能够暂停和取消暂停计划。当您暂停计划时，与该计划关联的所有未来 Workflow 运行都会暂时停止。当您由于维护或任何其他原因想要暂时停止 Workflow 时，此命令很有用。
+
+要在 Python 中暂停调度的 Workflow 执行，请在计划句柄上使用 [pause()](https://python.temporal.io/temporalio.client.ScheduleHandle.html#pause) 异步方法。
+您可以向 `pause()` 方法传递一个 `note` 来提供暂停计划的原因。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/schedule_your_workflow/pause_schedule_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+async def main():
+    client = await Client.connect("localhost:7233")
+    handle = client.get_schedule_handle(
+        "workflow-schedule-id",
+    )
+
+    await handle.pause(note="Pausing the schedule for now")
+```
+
+### 触发调度的 Workflow {#trigger}
+
+**如何触发调度的 Workflow**
+
+触发操作使用给定计划立即触发操作。默认情况下，此操作受计划的重叠策略约束。当您想在计划时间之外执行 Workflow 时，此命令很有用。
+
+要在 Python 中触发调度的 Workflow 执行，请在计划句柄上使用 [trigger()](https://python.temporal.io/temporalio.client.ScheduleHandle.html#trigger) 异步方法。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/schedule_your_workflow/trigger_schedule_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+async def main():
+    client = await Client.connect("localhost:7233")
+    handle = client.get_schedule_handle(
+        "workflow-schedule-id",
+    )
+
+    await handle.trigger()
+```
+
+### 更新调度的 Workflow {#update}
+
+**如何更新调度的 Workflow**
+
+更新操作使您能够更新现有计划。当您需要修改计划的配置（如开始时间、结束时间或间隔）时，此命令很有用。
+
+创建一个接受 `ScheduleUpdateInput` 并返回 `ScheduleUpdate` 的函数。
+要更新计划，请使用回调从描述中构建更新。
+以下示例将计划更新为使用新参数。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/schedule_your_workflow/update_schedule_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+    async def update_schedule_simple(input: ScheduleUpdateInput) -> ScheduleUpdate:
+        schedule_action = input.description.schedule.action
+
+        if isinstance(schedule_action, ScheduleActionStartWorkflow):
+            schedule_action.args = ["my new schedule arg"]
+        return ScheduleUpdate(schedule=input.description.schedule)
+```
+
+## Temporal Cron 作业 {#temporal-cron-jobs}
+
+**如何使用 Temporal Cron 作业**
+
+:::caution 不推荐使用 Cron 支持
+
+我们建议使用[调度](https://docs.temporal.io/schedule)代替 Cron 作业。
+调度旨在提供更好的开发者体验，包括更多配置选项以及更新或暂停运行中的调度的能力。
+
+:::
+
+[Temporal Cron 作业](/cron-job) 是当在生成 Workflow 执行的调用中提供 Cron 计划时发生的一系列 Workflow 执行。
+
+Cron 计划在生成 Workflow 执行的调用时作为选项提供。
+
+您可以使用 `cron_schedule` 选项将每个 Workflow 设置为按计划重复，该选项来自 Client 的 [`start_workflow()`](https://python.temporal.io/temporalio.client.Client.html#start_workflow) 或 [`execute_workflow()`](https://python.temporal.io/temporalio.client.Client.html#execute_workflow) 异步方法。
+
+<div className="copycode-notice-container">
+  <a href="https://github.com/temporalio/documentation/blob/main/sample-apps/python/your_cron_job/your_cron_dacx.py">
+    查看源代码
+  </a>
+  在应用程序代码的上下文中。
+</div>
+
+```python
+# ...
+    result = await client.execute_workflow(
+        CronWorkflow.run,
+        id="your-workflow-id",
+        task_queue="your-task-queue",
+        cron_schedule="* * * * *",
+    )
+    print(f"Results: {result}")
+```
+
+Temporal Workflow 计划 Cron 字符串遵循此格式：
+
+```
+┌───────────── minute (0 - 59)
+│ ┌───────────── hour (0 - 23)
+│ │ ┌───────────── day of the month (1 - 31)
+│ │ │ ┌───────────── month (1 - 12)
+│ │ │ │ ┌───────────── day of the week (0 - 6) (Sunday to Saturday)
+│ │ │ │ │
+* * * * *
+```
+
+## 启动延迟 {#start-delay}
+
+**如何使用启动延迟**
+
+使用 `start_delay` 将 Workflow 执行调度到特定的未来时间点，而不是按重复计划执行。
+
+在 Client 的 [`start_workflow()`](https://python.temporal.io/temporalio.client.Client.html#start_workflow) 或 [`execute_workflow()`](https://python.temporal.io/temporalio.client.Client.html#execute_workflow) 异步方法中使用 `start_delay` 选项。
+
+```python
+async def main():
+    client = await Client.connect("localhost:7233")
+
+    result = await client.execute_workflow(
+        YourWorkflow.run,
+        "your name",
+        id="your-workflow-id",
+        task_queue="your-task-queue",
+        start_delay=timedelta(hours=1, minutes=20, seconds=30)
+    )
+
+    print(f"Result: {result}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```

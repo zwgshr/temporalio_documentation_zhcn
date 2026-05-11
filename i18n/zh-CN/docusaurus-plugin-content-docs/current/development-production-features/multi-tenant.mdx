@@ -1,0 +1,53 @@
+---
+id: multi-tenancy
+title: Multi-tenancy - Temporal feature
+description: 了解 Temporal 的命名空间隔离功能以实现多租户，以及如何使用 Temporal 构建多租户应用程序。
+sidebar_label: 多租户
+tags:
+- Temporal Cloud
+- Multitenancy
+keywords:
+- multi-tenant
+- Temporal Cloud
+- namespace isolation
+- multi-tenant applications
+- tenant isolation
+---
+
+import { RelatedReadContainer, RelatedReadItem } from '@site/src/components';
+
+Temporal 的多租户功能在两个级别上运行：
+
+## 命名空间隔离
+
+[命名空间](/namespaces) 是 Temporal 的隔离单元，为开源 Temporal 和 Temporal Cloud 中的多租户部署提供逻辑分离。
+
+### 开源 Temporal
+
+自托管 Temporal 中的命名空间提供：
+
+- **工作流 ID 唯一性**：Temporal 保证命名空间内的 Workflow ID 唯一。不同命名空间中的工作流可以使用相同的 ID 而不会冲突。
+- **资源隔离**：一个命名空间的流量不会影响同一 Temporal Service 上其他命名空间。
+- **配置边界**：[保留期](/temporal-service/temporal-server#retention-period) 和 [归档](/temporal-service/archival) 目的地等设置按命名空间配置。
+- **访问控制**：在 Frontend Service 上使用自定义 [Authorizer](/self-hosted-guide/security#authorization) 来限制谁可以访问每个命名空间。
+- **跨命名空间通信**：使用 [Nexus](/evaluate/nexus) 实现命名空间之间的受控通信。
+
+### Temporal Cloud
+
+Temporal Cloud 在这些功能基础上增加了额外的隔离保证：
+
+- 通过 [API 密钥](/cloud/api-keys) 或 [mTLS 证书](/cloud/certificates) 进行独立身份验证
+- 内置[基于角色的访问控制](/cloud/manage-access/roles-and-permissions#namespace-level-permissions)，无需自定义 Authorizer 配置
+- 独立的[速率限制](/cloud/limits#namespace-level)，防止嘈杂邻居问题
+- 跨区域的高可用性[复制](/cloud/high-availability)
+
+<RelatedReadContainer>
+  <RelatedReadItem path="/cloud/security#namespace-isolation" text="命名空间隔离详情" archetype="cloud-guide" />
+  <RelatedReadItem path="/cloud/pricing" text="Temporal Cloud 定价" archetype="cloud-guide" />
+</RelatedReadContainer>
+
+## 应用程序多租户
+
+许多组织使用 Temporal 为自己的多租户 SaaS 应用程序提供支持，使用任务队列、搜索属性和 Worker 设计模式隔离其客户的工作负载。
+
+请参阅[多租户应用程序模式指南](/production-deployment/multi-tenant-patterns)以获取使用 Temporal 构建多租户应用程序的详细架构建议。

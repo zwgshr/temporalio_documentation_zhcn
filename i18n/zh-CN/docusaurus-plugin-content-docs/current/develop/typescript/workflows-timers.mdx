@@ -1,0 +1,175 @@
+---
+id: timers
+title: Timers - TypeScript SDK
+sidebar_label: Timers
+slug: /develop/typescript/workflows/timers
+toc_max_heading_level: 2
+keywords:
+  - timers
+tags:
+  - Workflows
+  - Durable Timers
+  - TypeScript SDK
+  - Temporal SDKs
+description: Workflow 使用 sleep() 或 timer() 设置固定周期的持久化 Timer。Timer 是持久化的，确保在停机后继续执行，且占用资源极少。
+---
+
+## 什么是 Timer？ {#timers}
+
+Workflow 可以为固定时间段设置持久化 Timer。在某些 SDK 中，此函数称为 `sleep()`，在另一些中称为 `timer()`。
+
+Workflow 可以睡眠数月。
+Timer 是持久化的，所以即使你的 Worker 或 Temporal Service 在时间段完成时关闭，一旦你的 Worker 和 Temporal Service 恢复，`sleep()` 调用就会解决，你的代码将继续执行。
+
+睡眠是一种轻量级资源操作：它不占用进程，你可以从单个 Worker 运行数百万个 Timer。
+
+## TypeScript 中的异步设计模式 {#asynchronous-design-patterns}
+
+`sleep` 和 `condition` 的真正价值在于知道如何使用它们来建模异步业务逻辑。
+以下是我们最常用的一些示例；如果您能想到更多，欢迎分享！
+
+<details>
+<summary>
+Racing Timers
+</summary>
+
+将 `Promise.race` 与 Timer 结合使用以动态调整延迟。
+
+```ts
+export async function processOrderWorkflow({
+  orderProcessingMS,
+  sendDelayedEmailTimeoutMS,
+}: ProcessOrderOptions): Promise<void> {
+  let processing = true;
+  const processOrderPromise = processOrder(orderProcessingMS).then(() => {
+    processing = false;
+  });
+
+  await Promise.race([processOrderPromise, sleep(sendDelayedEmailTimeoutMS)]);
+
+  if (processing) {
+    await sendNotificationEmail();
+    await processOrderPromise;
+  }
+}
+```
+
+</details>
+<details>
+<summary>
+Racing Signals
+</summary>
+
+将 `Promise.race` 与 Signals 和 Triggers 结合使用，让一个 promise 在系统时间或人工干预中较早者处解析。
+
+```ts
+import { defineSignal, sleep, Trigger } from '@temporalio/workflow';
+
+const userInteraction = new Trigger<boolean>();
+const completeUserInteraction = defineSignal('completeUserInteraction');
+
+export async function yourWorkflow(userId: string) {
+  setHandler(completeUserInteraction, () => userInteraction.resolve(true)); // programmatic resolve
+  const userInteracted = await Promise.race([
+    userInteraction,
+    sleep('30 days'),
+  ]);
+  if (!userInteracted) {
+    await sendReminderEmail(userId);
+  }
+}
+```
+
+你可以反过来创建一个提醒模式，如果未收到 Signal，则 promise 会解析。
+
+:::caution 反模式：Racing sleep.then
+
+在竞争链接的 `sleep` 时要小心。
+这可能导致 bug，因为链接的 `.then` 仍将执行。
+
+```ts
+await Promise.race([
+  sleep('5s').then(() => (status = 'timed_out')),
+  somethingElse.then(() => (status = 'processed')),
+]);
+
+if (status === 'processed') await complete(); // takes more than 5 seconds
+// status = timed_out
+```
+
+:::
+
+</details>
+
+<details>
+<summary>
+Updatable Timer
+</summary>
+
+以下是使用 `condition` 构建可更新 Timer 的方法：
+
+```ts
+import * as wf from '@temporalio/workflow';
+
+// usage
+export async function countdownWorkflow(): Promise<void> {
+  const target = Date.now() + 24 * 60 * 60 * 1000; // 1 day!!!
+  const timer = new UpdatableTimer(target);
+  console.log('timer set for: ' + new Date(target).toString());
+  wf.setHandler(setDeadlineSignal, (deadline) => {
+    // send in new deadlines via Signal
+    timer.deadline = deadline;
+    console.log('timer now set for: ' + new Date(deadline).toString());
+  });
+  wf.setHandler(timeLeftQuery, () => timer.deadline - Date.now());
+  await timer; // if you send in a signal with a new time, this timer will resolve earlier!
+  console.log('countdown done!');
+}
+```
+
+这在第三方包 [`temporal-time-utils`](https://www.npmjs.com/package/temporal-time-utils#user-content-updatabletimer) 中可用，你也可以在那里看到实现：
+
+```ts
+// implementation
+export class UpdatableTimer implements PromiseLike<void> {
+  deadlineUpdated = false;
+  #deadline: number;
+
+  constructor(deadline: number) {
+    this.#deadline = deadline;
+  }
+
+  private async run(): Promise<void> {
+    /* eslint-disable no-constant-condition */
+    while (true) {
+      this.deadlineUpdated = false;
+      if (
+        !(await wf.condition(
+          () => this.deadlineUpdated,
+          this.#deadline - Date.now(),
+        ))
+      ) {
+        break;
+      }
+    }
+  }
+
+  then<TResult1 = void, TResult2 = never>(
+    onfulfilled?: (value: void) => TResult1 | PromiseLike<TResult1>,
+    onrejected?: (reason: any) => TResult2 | PromiseLike<TResult2>,
+  ): PromiseLike<TResult1 | TResult2> {
+    return this.run().then(onfulfilled, onrejected);
+  }
+
+  set deadline(value: number) {
+    this.#deadline = value;
+    this.deadlineUpdated = true;
+  }
+
+  get deadline(): number {
+    return this.#deadline;
+  }
+}
+```
+
+</details>

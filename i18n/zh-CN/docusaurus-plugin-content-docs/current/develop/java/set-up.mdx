@@ -1,0 +1,472 @@
+---
+id: set-up-your-local-java
+title: 使用 Java SDK 配置本地环境
+sidebar_label: 快速入门
+description: 配置本地开发环境以开始使用 Temporal 进行开发
+keywords:
+  - set up
+  - getting started
+  - java sdk
+tags:
+  - Java SDK
+  - setup
+  - getting started
+hide_table_of_contents: true
+---
+
+import { SetupSteps, SetupStep, CodeSnippet } from '@site/src/components/elements/SetupSteps';
+import { CallToAction } from '@site/src/components/elements/CallToAction';
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# 快速入门
+
+配置本地开发环境以开始使用 Temporal 进行开发。
+
+<SetupSteps>
+<SetupStep code={
+  <>
+    <CodeSnippet language="bash">
+    java -version
+    </CodeSnippet>
+  </>
+}>
+## 安装 Java JDK
+
+确保已安装 Java JDK。您可以直接从 Oracle 下载副本，或从您首选的供应商处选择 OpenJDK 发行版。
+
+您还需要安装 Maven 或 Gradle。
+
+**如果没有 Maven：** 从 Apache.org [下载](https://maven.apache.org/download.cgi) 并[安装](https://maven.apache.org/install.html)，或使用 Homebrew：`brew install maven`。
+
+**如果没有 Gradle：** 从 Gradle.org [下载](https://gradle.org/install/) ，使用 [IntelliJ IDEA](https://www.jetbrains.com/idea/)（捆绑），或使用 Homebrew：`brew install gradle`。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+<Tabs groupId="build-tool" queryString>
+<TabItem value="maven" label="Maven">
+
+<CodeSnippet language="bash">mkdir temporal-java-project</CodeSnippet>
+<CodeSnippet language="bash">cd temporal-java-project</CodeSnippet>
+<CodeSnippet language="bash">
+  mvn archetype:generate -DgroupId=helloworkflow -DartifactId=temporal-hello-world
+  -DarchetypeArtifactId=maven-archetype-quickstart -DinteractiveMode=false
+</CodeSnippet>
+<CodeSnippet language="bash">cd temporal-hello-world</CodeSnippet>
+
+</TabItem>
+<TabItem value="gradle" label="Gradle">
+
+<CodeSnippet language="bash">mkdir temporal-hello-world</CodeSnippet>
+<CodeSnippet language="bash">cd temporal-hello-world</CodeSnippet>
+<CodeSnippet language="bash">
+  gradle init --type java-application --project-name temporal-hello-world --package helloworkflow
+</CodeSnippet>
+
+</TabItem>
+</Tabs>
+</>
+}>
+## 创建项目
+
+现在您已经安装了构建工具，创建一个项目来管理依赖项并构建您的 Temporal 应用程序。
+
+选择您的构建工具以创建相应的项目结构。对于 Maven，这会创建一个标准项目，包含必要的目录和一个基本的 pom.xml 文件。对于 Gradle，这会创建一个包含 build.gradle 和标准 Gradle 目录结构的项目。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+<Tabs groupId="build-tool" queryString>
+<TabItem value="maven" label="Maven">
+
+<CodeSnippet language="xml">
+{`<dependencies>
+  <!--
+    编译、构建、测试和运行 Temporal Java SDK 所需的 Temporal 依赖
+  -->
+
+  <!--
+    SDK
+  -->
+
+<dependency>
+  <groupId>io.temporal</groupId>
+  <artifactId>temporal-sdk</artifactId>
+  <version>1.33.0</version>
+</dependency>
+
+  <dependency>
+    <!--
+      测试
+    -->
+    <groupId>io.temporal</groupId>
+    <artifactId>temporal-testing</artifactId>
+    <version>1.33.0</version>
+    <scope>test</scope>
+  </dependency>
+</dependencies>`}
+</CodeSnippet>
+
+</TabItem>
+<TabItem value="gradle" label="Gradle">
+
+<CodeSnippet language="groovy">
+{`plugins {
+    id 'application'
+}
+
+repositories { mavenCentral() }
+
+dependencies {
+    implementation 'io.temporal:temporal-sdk:1.33.0'
+    testImplementation 'io.temporal:temporal-testing:1.33.0'
+}
+
+// Define the main class for the application
+application { mainClass = 'helloworkflow.Starter' }
+
+// Helper tasks to run the worker and the starter
+tasks.register('runWorker', JavaExec) {
+    group = 'application'
+    description = 'Run the Temporal worker'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'helloworkflow.SayHelloWorker'
+}
+
+tasks.register('runStarter', JavaExec) {
+    group = 'application'
+    description = 'Run the workflow starter'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'helloworkflow.Starter'
+}`}
+</CodeSnippet>
+
+<CodeSnippet language="bash">
+./gradlew build
+</CodeSnippet>
+</TabItem>
+</Tabs>
+</>
+}>
+
+## 添加 Temporal Java SDK 依赖
+
+现在将 Temporal SDK 依赖添加到项目的配置文件中。
+
+对于 Maven，将以下依赖添加到您的 `pom.xml` 文件中。对于 Gradle，将以下行添加到您的 `build.gradle` 文件中。
+
+接下来，您将配置一个本地 Temporal Service 用于开发。
+
+</SetupStep>
+
+<SetupStep code={
+<>
+<Tabs>
+<TabItem value="macos" label="macOS" default>
+
+        <p>使用 Homebrew 安装 Temporal CLI：</p>
+        <CodeSnippet language="bash">
+        brew install temporal
+        </CodeSnippet>
+      </TabItem>
+
+      <TabItem value="windows" label="Windows">
+        <p>为您的架构下载 Temporal CLI 存档：</p>
+        <ul>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=windows&arch=amd64">Windows amd64</a></li>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=windows&arch=arm64">Windows arm64</a></li>
+        </ul>
+        <p>解压并将 <code>temporal.exe</code> 添加到您的 PATH。</p>
+      </TabItem>
+
+      <TabItem value="linux" label="Linux">
+        <p>为您的架构下载 Temporal CLI：</p>
+        <ul>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=linux&arch=amd64">Linux amd64</a></li>
+          <li><a href="https://temporal.download/cli/archive/latest?platform=linux&arch=arm64">Linux arm64</a></li>
+        </ul>
+        <p>解压存档并将 <code>temporal</code> 二进制文件移动到您的 PATH，例如：</p>
+        <CodeSnippet language="bash">
+        sudo mv temporal /usr/local/bin
+        </CodeSnippet>
+      </TabItem>
+    </Tabs>
+
+</>
+}>
+
+## 安装 Temporal CLI 并启动开发服务器
+
+在本地机器上启动开发版 Temporal Service 的最快方法是使用 [Temporal CLI](https://docs.temporal.io/cli)。
+
+选择您的操作系统来安装 Temporal CLI：
+
+</SetupStep>
+
+<SetupStep code={
+<>
+
+<p>安装后，打开一个新的终端。在后台保持运行：</p>
+<CodeSnippet language="bash">temporal server start-dev</CodeSnippet>
+
+<div className="port-info">
+<h4>更改 Web UI 端口</h4>
+<p>在一些示例或教程中，Temporal Web UI 可能在不同的端口上。要更改 Web UI 的端口，请在启动服务器时使用 <code>--ui-port</code> 选项：</p>
+<CodeSnippet language="bash">
+temporal server start-dev --ui-port 8080
+</CodeSnippet>
+<p>Temporal Web UI 现在可以在 http://localhost:8080 访问。</p>
+</div>
+</>
+}>
+
+## 启动开发服务器
+
+安装 Temporal CLI 并将其添加到 PATH 后，打开一个新的终端窗口并运行以下命令。
+
+此命令启动一个本地 Temporal Service。它启动 Web UI，创建默认 Namespace，并使用内存数据库。
+
+Temporal Service 将在 localhost:7233 上可用。Temporal Web UI 将在 http://localhost:8233 上可用。
+
+在您学习教程和其他项目时，保持本地 Temporal Service 运行。您可以随时按 CTRL+C 停止 Temporal Service。
+
+安装完所有内容后，您就可以在本地机器上使用 Temporal 构建应用程序了。
+
+</SetupStep>
+</SetupSteps>
+## 运行 Hello World：测试您的安装
+
+现在让我们通过创建和运行一个包含 Workflow 和 Activity 的完整 Temporal 应用程序来验证您的设置是否正常工作。
+
+此测试将确认：
+
+- Temporal Java SDK 已正确安装
+- 您的本地 Temporal Service 正在运行
+- 您可以成功创建和执行 Workflow 和 Activity
+- 组件之间的通信正常运作
+
+### 1. 创建 Activity 接口
+
+创建一个 Activity 接口文件（GreetActivities.java）：
+
+_请注意，此快速入门的 所有文件将在 src/main/java/helloworkflow 下创建。_
+
+```java
+package helloworkflow;
+
+import io.temporal.activity.ActivityInterface;
+import io.temporal.activity.ActivityMethod;
+
+@ActivityInterface
+public interface GreetActivities {
+
+    @ActivityMethod
+    String greet(String name);
+
+}
+```
+
+Activity 是一个执行单个、定义良好的动作的方法（可以是短期或长期运行），通常涉及与外部世界的交互，例如发送电子邮件、发出网络请求、写入数据库或调用 API，这些都容易失败。如果 Activity 失败，Temporal 会根据您的配置自动重试。
+
+您在 Java 中将 Activity 定义为一个带注解的接口及其实现。
+
+### 2. 创建 Activity 实现
+
+创建一个 Activity 实现文件（GreetActivitiesImpl.java）：
+
+```java
+package helloworkflow;
+
+public class GreetActivitiesImpl implements GreetActivities {
+
+    @Override
+    public String greet(String name) {
+      return "Hello " + name;
+    }
+
+}
+```
+
+### 3. 创建 Workflow
+
+创建一个 Workflow 文件（SayHelloWorkflow.java）：
+
+```java
+package helloworkflow;
+
+import io.temporal.workflow.WorkflowInterface;
+import io.temporal.workflow.WorkflowMethod;
+
+@WorkflowInterface
+public interface SayHelloWorkflow {
+
+    @WorkflowMethod
+    String sayHello(String name);
+
+}
+```
+
+Workflow 编排 Activity 并包含应用程序逻辑。Temporal Workflow 具有弹性。它们可以运行多年，即使底层基础设施发生故障。如果应用程序本身崩溃，Temporal 会自动重建其故障前的状态，以便从中断处继续执行。
+
+您在 Java 中将 Workflow 定义为一个带注解的接口及其实现。
+
+### 4. 创建 Workflow 实现
+
+创建一个 Workflow 实现文件（SayHelloWorkflowImpl.java）：
+
+```java
+package helloworkflow;
+
+import io.temporal.activity.ActivityOptions;
+import io.temporal.workflow.Workflow;
+
+import java.time.Duration;
+
+public class SayHelloWorkflowImpl implements SayHelloWorkflow {
+
+    private final GreetActivities activities = Workflow.newActivityStub(
+      GreetActivities.class,
+      ActivityOptions.newBuilder()
+        .setStartToCloseTimeout(Duration.ofSeconds(5))
+        .build()
+    );
+
+    @Override
+    public String sayHello(String name) {
+      return activities.greet(name);
+    }
+
+}
+```
+
+### 5. 创建并运行 Worker
+
+创建一个 Worker 文件（SayHelloWorker.java）：
+
+```java
+package helloworkflow;
+
+import io.temporal.client.WorkflowClient;
+import io.temporal.serviceclient.WorkflowServiceStubs;
+import io.temporal.worker.Worker;
+import io.temporal.worker.WorkerFactory;
+
+public class SayHelloWorker {
+
+    public static void main(String[] args) {
+
+      WorkflowServiceStubs service = WorkflowServiceStubs.newLocalServiceStubs();
+      WorkflowClient client = WorkflowClient.newInstance(service);
+      WorkerFactory factory = WorkerFactory.newInstance(client);
+
+      Worker worker = factory.newWorker("my-task-queue");
+      worker.registerWorkflowImplementationTypes(SayHelloWorkflowImpl.class);
+      worker.registerActivitiesImplementations(new GreetActivitiesImpl());
+
+      System.out.println("Starting SayHelloWorker for task queue 'my-task-queue'...");
+
+      factory.start();
+
+    }
+
+}
+```
+
+定义了 Activity 和 Workflow 后，您需要一个 Worker 来执行它们。
+
+打开一个新的终端并运行 Worker：
+
+<Tabs>
+<TabItem value="maven" label="Maven">
+
+```bash
+cd temporal-hello-world
+mvn compile exec:java -Dexec.mainClass="helloworkflow.SayHelloWorker"
+```
+
+</TabItem>
+<TabItem value="gradle" label="Gradle">
+
+```bash
+./gradlew runWorker
+```
+
+</TabItem>
+</Tabs>
+
+Worker 轮询您配置它轮询的任务队列，从任务队列中取出 Workflow 或 Activity 任务，然后执行该任务。
+
+Worker 是 Temporal 应用程序的关键部分，因为它们实际上是执行 Workflow 和 Activity 中定义的任务的组件。有关 Worker 的更多信息，请参阅 [理解 Temporal](/evaluate/understanding-temporal#workers) 和 [深入了解 Worker](/workers)。
+
+### 6. 执行 Workflow
+
+现在您的 Worker 正在运行，是时候启动 Workflow 执行了。
+
+这最后一步将验证您的文件（名为 `Starter.java`）是否正常工作。
+
+创建一个名为 `Starter.java` 的独立文件：
+
+```java
+package helloworkflow;
+
+import io.temporal.client.WorkflowClient;
+import io.temporal.client.WorkflowOptions;
+import io.temporal.serviceclient.WorkflowServiceStubs;
+
+public class Starter {
+    public static void main(String[] args) {
+        WorkflowServiceStubs service = WorkflowServiceStubs.newLocalServiceStubs();
+        WorkflowClient client = WorkflowClient.newInstance(service);
+
+        SayHelloWorkflow workflow = client.newWorkflowStub(
+            SayHelloWorkflow.class,
+            WorkflowOptions.newBuilder()
+                .setTaskQueue("my-task-queue")
+                .setWorkflowId("say-hello-workflow-id")
+                .build()
+        );
+
+        String result = workflow.sayHello("Temporal");
+        System.out.println("Workflow result: " + result);
+
+        service.shutdown();
+        service.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS);
+    }
+}
+```
+
+当您的 worker 仍在运行时，打开一个新的终端并运行：
+
+<Tabs>
+<TabItem value="maven" label="Maven">
+
+```bash
+cd temporal-hello-world
+mvn compile exec:java -Dexec.mainClass="helloworkflow.Starter"
+```
+
+</TabItem>
+<TabItem value="gradle" label="Gradle">
+
+```bash
+./gradlew runStarter
+```
+
+</TabItem>
+</Tabs>
+
+### 验证成功
+
+如果一切正常工作，您应该看到：
+
+- Worker 处理 workflow 和 activity
+- 输出：`Workflow result: Hello Temporal`
+- [Temporal Web UI](http://localhost:8233) 中的 Workflow 执行详情
+
+<CallToAction href="https://learn.temporal.io/getting_started/java/first_program_in_java/">
+  <h3>下一步：运行您的第一个 Temporal 应用程序</h3>
+  <p>使用 Temporal Java SDK 创建基本 Workflow 并运行它</p>
+</CallToAction>

@@ -1,0 +1,140 @@
+---
+id: child-workflows
+title: 子工作流 - Go SDK
+sidebar_label: 子工作流
+toc_max_heading_level: 4
+keywords:
+  - child-workflows
+tags:
+  - Workflows
+  - Child Workflows
+  - Go SDK
+  - Temporal SDKs
+description: 使用 Go SDK 启动子工作流执行并设置父关闭策略，包括工作流选项和未来管理的详细信息。
+---
+
+本页面展示如何执行以下操作：
+
+- [启动子工作流执行](#child-workflows)
+- [设置父关闭策略](#parent-close-policy)
+
+## 启动子工作流执行 {#child-workflows}
+
+[子工作流执行](/child-workflows) 是通过子工作流 API 从另一个工作流内调度的 工作流执行。
+
+使用子工作流 API 时，子工作流相关的事件（[StartChildWorkflowExecutionInitiated](/references/events#startchildworkflowexecutioninitiated)、[ChildWorkflowExecutionStarted](/references/events#childworkflowexecutionstarted)、[ChildWorkflowExecutionCompleted](/references/events#childworkflowexecutioncompleted) 等）会记录在工作流执行的事件历史中。
+
+始终阻塞进度直到 [ChildWorkflowExecutionStarted](/references/events#childworkflowexecutionstarted) 事件被记录到事件历史中，以确保子工作流执行已启动。之后，可以使用在子工作流选项中设置的 _Abandon_ [父关闭策略](/parent-close-policy) 放弃子工作流执行。
+
+要确保子工作流执行已启动，首先在子工作流 Future 的实例上调用子工作流执行方法，这将返回一个不同的 Future。
+
+然后获取一个充当代理的对象的值，该代理用于最初未知的结果，这就是等待子工作流执行生成的原因。
+
+要在 Go 中生成 [子工作流执行](/child-workflows)，请使用 [`ExecuteChildWorkflow`](https://pkg.go.dev/go.temporal.io/sdk/workflow#ExecuteChildWorkflow) API，该 API 可从 `go.temporal.io/sdk/workflow` 包获取。
+
+`ExecuteChildWorkflow` 调用需要一个 [`workflow.Context`](https://pkg.go.dev/go.temporal.io/sdk/workflow#Context) 的实例，以及应用到它的 [`workflow.ChildWorkflowOptions`](https://pkg.go.dev/go.temporal.io/sdk/workflow#ChildWorkflowOptions) 实例、工作流类型和应传递给子工作流执行的任何参数。
+
+`workflow.ChildWorkflowOptions` 包含与 `client.StartWorkflowOptions` 相同的字段。如果未明确设置，工作流选项字段会自动从父工作流选项继承其值。如果未设置自定义 `WorkflowID`，则在生成子工作流执行时会生成一个。使用 [`WithChildOptions`](https://pkg.go.dev/go.temporal.io/sdk/workflow#WithChildOptions) API 将子工作流选项应用到 `workflow.Context` 实例。
+
+`ExecuteChildWorkflow` 调用返回一个 [`ChildWorkflowFuture`](https://pkg.go.dev/go.temporal.io/sdk/workflow#ChildWorkflowFuture) 的实例。
+
+在 `ChildWorkflowFuture` 实例上调用 `.Get()` 方法以等待结果。
+
+```go
+func YourWorkflowDefinition(ctx workflow.Context, params ParentParams) (ParentResp, error) {
+
+  childWorkflowOptions := workflow.ChildWorkflowOptions{}
+  ctx = workflow.WithChildOptions(ctx, childWorkflowOptions)
+
+  var result ChildResp
+  err := workflow.ExecuteChildWorkflow(ctx, YourOtherWorkflowDefinition, ChildParams{}).Get(ctx, &result)
+  if err != nil {
+    // ...
+  }
+  // ...
+  return resp, nil
+}
+
+func YourOtherWorkflowDefinition(ctx workflow.Context, params ChildParams) (ChildResp, error) {
+  // ...
+  return resp, nil
+}
+```
+
+### 异步子工作流
+
+要异步生成子工作流执行，必须在子工作流选项中设置 "Abandon" 父关闭策略。另外，父工作流执行必须等待 `ChildWorkflowExecutionStarted` 事件出现在其事件历史中，然后才能完成。
+
+如果父级发出 `ExecuteChildWorkflow` 调用然后立即完成，则子工作流执行不会生成。
+
+要确保子工作流执行已启动，首先在 `ChildWorkflowFuture` 实例上调用 `GetChildWorkflowExecution` 方法，这将返回一个不同的 Future。然后在该 Future 上调用 `Get()` 方法，这将等待直到子工作流执行已生成。
+
+```go
+import (
+  // ...
+  "go.temporal.io/api/enums/v1"
+)
+
+func YourWorkflowDefinition(ctx workflow.Context, params ParentParams) (ParentResp, error) {
+
+  childWorkflowOptions := workflow.ChildWorkflowOptions{
+    ParentClosePolicy: enums.PARENT_CLOSE_POLICY_ABANDON,
+  }
+  ctx = workflow.WithChildOptions(ctx, childWorkflowOptions)
+
+  childWorkflowFuture := workflow.ExecuteChildWorkflow(ctx, YourOtherWorkflowDefinition, ChildParams{})
+  // 等待子工作流执行生成
+  var childWE workflow.Execution
+  if err := childWorkflowFuture.GetChildWorkflowExecution().Get(ctx, &childWE); err != nil {
+     return err
+  }
+  // ...
+  return resp, nil
+}
+
+func YourOtherWorkflowDefinition(ctx workflow.Context, params ChildParams) (ChildResp, error) {
+  // ...
+  return resp, nil
+}
+```
+
+#### 设置父关闭策略 {#parent-close-policy}
+
+[父关闭策略](/parent-close-policy) 决定如果父级变为关闭状态（已完成、失败或超时），子工作流执行会发生什么。
+
+默认父关闭策略选项设置为终止子工作流执行。
+
+在 Go 中，父关闭策略设置在 [`workflow.ChildWorkflowOptions`](https://pkg.go.dev/go.temporal.io/sdk/workflow#ChildWorkflowOptions) 实例的 `ParentClosePolicy` 字段上。
+可能的值可以从 [`go.temporal.io/api/enums/v1`](https://pkg.go.dev/go.temporal.io/api/enums/v1#ParentClosePolicy) 包获取。
+
+- `PARENT_CLOSE_POLICY_ABANDON`
+- `PARENT_CLOSE_POLICY_TERMINATE`
+- `PARENT_CLOSE_POLICY_REQUEST_CANCEL`
+
+然后使用 `WithChildOptions` API 将子工作流选项应用到 `workflow.Context` 实例，然后将其传递给 `ExecuteChildWorkflow()` 调用。
+
+- 类型：[`ParentClosePolicy`](https://pkg.go.dev/go.temporal.io/api/enums/v1#ParentClosePolicy)
+- 默认值：`PARENT_CLOSE_POLICY_TERMINATE`
+
+```go
+import (
+  // ...
+  "go.temporal.io/api/enums/v1"
+)
+
+func YourWorkflowDefinition(ctx workflow.Context, params ParentParams) (ParentResp, error) {
+  // ...
+  childWorkflowOptions := workflow.ChildWorkflowOptions{
+    // ...
+    ParentClosePolicy: enums.PARENT_CLOSE_POLICY_ABANDON,
+  }
+  ctx = workflow.WithChildOptions(ctx, childWorkflowOptions)
+  childWorkflowFuture := workflow.ExecuteChildWorkflow(ctx, YourOtherWorkflowDefinition, ChildParams{})
+  // ...
+}
+
+func YourOtherWorkflowDefinition(ctx workflow.Context, params ChildParams) (ChildResp, error) {
+  // ...
+  return resp, nil
+}
+```

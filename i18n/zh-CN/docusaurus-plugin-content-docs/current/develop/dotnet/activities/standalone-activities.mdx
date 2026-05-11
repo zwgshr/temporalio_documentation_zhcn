@@ -1,0 +1,443 @@
+---
+id: standalone-activities
+title: 独立 Activity -.NET SDK
+sidebar_label: 独立 Activity
+toc_max_heading_level: 4
+keywords:
+  - standalone activity
+  - activity execution
+  - execute activity
+  - activity handle
+  - list activities
+  - count activities
+  - dotnet sdk
+tags:
+  - Activities
+  - Temporal Client
+  - .NET SDK
+  - Temporal SDKs
+description: 使用 Temporal .NET SDK 执行不依赖 Workflow 的 Activity。
+---
+
+:::tip 支持、稳定性及依赖信息
+
+Temporal .NET SDK 对[独立 Activity](/standalone-activity)的支持处于
+[公开预览版](/evaluate/development-production-features/release-stages#public-preview)。
+
+:::
+
+独立 Activity 是不依赖 Workflow 编排而独立运行的 Activity。
+您不是从 Workflow 定义内部启动 Activity，而是直接从 Temporal Client 启动独立 Activity。
+
+编写 Activity 并将其注册到 Worker 的方式与 [Workflow Activity](/develop/dotnet/activities/basics#develop-activity) 相同。
+唯一的区别是您直接从 Temporal Client 执行独立 Activity。
+
+本页面涵盖以下内容：
+
+- [开始使用独立 Activity](#get-started)
+- [定义您的 Activity](#define-activity)
+- [运行注册了 Activity 的 Worker](#run-worker)
+- [执行独立 Activity](#execute-activity)
+- [启动独立 Activity 而不等待结果](#start-activity)
+- [获取现有独立 Activity 的句柄](#get-activity-handle)
+- [等待独立 Activity 的结果](#get-activity-result)
+- [列出独立 Activity](#list-activities)
+- [统计独立 Activity](#count-activities)
+- [使用 Temporal Cloud 运行独立 Activity](#run-standalone-activities-temporal-cloud)
+
+:::note
+
+本文档使用 [StandaloneActivity](https://github.com/temporalio/samples-dotnet/tree/main/src/StandaloneActivity) 示例项目的源代码。
+
+:::
+
+## 开始使用独立 Activity {#get-started}
+
+前提条件：
+
+- **[.NET](https://dotnet.microsoft.com/download)** 8.0+
+
+- **Temporal .NET SDK**（v1.12.0 或更高版本）。有关安装说明，请参阅 [.NET 快速入门](https://docs.temporal.io/develop/dotnet/set-up-your-local-dotnet)。
+
+- **Temporal CLI** v1.7.0 或更高版本
+
+  使用 Homebrew 安装：
+
+  ```bash
+  brew install temporal
+  ```
+
+  或参阅 [Temporal CLI 安装指南](/cli#install) 了解其他平台。
+
+  验证安装：
+
+  ```bash
+  temporal --version
+  ```
+
+启动 Temporal 开发服务器：
+
+```bash
+temporal server start-dev
+```
+
+此命令自动启动带有 Web UI 的 Temporal 开发服务器，并创建 `default` Namespace。
+它使用内存数据库，因此不要将其用于实际用例。
+
+:::info Temporal Cloud
+
+本页上的所有代码示例都使用
+[`ClientEnvConfig.LoadClientConnectOptions()`](https://dotnet.temporal.io/api/Temporalio.Common.EnvConfig.ClientEnvConfig.html)
+来配置 Temporal Client 连接。它响应[环境变量](/references/client-environment-configuration)和 [TOML 配置文件](/references/client-environment-configuration)，因此相同的代码可以针对本地开发服务器和 Temporal Cloud 运行，无需更改。
+请参阅下面的[使用 Temporal Cloud 运行独立 Activity](#run-standalone-activities-temporal-cloud)。
+
+:::
+
+Temporal Server 现在可以在 `localhost:7233` 上接受客户端连接，Web UI 现在可以在 [http://localhost:8233](http://localhost:8233) 访问。
+独立 Activity 可从页面左上方的导航栏项获取：
+
+<img src="/img/standalone-activities-ui-nav.png" alt="Standalone Activities Web UI nav bar item" height="336" />
+
+克隆 [samples-dotnet](https://github.com/temporalio/samples-dotnet) 仓库以进行跟进：
+
+```
+git clone https://github.com/temporalio/samples-dotnet.git
+cd samples-dotnet
+```
+
+示例项目的结构如下：
+
+```
+src/StandaloneActivity/
+├── MyActivities.cs
+├── Program.cs
+├── README.md
+└── TemporalioSamples.StandaloneActivity.csproj
+```
+
+## 定义您的 Activity {#define-activity}
+
+Temporal .NET SDK 中的 Activity 是用 `[Activity]` 属性修饰的方法。
+编写独立 Activity 的方式与编写由 Workflow 编排的 Activity 完全相同。
+实际上，相同的 Activity 既可以作为独立 Activity 执行，也可以作为 Workflow Activity 执行。
+
+[src/StandaloneActivity/MyActivities.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/StandaloneActivity/MyActivities.cs)
+
+```csharp
+namespace TemporalioSamples.StandaloneActivity;
+
+using Temporalio.Activities;
+
+public static class MyActivities
+{
+    [Activity]
+    public static Task<string> ComposeGreetingAsync(ComposeGreetingInput input) =>
+        Task.FromResult($"{input.Greeting}, {input.Name}!");
+}
+
+public record ComposeGreetingInput(string Greeting, string Name);
+```
+
+## 运行注册了 Activity 的 Worker {#run-worker}
+
+为独立 Activity 运行 Worker 与为 Workflow Activity 运行 Worker 相同——您创建 Worker、注册 Activity 并运行 Worker。
+Worker 不需要知道 Activity 是从 Workflow 调用还是作为独立 Activity 调用。
+有关 Worker 设置和配置选项的更多详细信息，请参阅[如何开发 Worker](/develop/dotnet/workers/run-worker-process)。
+
+[src/StandaloneActivity/Program.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/StandaloneActivity/Program.cs)
+
+```csharp
+using Microsoft.Extensions.Logging;
+using Temporalio.Client;
+using Temporalio.Common.EnvConfig;
+using Temporalio.Worker;
+using TemporalioSamples.StandaloneActivity;
+
+var connectOptions = ClientEnvConfig.LoadClientConnectOptions();
+connectOptions.TargetHost ??= "localhost:7233";
+connectOptions.LoggerFactory = LoggerFactory.Create(builder =>
+    builder.
+        AddSimpleConsole(options => options.TimestampFormat = "[HH:mm:ss] ").
+        SetMinimumLevel(LogLevel.Information));
+var client = await TemporalClient.ConnectAsync(connectOptions);
+
+const string taskQueue = "standalone-activity-sample";
+
+using var tokenSource = new CancellationTokenSource();
+Console.CancelKeyPress += (_, eventArgs) =>
+{
+    tokenSource.Cancel();
+    eventArgs.Cancel = true;
+};
+
+using var worker = new TemporalWorker(
+    client,
+    new TemporalWorkerOptions(taskQueue).
+        AddActivity(MyActivities.ComposeGreetingAsync));
+
+await worker.ExecuteAsync(tokenSource.Token);
+```
+
+打开一个新的终端，导航到 `samples-dotnet` 目录，并运行 Worker：
+
+```
+dotnet run --project src/StandaloneActivity worker
+```
+
+保持此终端运行——Worker 需要保持运行以处理活动。
+
+## 执行独立 Activity {#execute-activity}
+
+使用
+[`client.ExecuteActivityAsync()`](https://dotnet.temporal.io/api/Temporalio.Client.ITemporalClientExtensions.html)
+执行独立 Activity 并等待结果。
+从您的应用程序代码调用此方法，而不是从 Workflow 定义内部调用。
+这会将您的独立 Activity 持久化地加入 Temporal Server 队列，等待在 Worker 上执行，然后返回结果。
+
+[src/StandaloneActivity/Program.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/StandaloneActivity/Program.cs)
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Common.EnvConfig;
+using TemporalioSamples.StandaloneActivity;
+
+var connectOptions = ClientEnvConfig.LoadClientConnectOptions();
+connectOptions.TargetHost ??= "localhost:7233";
+var client = await TemporalClient.ConnectAsync(connectOptions);
+
+var result = await client.ExecuteActivityAsync(
+    () => MyActivities.ComposeGreetingAsync(new ComposeGreetingInput("Hello", "World")),
+    new("standalone-activity-id", "standalone-activity-sample")
+    {
+        ScheduleToCloseTimeout = TimeSpan.FromSeconds(10),
+    });
+Console.WriteLine($"Activity result: {result}");
+```
+
+您可以将 Activity 作为 lambda 表达式或字符串 Activity 类型名称传递：
+
+```csharp
+// Using a lambda expression (type-safe)
+var result = await client.ExecuteActivityAsync(
+    () => MyActivities.ComposeGreetingAsync(new ComposeGreetingInput("Hello", "World")),
+    new("standalone-activity-id", "standalone-activity-sample")
+    {
+        ScheduleToCloseTimeout = TimeSpan.FromSeconds(10),
+    });
+
+// Using a string type name
+var result = await client.ExecuteActivityAsync<string>(
+    "ComposeGreeting",
+    new object?[] { new ComposeGreetingInput("Hello", "World") },
+    new("standalone-activity-id", "standalone-activity-sample")
+    {
+        ScheduleToCloseTimeout = TimeSpan.FromSeconds(10),
+    });
+```
+
+`StartActivityOptions` 需要 `Id`、`TaskQueue`，以及 `ScheduleToCloseTimeout` 或 `StartToCloseTimeout` 中的至少一个。
+有关完整选项集，请参阅 API 参考中的
+[`StartActivityOptions`](https://dotnet.temporal.io/api/Temporalio.Client.StartActivityOptions.html)。
+
+运行它：
+
+1. 确保 Temporal Server 正在运行（来自上面的[开始使用](#get-started)步骤）。
+2. 确保 Worker 正在运行（来自上面的[运行 Worker](#run-worker)步骤）。
+3. 打开一个新的终端，导航到 `samples-dotnet` 目录，并运行：
+
+```
+dotnet run --project src/StandaloneActivity execute-activity
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity execute \
+  --type ComposeGreeting \
+  --activity-id standalone-activity-id \
+  --task-queue standalone-activity-sample \
+  --schedule-to-close-timeout 10s \
+  --input '{"Greeting": "Hello", "Name": "World"}'
+```
+
+## 启动独立 Activity 而不等待结果 {#start-activity}
+
+使用
+[`client.StartActivityAsync()`](https://dotnet.temporal.io/api/Temporalio.Client.ITemporalClient.html)
+启动独立 Activity 并获取句柄，而不等待结果：
+
+[src/StandaloneActivity/Program.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/StandaloneActivity/Program.cs)
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Common.EnvConfig;
+using TemporalioSamples.StandaloneActivity;
+
+var connectOptions = ClientEnvConfig.LoadClientConnectOptions();
+connectOptions.TargetHost ??= "localhost:7233";
+var client = await TemporalClient.ConnectAsync(connectOptions);
+
+var handle = await client.StartActivityAsync(
+    () => MyActivities.ComposeGreetingAsync(new ComposeGreetingInput("Hello", "World")),
+    new("standalone-activity-id", "standalone-activity-sample")
+    {
+        ScheduleToCloseTimeout = TimeSpan.FromSeconds(10),
+    });
+Console.WriteLine($"Started activity: {handle.Id}");
+
+// Wait for the result later
+var result = await handle.GetResultAsync();
+Console.WriteLine($"Activity result: {result}");
+```
+
+在 Temporal Server 和 Worker 运行时，在 `samples-dotnet` 目录中打开一个新的终端并运行：
+
+```
+dotnet run --project src/StandaloneActivity start-activity
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity start \
+  --type ComposeGreeting \
+  --activity-id standalone-activity-id \
+  --task-queue standalone-activity-sample \
+  --schedule-to-close-timeout 10s \
+  --input '{"Greeting": "Hello", "Name": "World"}'
+```
+
+## 获取现有独立 Activity 的句柄 {#get-activity-handle}
+
+使用 `client.GetActivityHandle()` 创建对先前启动的独立 Activity 的句柄：
+
+```csharp
+// Without a known result type
+var handle = client.GetActivityHandle("my-activity-id", runId: "the-run-id");
+
+// With a known result type
+var typedHandle = client.GetActivityHandle<string>("my-activity-id", runId: "the-run-id");
+```
+
+您可以使用该句柄等待结果、描述、取消或终止 Activity。
+
+## 等待独立 Activity 的结果 {#get-activity-result}
+
+在底层，调用 `client.ExecuteActivityAsync()` 等同于调用
+`client.StartActivityAsync()` 将独立 Activity 持久化地加入队列，然后调用
+`await handle.GetResultAsync()` 等待 Activity 执行并返回结果：
+
+```csharp
+var result = await handle.GetResultAsync();
+```
+
+或使用 Temporal CLI 按 Activity ID 等待结果：
+
+```bash
+temporal activity result --activity-id my-standalone-activity-id
+```
+
+## 列出独立 Activity {#list-activities}
+
+使用
+[`client.ListActivitiesAsync()`](https://dotnet.temporal.io/api/Temporalio.Client.ITemporalClient.html)
+列出与[列表过滤器](/list-filter)查询匹配的独立 Activity 执行。结果是一个 `IAsyncEnumerable`，生成 `ActivityExecution` 条目。
+
+这些 API 仅返回独立 Activity 执行。运行在 Workflow 内部的 Activity 不包含在内。
+
+[src/StandaloneActivity/Program.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/StandaloneActivity/Program.cs)
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Common.EnvConfig;
+
+var connectOptions = ClientEnvConfig.LoadClientConnectOptions();
+connectOptions.TargetHost ??= "localhost:7233";
+var client = await TemporalClient.ConnectAsync(connectOptions);
+
+await foreach (var info in client.ListActivitiesAsync(
+    "TaskQueue = 'standalone-activity-sample'"))
+{
+    Console.WriteLine(
+        $"ActivityID: {info.ActivityId}, Type: {info.ActivityType}, Status: {info.Status}");
+}
+```
+
+运行它：
+
+```
+dotnet run --project src/StandaloneActivity list-activities
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity list
+```
+
+查询参数接受与 [Workflow 可见性](/visibility) 相同的[列表过滤器](/list-filter)语法。例如，`"ActivityType = 'ComposeGreeting' AND Status = 'Running'"`。
+
+## 统计独立 Activity {#count-activities}
+
+使用
+[`client.CountActivitiesAsync()`](https://dotnet.temporal.io/api/Temporalio.Client.ITemporalClient.html)
+统计与[列表过滤器](/list-filter)查询匹配的独立 Activity 执行数量。这会返回执行（运行中、已完成、失败等）的总数——不是排队任务的数量。
+它的工作方式与统计 Workflow 执行相同。
+
+[src/StandaloneActivity/Program.cs](https://github.com/temporalio/samples-dotnet/blob/main/src/StandaloneActivity/Program.cs) 
+
+```csharp
+using Temporalio.Client;
+using Temporalio.Common.EnvConfig;
+
+var connectOptions = ClientEnvConfig.LoadClientConnectOptions();
+connectOptions.TargetHost ??= "localhost:7233";
+var client = await TemporalClient.ConnectAsync(connectOptions);
+
+var resp = await client.CountActivitiesAsync(
+    "TaskQueue = 'standalone-activity-sample'");
+Console.WriteLine($"Total activities: {resp.Count}");
+```
+
+运行它：
+
+```
+dotnet run --project src/StandaloneActivity count-activities
+```
+
+或使用 Temporal CLI：
+
+```bash
+temporal activity count
+```
+
+## 使用 Temporal Cloud 运行独立 Activity {#run-standalone-activities-temporal-cloud}
+
+本页上的代码示例使用 `ClientEnvConfig.LoadClientConnectOptions()`，因此相同的代码可以针对 Temporal Cloud 工作——只需通过环境变量或 TOML 配置文件配置连接。
+无需更改代码。
+
+有关连接 Temporal Cloud 的分步指南，包括 Namespace 创建、证书生成和 Cloud UI 中的身份验证设置，请参阅
+[连接到 Temporal Cloud](/develop/dotnet/client/temporal-client#connect-to-temporal-cloud)。
+
+### 使用 mTLS 连接
+
+使用 Temporal Cloud Namespace 设置中的值设置以下环境变量：
+
+```
+export TEMPORAL_ADDRESS=<your-namespace>.<your-account-id>.tmprl.cloud:7233
+export TEMPORAL_NAMESPACE=<your-namespace>.<your-account-id>
+export TEMPORAL_TLS_CLIENT_CERT_PATH='path/to/your/client.pem'
+export TEMPORAL_TLS_CLIENT_KEY_PATH='path/to/your/client.key'
+```
+
+### 使用 API 密钥连接
+
+使用 Temporal Cloud API 密钥设置中的值设置以下环境变量：
+
+```
+export TEMPORAL_ADDRESS=<region>.<cloud_provider>.api.temporal.io:7233
+export TEMPORAL_NAMESPACE=<your-namespace>.<your-account-id>
+export TEMPORAL_API_KEY=<your-api-key>
+```
+
+然后按照前面部分所示运行 Worker 和启动器代码。

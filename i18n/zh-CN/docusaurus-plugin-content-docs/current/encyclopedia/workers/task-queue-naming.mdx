@@ -1,0 +1,322 @@
+---
+id: task-queue-naming
+title: 任务队列和命名最佳实践
+sidebar_label: 任务队列命名
+description: 任务队列名称不匹配会创建单独的队列，阻止 Worker 接收任务并使工作流执行停滞。
+slug: /task-queue/naming
+toc_max_heading_level: 4
+keywords:
+  - task queues
+  - naming conventions
+
+tags:
+  - Workers
+  - Task Queues
+---
+
+# 任务队列名称
+
+Temporal Service 维护一组任务队列，Worker 轮询这些队列以查看需要完成的工作。每个任务队列由一个名称标识，该名称在启动工作流执行时提供给 Temporal Service。
+
+<Tabs groupId="start-workflow-configure-worker-by-sdk" queryString>
+
+<TabItem value="python" label="Python">
+
+**在 Python 中启动工作流的代码摘录**
+
+```python
+client = await Client.connect("localhost:7233", namespace="default")
+
+# Execute a workflow
+result = await client.execute_workflow(
+    GreetingWorkflow.run,
+    name,
+    id="my-workflow",
+    task_queue="my-task-queue-name",
+)
+```
+
+**在 Python 中配置 Worker 的代码摘录**
+
+```python
+worker = Worker(
+    client,
+    task_queue="my-task-queue-name",
+    workflows=[GreetingWorkflow],
+    activities=[activities.say_hello],
+)
+```
+
+</TabItem>
+<TabItem value="go" label="Go">
+
+**在 Go 中启动工作流的代码摘录**
+
+```go
+options := client.StartWorkflowOptions{
+    ID:        "my-workflow",
+    TaskQueue: "my-task-queue-name",
+}
+
+run, err := c.ExecuteWorkflow(ctx, options, ProcessOrderWorkflow, input)
+```
+
+**在 Go 中配置 Worker 的代码摘录**
+
+```go
+w := worker.New(c, "my-task-queue-name", worker.Options{})
+```
+
+</TabItem>
+<TabItem value="java" label="Java">
+
+**在 Java 中启动工作流的代码摘录**
+
+```java
+WorkflowOptions options = WorkflowOptions.newBuilder()
+        .setWorkflowId("my-workflow")
+        .setTaskQueue("my-task-queue-name")
+        .build();
+
+MyWorkflow workflow = client.newWorkflowStub(MyWorkflow.class, options);
+```
+
+**在 Java 中配置 Worker 的代码摘录**
+
+```java
+Worker worker = factory.newWorker("my-task-queue-name");
+```
+
+</TabItem>
+<TabItem value="typescript" label="Typescript">
+
+**在 TypeScript 中启动工作流的代码摘录**
+
+```typescript
+await client.workflow.start(OrderProcessingWorkflow, {
+  args: [order],
+  taskQueue: 'my-task-queue',
+  workflowId: `workflow-order-${order.id},`,
+});
+```
+
+**在 TypeScript 中配置 Worker 的代码摘录**
+
+```typescript
+const worker = await Worker.create({
+  taskQueue: 'my-task-queue',
+  connection,
+  workflowsPath: require.resolve('./workflows'),
+  activities,
+});
+```
+
+</TabItem>
+<TabItem value="dotnet" label=".NET">
+
+**在 C# 和 .NET 中启动工作流的代码摘录**
+
+```csharp
+var options = new WorkflowOptions(
+            id: "translation-workflow",
+            taskQueue: "my-task-queue");
+
+// Run workflow
+var result = await client.ExecuteWorkflowAsync(
+    (TranslationWorkflow wf) => wf.RunAsync(input),
+    options);
+```
+
+**在 C# 和 .NET 中配置 Worker 的代码摘录**
+
+```csharp
+using var worker = new TemporalWorker(
+    client,
+    new TemporalWorkerOptions("my-task-queue")
+    .AddAllActivities(activities)
+    .AddWorkflow<TestWorkflow>());
+```
+
+</TabItem>
+
+</Tabs>
+
+由于任务队列在首次使用时动态创建，因此这两个值之间的不匹配不会导致错误。相反，它将导致创建两个不同的任务队列。因此，Worker 将不会从 Temporal Service 接收任何任务，工作流执行也不会进行。因此，我们建议您在常量为 Client 和 Worker 引用（如果可能）定义任务队列名称，因为这将确保它们始终使用相同的值。
+
+<Tabs groupId="start-workflow-configure-worker-by-sdk" queryString>
+
+<TabItem value="python" label="Python">
+
+**在 Python 中定义包含任务队列名称的常量的代码摘录（在 shared.py 文件中）**
+
+```python
+TASK_QUEUE_NAME = "my-task-queue-name"
+```
+
+**在 Python 中启动工作流（引用用任务队列名称定义的常量）的代码摘录**
+
+```python
+from shared import TASK_QUEUE_NAME
+
+...
+
+client = await Client.connect("localhost:7233", namespace="default")
+
+# Execute a workflow
+result = await client.execute_workflow(
+    GreetingWorkflow.run,
+    name,
+    id="my-workflow",
+    task_queue=TASK_QUEUE_NAME,
+)
+```
+
+**在 Python 中配置 Worker（引用用任务队列名称定义的常量）的代码摘录**
+
+```python
+worker = Worker(
+    client,
+    task_queue=TASK_QUEUE_NAME,
+    workflows=[GreetingWorkflow],
+    activities=[activities.say_hello],
+)
+```
+
+</TabItem>
+<TabItem value="go" label="Go">
+
+**在 Go 中定义包含任务队列名称的常量的代码摘录**
+
+```go
+package app 
+
+const TaskQueueName = "my-taskqueue-name"
+```
+
+**在 Go 中启动工作流（引用用任务队列名称定义的常量）的代码摘录**
+
+```go
+options := client.StartWorkflowOptions{
+    ID:        "my-workflow",
+    TaskQueue: app.TaskQueueName,
+}
+
+run, err := c.ExecuteWorkflow(ctx, options, ProcessOrderWorkflow, input)
+```
+
+**在 Go 中配置 Worker（引用用任务队列名称定义的常量）的代码摘录**
+
+```go
+w := worker.New(c, app.TaskQueueName, worker.Options{})
+```
+
+</TabItem>
+<TabItem value="java" label="Java">
+
+**在 Java 中定义包含任务队列名称的常量的代码摘录**
+
+```java
+package app;
+
+public class Constants {
+
+  public static final String taskQueueName = "my-task-queue-name";
+
+}
+```
+
+**在 Java 中启动工作流（引用用任务队列名称定义的常量）的代码摘录**
+
+```java
+WorkflowOptions options = WorkflowOptions.newBuilder()
+        .setWorkflowId("my-workflow")
+        .setTaskQueue(Constants.taskQueueName)
+        .build();
+
+MyWorkflow workflow = client.newWorkflowStub(MyWorkflow.class, options);
+```
+
+**在 Java 中配置 Worker（引用用任务队列名称定义的常量）的代码摘录**
+
+```java
+Worker worker = factory.newWorker(Constants.taskQueueName);
+```
+
+</TabItem>
+<TabItem value="typescript" label="Typescript">
+
+**在 TypeScript 中定义包含任务队列名称的常量的代码摘录**
+
+```typescript
+const TASK_QUEUE_NAME = 'my-taskqueue-name';
+```
+
+**在 TypeScript 中启动工作流（引用用任务队列名称定义的常量）的代码摘录**
+
+```typescript
+import { TASK_QUEUE_NAME } from './shared';
+
+// additional code would follow
+
+await client.workflow.start(OrderProcessingWorkflow, {
+  args: [order],
+  taskQueue: TASK_QUEUE_NAME,
+  workflowId: `workflow-order-${order.id},`,
+});
+```
+
+**在 TypeScript 中配置 Worker（引用用任务队列名称定义的常量）的代码摘录**
+
+```typescript
+import { TASK_QUEUE_NAME } from './shared';
+
+// additional code would follow
+
+const worker = await Worker.create({
+  taskQueue: TASK_QUEUE_NAME,
+  connection,
+  workflowsPath: require.resolve('./workflows'),
+  activities,
+});
+```
+
+</TabItem>
+<TabItem value="dotnet" label=".NET">
+
+**在 C# 和 .NET 中定义包含任务队列名称的常量的代码摘录**
+
+```csharp
+public static class WorkflowConstants
+{
+    public const string TaskQueueName = "translation-tasks";
+}
+```
+
+**在 C# 和 .NET 中启动工作流（引用用任务队列名称定义的常量）的代码摘录**
+
+```csharp
+var options = new WorkflowOptions(
+            id: "translation-workflow",
+            taskQueue: WorkflowConstants.TaskQueueName);
+
+// Run workflow
+var result = await client.ExecuteWorkflowAsync(
+    (TranslationWorkflow wf) => wf.RunAsync(input),
+    options);
+```
+
+**在 C# 和 .NET 中配置 Worker（引用用任务队列名称定义的常量）的代码摘录**
+
+```csharp
+using var worker = new TemporalWorker(
+    client,
+    new TemporalWorkerOptions(WorkflowConstants.TaskQueueName)
+    .AddAllActivities(activities)
+    .AddWorkflow<TranslationWorkflow>());
+```
+
+</TabItem>
+
+</Tabs>
+
+但是，并非总是能够为任务队列名称定义常量，例如当用于启动工作流的 Client 运行在另一个系统上或使用不同编程语言实现时。

@@ -1,0 +1,260 @@
+---
+id: interceptors
+title: 拦截器 - Python SDK
+sidebar_label: 拦截器
+description:
+  在 Temporal Python SDK 中实现拦截器，以管理入站和出站 SDK 调用、增强追踪功能，以及为 Workflow 和 Activity 添加授权。
+toc_max_heading_level: 2
+keywords:
+  - interceptors
+tags:
+  - 拦截器
+  - Python SDK
+  - Temporal SDKs
+---
+
+拦截器是 SDK 钩子，允许你拦截入站和出站 Temporal 调用。你可以使用它们在许多调用中添加通用行为，例如追踪和上下文传播。
+这类似于在 Web 框架（如
+[Django](https://docs.djangoproject.com/en/5.2/topics/http/middleware/)、
+[Starlette](https://www.starlette.io/middleware/) 和
+[Flask](https://flask.palletsprojects.com/en/stable/lifecycle/#middleware)）中使用中间件。
+
+拦截器有两种类型——入站和出站。
+
+* 出站拦截器包装网络调用，在调用到达网络之前和网络返回之后运行。
+* 入站拦截器在网络跳跃之后运行，包装应用程序代码，在代码开始之前和返回之后运行。
+
+具体来说，你可以通过这种方式修改五类入站和出站调用：
+
+| | [出站客户端](https://python.temporal.io/temporalio.client.OutboundInterceptor.html) | [入站 Workflow](https://python.temporal.io/temporalio.worker.WorkflowInboundInterceptor.html) | [出站 Workflow](https://python.temporal.io/temporalio.worker.WorkflowOutboundInterceptor.html) | [入站 Activity](https://python.temporal.io/temporalio.worker.ActivityInboundInterceptor.html) | [出站 Activity](https://python.temporal.io/temporalio.worker.ActivityOutboundInterceptor.html) |
+| --- | --- | --- | --- | --- | --- |
+| **描述** | 包装从应用程序到 Temporal Client 的调用，以启动 Workflow 或向其发送[消息](/encyclopedia/workflow-message-passing/) | 包装到达 [Workflow 执行](/workflow-execution) 的调用，如执行 Workflow、处理[消息](/encyclopedia/workflow-message-passing/) | 包装 [Workflow](/workflow-definition) 对 SDK 的调用，如调度 [Activities](/activities)、启动[子 Workflow](/child-workflows)和调用 [Nexus Operations](/nexus) | 包装到达 [Activity 执行](/activity-execution) 的调用 | 包装 [Activity](/activities) 对 SDK 的调用，如发送[心跳](/encyclopedia/detecting-activity-failures#activity-heartbeat)和读取 Activity 信息 |
+| **运行在** | 客户端 | Worker（Workflow 沙箱） | Worker（Workflow 沙箱） | Worker（Activity 上下文） | Worker（Activity 上下文） |
+| **示例方法** | `start_workflow()`、`signal_workflow()`、`list_workflows()` | `execute_workflow()`、`handle_query()`、`handle_signal()`、`handle_update_handler()` | `start_activity()`、`start_child_workflow()`、`signal_child_workflow()`、`start_nexus_operation()` | `execute_activity()` | `info()`、`heartbeat()` |
+
+这些不是详尽的列表；请参阅每个类别的链接 API 文档。
+
+:::warning Workflow 拦截器和重放
+
+Workflow 入站和出站拦截器方法也在[重放](/develop/python/best-practices/testing-suite#replay)期间执行。在这些拦截器中使用重放安全的 API 进行日志记录、随机性和时间。
+有关详细信息，请参阅[开发 Workflow 逻辑](/develop/python/workflows/basics#workflow-logic-requirements)。
+
+如果要为所有入站 Workflow 调用处理程序编写通用代码但希望跳过只读操作，请检查 `workflow.unsafe.is_read_only()`。
+
+Activity 和 Client 拦截器不受重放影响。
+
+:::
+
+## 注册拦截器 {#register}
+
+注册拦截器意味着向 SDK 提供一个拦截器实例，以便 Temporal 在发生匹配的 Client 或 Worker 调用时可以调用它。注册后，拦截器作为调用路径的一部分运行，可以观察或修改请求和响应数据。
+
+### 在 Client 上注册
+
+在 `Client.connect()` 的 `interceptors` 参数中传递拦截器。Client 拦截器修改出站调用，如启动和信号发送 Workflow。
+
+```python
+client = await Client.connect(
+    "localhost:7233",
+    interceptors=[TracingInterceptor()],
+)
+```
+
+`interceptors` 列表可以包含多个拦截器。
+在这种情况下，它们形成一个链：列表中拦截器实例上实现的方法可以执行副作用，并在将数据传递给链中下一个拦截器的相应方法之前修改数据。
+
+### 通过插件注册
+
+如果你要构建可重用库或希望将拦截器与其他原语捆绑在一起，可以通过[插件](/develop/plugins-guide#interceptors)注册它们。
+
+### 仅在 Worker 上注册
+
+如果你的拦截器不影响 Client，可以在 `Worker()` 的 `interceptors` 参数中传递拦截器。
+Worker 拦截器修改入站和出站 Workflow 和 Activity 调用。
+
+```python
+worker = Worker(
+    client,
+    task_queue="my-task-queue",
+    interceptors=[SomeWorkerInterceptor()],
+    # ...
+)
+```
+
+:::note
+
+如果你的拦截器类同时继承自 `client.Interceptor` 和 `worker.Interceptor`，请将其传递给 `Client.connect()` 而不是 `Worker()` 构造函数。Worker 会自动使用其底层 Client 的拦截器。
+
+:::
+
+## 注册拦截器 {#register}
+
+注册拦截器意味着向 SDK 提供一个拦截器实例，以便 Temporal 在发生匹配的 Client 或 Worker 调用时可以调用它。注册后，拦截器作为调用路径的一部分运行，可以观察或修改请求和响应数据。
+
+### 在 Client 上注册
+
+在 `Client.connect()` 的 `interceptors` 参数中传递拦截器。Client 拦截器修改出站调用，如启动和信号发送 Workflow。
+
+```python
+client = await Client.connect(
+    "localhost:7233",
+    interceptors=[TracingInterceptor()],
+)
+```
+
+`interceptors` 列表可以包含多个拦截器。在这种情况下，它们形成一个链：列表中拦截器实例上实现的方法可以执行副作用，并在将数据传递给链中下一个拦截器的相应方法之前修改数据。
+
+### 通过插件注册
+
+如果你要构建可重用库或希望将拦截器与其他原语捆绑在一起，可以通过[插件](/develop/plugins-guide#interceptors)注册它们。
+
+### 仅在 Worker 上注册
+
+如果你的拦截器不影响 Client，可以在 `Worker()` 的 `interceptors` 参数中传递拦截器。
+Worker 拦截器修改入站和出站 Workflow 和 Activity 调用。
+
+```python
+worker = Worker(
+    client,
+    task_queue="my-task-queue",
+    interceptors=[SomeWorkerInterceptor()],
+    # ...
+)
+```
+
+:::note
+
+如果你的拦截器类同时继承自 `client.Interceptor` 和 `worker.Interceptor`，请将其传递给 `Client.connect()` 而不是 `Worker()` 构造函数。Worker 会自动使用其底层 Client 的拦截器。
+
+:::
+
+## 如何在 Python 中实现拦截器
+
+拦截器作为链运行。每个拦截器包装整个内部调用：你的代码在调用之前运行，调用 `next` 执行链的其余部分，然后在调用完成后运行。这意味着你可以在任一阶段检查或修改 `input` 和结果、处理错误以及执行副作用。
+
+### 实现 Client 调用拦截器
+
+要修改出站 Client 调用，定义一个继承自
+[`client.Interceptor`](https://python.temporal.io/temporalio.client.Interceptor.html) 的类，并实现方法 `intercept_client()` 以返回实现你要修改的出站 Client 调用子集的
+[`OutboundInterceptor`](https://python.temporal.io/temporalio.client.OutboundInterceptor.html) 实例。
+
+此示例在出站 Client 调用上实现一个拦截器，该拦截器在出站 `headers` 字段中设置某个键。
+用户 ID 通过在出站请求的 header 字段中发送来进行上下文传播：
+
+```python
+class ContextPropagationInterceptor(
+    temporalio.client.Interceptor, temporalio.worker.Interceptor
+):
+    def __init__(
+        self,
+        payload_converter: temporalio.converter.PayloadConverter = temporalio.converter.default().payload_converter,
+    ) -> None:
+        self._payload_converter = payload_converter
+
+    def intercept_client(
+        self, next: temporalio.client.OutboundInterceptor
+    ) -> temporalio.client.OutboundInterceptor:
+        return _ContextPropagationClientOutboundInterceptor(
+            next, self._payload_converter
+        )
+
+def set_header_from_context(
+    input: _InputWithHeaders, payload_converter: temporalio.converter.PayloadConverter
+) -> None:
+    user_id_val = user_id.get()
+    if user_id_val:
+        input.headers = {
+            **input.headers,
+            HEADER_KEY: payload_converter.to_payload(user_id_val),
+        }
+
+class _ContextPropagationClientOutboundInterceptor(
+    temporalio.client.OutboundInterceptor
+):
+    def __init__(
+        self,
+        next: temporalio.client.OutboundInterceptor,
+        payload_converter: temporalio.converter.PayloadConverter,
+    ) -> None:
+        super().__init__(next)
+        self._payload_converter = payload_converter
+
+    async def start_workflow(
+        self, input: temporalio.client.StartWorkflowInput
+    ) -> temporalio.client.WorkflowHandle[Any, Any]:
+        set_header_from_context(input, self._payload_converter)
+        return await super().start_workflow(input)
+```
+
+你的 Worker 和 Client 拦截器通常会共享代码，因为它们实现紧密相关的逻辑。
+在 Python SDK 中，你通常会创建一个同时继承自 `client.Interceptor` 和 `worker.Interceptor` 的拦截器类，如上所述，因为它们的方法集不重叠。
+
+然后你可以在 client/starter 代码中[注册](#register)此拦截器。
+
+你的拦截器类不需要实现每个方法；默认实现始终是将数据传递给拦截器链中的下一个方法。
+在执行过程中，当 SDK 遇到入站 Activity 调用时，它会查找第一个 Interceptor 实例，获取适当的拦截方法并调用它。
+被拦截的方法将执行其功能，然后调用链中下一个 Interceptor 的相同方法。
+在链的末端，SDK 将调用"真正的"SDK 方法。
+
+### 实现 Worker 调用拦截器
+
+要修改入站和出站 Workflow 和 Activity 调用，定义一个继承自 `worker.Interceptor` 的类。这是一个接口，有两个方法名为 `intercept_activity` 和 `workflow_interceptor_class`，你可以使用它们来配置 Activity 和 Workflow 调用的拦截。`intercept_activity` 返回一个 `ActivityInboundInterceptor`。
+
+此示例演示使用拦截器来测量[调度到开始](/encyclopedia/detecting-activity-failures#schedule-to-start-timeout)和调度到关闭的延迟。
+注意拦截器如何包装调用：它在 `execute_activity` 之前记录调度到开始，然后在完成之后记录调度到关闭：
+
+```python
+from datetime import datetime, timezone
+from temporalio import activity
+from temporalio.worker import (
+    ActivityInboundInterceptor,
+    ExecuteActivityInput,
+    Interceptor,
+    Worker,
+)
+
+class SimpleWorkerInterceptor(Interceptor):
+    def intercept_activity(
+        self, next: ActivityInboundInterceptor
+    ) -> ActivityInboundInterceptor:
+        return ActivityMetricsInterceptor(next)
+
+
+class ActivityMetricsInterceptor(ActivityInboundInterceptor):
+    async def execute_activity(self, input: ExecuteActivityInput):
+        info = activity.info()
+        meter = activity.metric_meter()
+        attrs = {"workflow_type": info.workflow_type}
+
+        # 在 activity 执行之前：记录调度到开始
+        schedule_to_start = info.started_time - info.current_attempt_scheduled_time
+        meter.create_histogram_timedelta(
+            "custom_activity_schedule_to_start_latency",
+            description="Time between activity scheduling and start",
+            unit="duration",
+        ).record(schedule_to_start, attrs)
+
+        # 执行 activity
+        result = await self.next.execute_activity(input)
+
+        # 在 activity 完成后：记录调度到关闭
+        elapsed = datetime.now(timezone.utc) - info.current_attempt_scheduled_time
+        meter.create_histogram_timedelta(
+            "custom_activity_schedule_to_close_latency",
+            description="Time between activity scheduling and completion",
+            unit="duration",
+        ).record(elapsed, attrs)
+
+        return result
+
+client = await Client.connect(
+    "localhost:7233",
+)
+worker = Worker(
+    client,
+    interceptors=[SimpleWorkerInterceptor()],
+    # ...
+)
+```
+
+`workflow_interceptor_class` 返回一个 `WorkflowInboundInterceptor`，其工作方式与 `ActivityInboundInterceptor` 类似。

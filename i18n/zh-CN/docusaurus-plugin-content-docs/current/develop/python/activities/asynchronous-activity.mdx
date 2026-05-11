@@ -1,0 +1,51 @@
+---
+id: asynchronous-activity
+title: 异步活动完成 - Python SDK
+sidebar_label: 异步活动完成
+description: 使用 Temporal Python SDK 异步完成活动。遵循活动完成的三个步骤，并使用 Temporal Client 进行心跳和更新。
+toc_max_heading_level: 2
+keywords:
+  - asynchronous activity completion
+  - temporal python activities
+  - async activity execution
+  - temporal task token
+  - temporal activity heartbeat
+  - async activity updates
+  - temporal client for activities
+  - activity function async completion
+tags:
+  - Activities
+  - Python SDK
+  - Temporal SDKs
+---
+
+**如何使用 Temporal Python SDK 异步完成活动。**
+
+[异步活动完成](/activity-execution#asynchronous-activity-completion) 使活动函数能够返回而不完成活动执行。
+
+需要遵循三个步骤：
+
+1. 活动向外部系统提供完成活动执行所需的标识信息。
+   标识信息可以是[任务令牌](/activity-execution#task-token)，或命名空间、工作流 Id 和活动 Id 的组合。
+2. 活动函数以将其标识为等待外部系统完成的方式完成。
+3. 使用 Temporal Client 进行心跳并完成活动。
+
+要将活动标记为异步完成，请在活动内部执行以下操作。
+
+```python
+# 捕获令牌以供后续完成
+captured_token = activity.info().task_token
+activity.raise_complete_async()
+```
+
+要在活动外部更新活动，请使用 [get_async_activity_handle()](https://python.temporal.io/temporalio.client.Client.html#get_async_activity_handle) 方法获取活动的句柄。
+
+```python
+handle = my_client.get_async_activity_handle(task_token=captured_token)
+```
+
+然后，在该句柄上，您可以调用活动的结果、`heartbeat`、`complete`、`fail` 或 `report_cancellation` 方法来更新活动。
+
+```python
+await handle.complete("Completion value.")
+```

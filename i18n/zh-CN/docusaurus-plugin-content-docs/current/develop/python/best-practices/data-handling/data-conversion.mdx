@@ -1,0 +1,157 @@
+---
+id: data-conversion
+title: 有效负载转换 - Python SDK
+sidebar_label: 有效负载转换
+slug: /develop/python/data-handling/data-conversion
+toc_max_heading_level: 2
+tags:
+  - 数据转换器
+  - Python SDK
+  - Temporal SDKs
+description: 在 Python SDK 中使用有效负载转换器自定义 Temporal 序列化应用程序对象的方式，包括 Pydantic 和自定义类型示例。
+---
+
+Payload 转换器将您的应用程序对象序列化为 `Payload`，并将其反序列化回来。
+`Payload` 是 Temporal 用于传输数据的带有元数据的二进制形式。
+
+默认情况下，Temporal 使用处理 `None`、`bytes`、protobuf 消息和任何 JSON 可序列化内容的 `DefaultPayloadConverter`。
+只有当您的应用程序使用非原生支持的类型时，您才需要自定义 Payload 转换器。
+
+## 默认支持的类型
+
+默认数据转换器支持转换多种类型，包括：
+
+- `None`
+- `bytes`
+- `google.protobuf.message.Message` — 编码时为 JSON，但可以从其他语言解码二进制 proto
+- 任何可以转换为 JSON 的内容，包括：
+  - 任何 [`json.dump`](https://docs.python.org/3/library/json.html#json.dump) 原生支持的内容
+  - [dataclasses](https://docs.python.org/3/library/dataclasses.html)
+  - 迭代器，包括 JSON dump 默认可能不支持的迭代器，例如 `set`
+  - [IntEnum、StrEnum](https://docs.python.org/3/library/enum.html) 基于的枚举
+  - [UUID](https://docs.python.org/3/library/uuid.html)
+
+尽管工作流、更新、信号和查询都可以用多个输入参数定义，但我们强烈鼓励用户使用单个 `dataclass` 或 Pydantic 模型参数，这样可以轻松添加具有默认值的字段而不会破坏兼容性。
+类似建议适用于返回值。
+
+具有泛型的类可能无法正确解析泛型。
+当前实现没有泛型类型解析。
+用户应使用具体类型。
+
+## 使用 Pydantic 模型
+
+要使用 Pydantic 模型实例，请在创建 Client 实例时安装 Pydantic 并设置 Pydantic 数据转换器：
+
+```python
+from temporalio.contrib.pydantic import pydantic_data_converter
+
+client = Client(data_converter=pydantic_data_converter, ...)
+```
+
+此数据转换器支持 Pydantic 支持的所有[类型](https://docs.pydantic.dev/latest/api/standard_library_types/)与 JSON 之间的转换。
+除了 Pydantic 模型，支持的类型还包括：
+
+- [`json.dumps()`](https://docs.python.org/3/library/json.html#py-to-json-table) 默认支持的所有内容。
+- `json.dumps()` 默认不支持的多种标准库类型，包括 dataclasses、datetime 模块的类型、集合、UUID 等。
+- 由这些任意嵌套程度组成的自定义类型。
+  例如，带有 `datetime` 字段的 Pydantic 模型列表。
+
+有关完整详细信息，请参阅 [Pydantic 文档](https://docs.pydantic.dev/latest/api/standard_library_types/)。
+
+:::note
+
+此数据转换器不支持 Pydantic v1。
+如果您尚无法从 Pydantic v1 升级，请参阅 https://github.com/temporalio/samples-python/tree/main/pydantic_converter/v1 以获取有限的 v1 支持。
+
+:::
+
+`datetime.date`、`datetime.time` 和 `datetime.datetime` 只能与 Pydantic 数据转换器一起使用。
+
+## 默认转换器的工作原理
+
+默认转换器是一个 `CompositePayloadConverter`，它按顺序尝试每个编码转换器，直到有一个处理该值。
+在序列化时，每个 `EncodingPayloadConverter` 按顺序使用，直到有一个成功。
+
+Payload 转换器可以独立于 Payload Codec 进行自定义。
+
+## 自定义 Payload 转换器
+
+要处理自定义数据类型，请创建一个新的 `EncodingPayloadConverter`。
+例如，要支持 `IPv4Address` 类型：
+
+```python
+class IPv4AddressEncodingPayloadConverter(EncodingPayloadConverter):
+    @property
+    def encoding(self) -> str:
+        return "text/ipv4-address"
+
+    def to_payload(self, value: Any) -> Optional[Payload]:
+        if isinstance(value, ipaddress.IPv4Address):
+            return Payload(
+                metadata={"encoding": self.encoding.encode()},
+                data=str(value).encode(),
+            )
+        else:
+            return None
+
+    def from_payload(self, payload: Payload, type_hint: Optional[Type] = None) -> Any:
+        assert not type_hint or type_hint is ipaddress.IPv4Address
+        return ipaddress.IPv4Address(payload.data.decode())
+
+class IPv4AddressPayloadConverter(CompositePayloadConverter):
+    def __init__(self) -> None:
+        # 只需将我们的添加在默认值之前
+        super().__init__(
+            IPv4AddressEncodingPayloadConverter(),
+            *DefaultPayloadConverter.default_encoding_payload_converters,
+        )
+
+my_data_converter = dataclasses.replace(
+    DataConverter.default,
+    payload_converter_className=IPv4AddressPayloadConverter,
+)
+```
+
+### 为自定义类型自定义 JSON 转换器
+
+如果需要让您的自定义类型在列表、联合和其他集合中工作，请自定义现有 JSON 转换器，而不是添加新的编码转换器。
+JSON 转换器在列表最后，因此它处理任何其他未知类型。
+
+使用自定义 `json.JSONEncoder` 自定义序列化，使用自定义 `JSONTypeConverter` 自定义反序列化：
+
+```python
+class IPv4AddressJSONEncoder(AdvancedJSONEncoder):
+    def default(self, o: Any) -> Any:
+        if isinstance(o, ipaddress.IPv4Address):
+            return str(o)
+        return super().default(o)
+
+class IPv4AddressJSONTypeConverter(JSONTypeConverter):
+    def to_typed_value(
+        self, hint: Type, value: Any
+    ) -> Union[Optional[Any], _JSONTypeConverterUnhandled]:
+        if issubclass(hint, ipaddress.IPv4Address):
+            return ipaddress.IPv4Address(value)
+        return JSONTypeConverter.Unhandled
+
+class IPv4AddressPayloadConverter(CompositePayloadConverter):
+    def __init__(self) -> None:
+        # 用我们的编码器和类型转换器替换默认的 JSON plain
+        json_converter = JSONPlainPayloadConverter(
+            encoder=IPv4AddressJSONEncoder,
+            custom_type_converters=[IPv4AddressJSONTypeConverter()],
+        )
+        super().__init__(
+            *[
+                c if not isinstance(c, JSONPlainPayloadConverter) else json_converter
+                for c in DefaultPayloadConverter.default_encoding_payload_converters
+            ]
+        )
+
+my_data_converter = dataclasses.replace(
+    DataConverter.default,
+    payload_converter_className=IPv4AddressPayloadConverter,
+)
+```
+
+现在 `IPv4Address` 可用于类型提示，包括集合、可选类型等。

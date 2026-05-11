@@ -1,0 +1,135 @@
+---
+id: enriching-ui
+title: 丰富用户界面 - Python SDK
+sidebar_label: 丰富 UI
+description: 使用 Python SDK 向 Temporal UI 中的 Workflow 和事件添加上下文信息。
+toc_max_heading_level: 3
+keywords:
+  - ui enrichment
+  - workflow context
+  - static summary
+  - static details
+  - activity summary
+  - timer summary
+tags:
+  - UI 丰富
+  - Python SDK
+  - Temporal SDKs
+---
+
+
+Temporal 支持使用元数据向 Workflow 和事件添加上下文。
+这有助于用户识别和理解 Workflow 及其操作。
+
+## 向 Workflow 添加摘要和详情
+
+### 启动 Workflow
+
+启动 Workflow 时，你可以提供静态摘要和详情以帮助在 UI 中识别 Workflow：
+
+```python
+# 启动带有静态摘要和详情的 Workflow
+handle = await client.start_workflow(
+    YourWorkflow.run,
+    "workflow input",
+    id="your-workflow-id",
+    task_queue="your-task-queue",
+    static_summary="Order processing for customer #12345",
+    static_details="Processing premium order with expedited shipping"
+)
+```
+
+`static_summary` 是在 Workflow 列表视图中显示的单行描述，限制为 200 字节。
+`static_details` 可以是多行的，提供更全面的信息，显示在 Workflow 详情视图中，更大限制为 20K 字节。
+
+输入格式是标准 Markdown，不包括图片、HTML 和脚本。
+
+你也可以使用 `execute_workflow` 方法和相同的参数：
+
+```python
+result = await client.execute_workflow(
+    YourWorkflow.run,
+    "workflow input",
+    id="your-workflow-id",
+    task_queue="your-task-queue",
+    static_summary="Order processing for customer #12345",
+    static_details="Processing premium order with expedited shipping"
+)
+```
+
+### 在 Workflow 内部
+
+在 Workflow 内部，你可以获取和设置_当前 Workflow 详情_。
+与在 Workflow 启动时设置的静态摘要/详情不同，此值可以在 Workflow 生命周期内更新。
+当前 Workflow 详情也采用 Markdown 格式（不包括图片、HTML 和脚本），可以跨越多行。
+
+```python
+@workflow.defn
+
+class YourWorkflow:
+    @workflow.run
+    async def run(self, input: str) -> str:
+        # 获取当前详情
+        current_details = workflow.get_current_details()
+        print(f"Current details: {current_details}")
+        
+        # 设置/更新当前详情
+        workflow.set_current_details("Updated workflow details with new status")
+        
+        return "Workflow completed"
+```
+
+### 向 Activity 和 Timer 添加摘要
+
+你可以在从 Workflow 启动 Activity 时附加元数据参数 `summary`：
+
+```python
+@workflow.defn
+
+class YourWorkflow:
+    @workflow.run
+    async def run(self, input: str) -> str:
+        # 使用摘要启动 activity
+        result = await workflow.execute_activity(
+            your_activity,
+            input,
+            start_to_close_timeout=timedelta(seconds=10),
+            summary="Processing user data"
+        )
+        return result
+```
+
+类似地，你可以向 Workflow 中的 Timer 附加 `summary`：
+
+```python
+@workflow.defn
+
+class YourWorkflow:
+    @workflow.run
+    async def run(self, input: str) -> str:
+        # 使用摘要创建 timer
+        await workflow.sleep(timedelta(minutes=5), summary="Waiting for payment confirmation")
+        return "Timer completed"
+```
+`summary` 的输入格式是字符串，限制为 200 字节。
+
+## 在 UI 中查看摘要和详情
+
+将摘要和详情添加到 Workflow、Activity 和 Timer 后，你可以在 Temporal Web UI 中查看这些丰富的信息。
+导航到 Workflow 的详情页面，会在两个关键位置显示元数据：
+
+### Workflow 概览部分
+
+在 Workflow 详情页面顶部，你可以找到 Workflow 级别的元数据：
+
+- **摘要和详情** - 显示启动 Workflow 时设置的静态摘要和静态详情
+- **当前详情** - 显示可在 Workflow 执行期间更新的动态详情
+
+所有 Workflow 详情都支持标准 Markdown 格式（不包括图片、HTML 和脚本），允许你创建丰富的结构化信息显示。
+
+### 事件历史
+
+当可用时，Workflow 事件历史中的各个事件会显示其关联的摘要。
+
+Workflow、Activity 和 Timer 摘要以紫色文本显示在其相应事件旁边，无需展开事件详情即可提供即时上下文。
+当你展开事件时，摘要也会在详细视图中突出显示。

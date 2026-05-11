@@ -1,0 +1,239 @@
+---
+id: ai-sdk
+title: AI SDK by Vercel 集成
+sidebar_label: AI SDK by Vercel 集成
+toc_max_heading_level: 2
+keywords:
+  - ai
+  - agents
+  - vercel
+tags:
+  - AI SDK
+  - TypeScript SDK
+  - Temporal SDKs
+description: 使用 Temporal TypeScript SDK 和 AI SDK 在 TypeScript 中实现 AI 应用。
+---
+
+Temporal 与 [Vercel 的 AI SDK](https://ai-sdk.dev/) 的集成让您可以直接在 Workflow 代码中使用 AI SDK 的 API，而 Temporal 处理持久执行。
+
+像所有 API 调用一样，LLM API 调用是非确定性的。在 [Temporal 应用](/glossary#temporal-application) 中，这意味着您不能直接从 [Workflow](/glossary#workflow) 直接进行 LLM 调用；它们必须作为 [Activity](/glossary#activity) 运行。AI SDK 插件自动处理这个问题：当您调用 AI SDK 中的方法（如 `generateText()`）时，插件在后台将这些调用包装在 Activity 中。这保留了您已经熟悉的 Vercel AI SDK 开发者体验，而 Temporal 为您处理持久执行。
+
+本指南中的所有代码片段均来自 TypeScript SDK [ai-sdk 示例](https://github.com/temporalio/samples-typescript/tree/main/ai-sdk)。请参阅示例以获取完整代码并在本地运行。
+
+:::info
+
+Vercel AI SDK 集成处于公开预览阶段。有关更多信息，请参阅 [Temporal 产品发布阶段指南](/evaluate/development-production-features/release-stages)。
+
+:::
+
+## 前置条件
+
+- 本指南假设您已经熟悉 Vercel AI SDK。如果不熟悉，请参阅 [Vercel AI SDK 文档](https://ai-sdk.dev/) 了解更多详情。
+- 如果您是 Temporal 的新手，我们还建议您阅读[了解 Temporal](/evaluate/understanding-temporal)文档或参加 [Temporal 101](https://learn.temporal.io/courses/temporal_101/) 课程来了解 Temporal 的基础知识。
+- 确保您已按照[使用 TypeScript SDK 设置本地开发环境](/develop/typescript/set-up-your-local-typescript)指南设置了本地开发环境。完成后，如果您想本地测试代码，请保持 Temporal 开发服务器运行。
+
+## 配置 Worker 使用 AI SDK
+
+Worker 是 Temporal 应用的计算层。它们负责执行定义您的 [Workflow](/glossary#workflow) 和 [Activity](/glossary#activity) 的代码。在使用 Vercel AI SDK 执行 Workflow 或 Activity 之前，您需要创建一个 Worker 并配置它使用 AI SDK 插件。
+
+按照以下步骤配置您的 Worker。
+
+1. 安装 `@temporalio/ai-sdk` 包。
+
+   ```bash
+   npm install @temporalio/ai-sdk
+   ```
+
+2. 创建一个 `worker.ts` 文件并配置 Worker 使用 AI SDK 插件。
+
+   ```ts {9-11}
+   import { openai } from '@ai-sdk/openai';
+   import { AiSdkPlugin } from '@temporalio/ai-sdk';
+
+   //... other import statements, initializing a connection
+   //  to the Temporal Service to be used by the Worker
+
+   const worker = await Worker.create({
+     plugins: [
+       new AiSdkPlugin({
+         modelProvider: openai,
+       }),
+     ],
+     connection,
+     namespace: 'default',
+     taskQueue: 'ai-sdk',
+     workflowsPath: require.resolve('./workflows'),
+     activities,
+   });
+
+   // ... code that runs the worker
+   ```
+
+   `modelProvider` 指定在创建模型时使用哪个 AI 提供者。选择最适合您需求的提供者。在 Worker 选项中，您还指定 Worker 在 `default` 命名空间中轮询 `ai-sdk` 任务队列的工作。确保配置您的 Client 应用使用相同的任务队列和命名空间。
+
+3. 运行 Worker。此 Worker 现在将轮询 Temporal Service 在 `default` 命名空间中的 `ai-sdk` 任务队列上的工作，直到您停止它。
+
+   ```bash
+   nodemon worker.ts
+   ```
+
+   您必须确保 Worker 进程可以访问您的 API 凭证。大多数提供者 SDK 从环境变量读取凭证。请参阅 [Vercel AI SDK 文档](https://ai-sdk.dev/providers/ai-sdk-providers) 了解如何为您选择的提供者设置环境变量。
+
+   :::tip
+
+   您只需要将提供者凭证提供给 Worker 进程。发送请求到 Temporal Service 启动 Workflow 执行的客户端应用不需要知道这些凭证。
+
+   :::
+
+请参阅 [ai-sdk 示例](https://github.com/temporalio/samples-typescript/tree/main/ai-sdk) 中的完整示例。
+
+## 开发一个简单的 Haiku Agent
+
+为了帮助您入门，您可以开发一个简单的 Haiku Agent，根据提示生成俳句。
+
+如果您不使用 Temporal，您会编写如下代码来生成俳句：
+
+```ts
+import { generateText } from 'ai';
+import { openai } from '@ai-sdk/openai';
+
+async function haikuAgent(prompt: string): Promise<string> {
+  const result = await generateText({
+    model: openai('gpt-4o-mini'),
+    prompt,
+    system: 'You only respond in haikus.',
+  });
+  return result.text;
+}
+```
+
+要向您的 agent 添加持久执行，请将 agent 实现为 Temporal Workflow。照常使用 AI SDK，但传入 `temporalProvider.languageModel()` 作为模型。您提供的字符串（如 `'gpt-4o-mini'`）被传递给您配置的 `modelProvider` 来创建模型。
+
+```ts {2,6}
+import { generateText } from 'ai';
+import { temporalProvider } from '@temporalio/ai-sdk';
+
+export async function haikuAgent(prompt: string): Promise<string> {
+  const result = await generateText({
+    model: temporalProvider.languageModel('gpt-4o-mini'),
+    prompt,
+    system: 'You only respond in haikus.',
+  });
+  return result.text;
+}
+```
+
+只需两行更改，您就为您的 agent 添加了持久执行。您的 agent 现在获得自动重试、超时，以及在进程崩溃时长时间运行而不丢失状态的能力。
+
+## 为您的持久 agent 提供工具
+
+Vercel AI SDK 让您为 agent 提供工具，当模型调用它们时，它们在 Workflow 中执行。因为工具函数在 Workflow 上下文中运行，所以它们必须遵循 Workflow 规则。这意味着它们必须调用 Activity 或子 Workflow 来执行非确定性操作（如 API 调用）。
+
+例如，如果您想调用外部 API 获取天气，您可以将其实现为 Activity 并从工具函数调用它。以下是获取给定位置天气的 Activity 示例：
+
+<!--SNIPSTART typescript-vercel-ai-sdk-weather-activity -->
+[ai-sdk/src/activities.ts](https://github.com/temporalio/samples-typescript/blob/main/ai-sdk/src/activities.ts)
+```ts
+export async function getWeather(input: {
+  location: string,
+}): Promise<{ city: string; temperatureRange: string; conditions: string }> {
+  return {
+    city: input.location,
+    temperatureRange: '14-20C',
+    conditions: 'Sunny with wind.',
+  };
+}
+```
+<!--SNIPEND-->
+
+然后在您的 agent 实现中，使用 `tools` 选项向模型提供工具，并指示模型在需要时使用工具。
+
+```ts {15-23}
+import { proxyActivities } from '@temporalio/workflow';
+import { generateText, tool } from 'ai';
+import { temporalProvider } from '@temporalio/ai-sdk';
+import { z } from 'zod';
+
+const { getWeather } = proxyActivities<typeof activities>({
+  startToCloseTimeout: '1 minute',
+});
+
+export async function toolsAgent(question: string): Promise<string> {
+  const result = await generateText({
+    model: temporalProvider.languageModel('gpt-4o-mini'),
+    prompt: question,
+    system: 'You are a helpful agent.',
+    tools: {
+      getWeather: tool({
+        description: 'Get the weather for a given city',
+        inputSchema: z.object({
+          location: z.string().describe('The location to get the weather for'),
+        }),
+        execute: getWeather,
+      }),
+    },
+    stopWhen: stepCountIs(5),
+  });
+  return result.text;
+}
+```
+
+## 与模型上下文协议 (MCP) 服务器集成
+
+[模型上下文协议 (MCP)](https://modelcontextprotocol.io/) 是一个开放标准，让 AI 应用连接到外部工具和数据源。对 MCP 服务器的调用是对外部 API 的调用，因此是非确定性的，通常需要实现为 Activity。Temporal AI SDK 集成为您处理这个问题，并提供了一个内置的无状态 MCP 客户端实现，您可以在 Workflow 内部使用。
+
+按照以下步骤将您的 agent 与 MCP 服务器集成。
+
+1. 使用 `@ai-sdk/mcp` 包中的 `experimental_createMCPClient` 函数创建到 MCP 服务器的连接。您可以通过在 `mcpClientFactories` 中提供多个工厂函数来注册多个 MCP 服务器。
+
+   ```ts
+   import { experimental_createMCPClient as createMCPClient } from '@ai-sdk/mcp';
+   import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+   const mcpClientFactories = {
+     testServer: () =>
+       createMCPClient({
+         transport: new StdioClientTransport({
+           command: 'node',
+           args: ['lib/mcp-server.js'],
+         }),
+       }),
+   };
+   ```
+
+   该示例使用 `StdioClientTransport` 作为客户端-服务器通信的传输机制。每次 Worker 处理需要与 MCP 服务器通信的任务时，它会启动服务器进程并根据任务需要连接到它。
+
+2. 配置 Worker 使用 MCP 客户端工厂。
+
+   ```ts {5}
+   const worker = await Worker.create({
+     plugins: [
+       new AiSdkPlugin({
+         modelProvider: openai,
+         mcpClientFactories
+       }),
+     ]},
+     ...
+   );
+   ```
+
+3. 在您的 agent Workflow 中，使用 `TemporalMCPClient` 通过名称引用从 MCP 服务器获取工具：
+
+   ```ts {4-5,9}
+   import { TemporalMCPClient, temporalProvider } from '@temporalio/ai-sdk';
+
+   export async function mcpAgent(prompt: string): Promise<string> {
+     const mcpClient = new TemporalMCPClient({ name: 'testServer' });
+     const tools = await mcpClient.tools();
+     const result = await generateText({
+       model: temporalProvider.languageModel('gpt-4o-mini'),
+       prompt,
+       tools,
+       system: 'You are a helpful agent, You always use your tools when needed.',
+       stopWhen: stepCountIs(5),
+     });
+     return result.text;
+   }
+   ```
+
+   列出工具和调用它们都在后台作为 Activity 运行，为您提供自动重试、超时和完全的可观测性。

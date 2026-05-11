@@ -1,0 +1,327 @@
+---
+id: observability
+title: 可观测性 - Go SDK
+sidebar_label: 可观测性
+toc_max_heading_level: 4
+keywords:
+  - go sdk
+  - interceptor
+  - list filter
+  - list filters
+  - logging and metrics
+  - observability
+  - search attributes
+  - temporal client
+  - tracing
+  - visibility
+  - workflow definition
+  - workflow execution
+  - workflow executions
+  - workflows
+tags:
+  - Search Attributes
+  - Observability
+  - Workflows
+  - Go SDK
+  - Temporal SDKs
+description: 使用指标、跟踪、日志和可见性功能监控 Temporal 应用程序状态。使用 Temporal Go SDK 发出指标、配置跟踪、自定义日志以及使用搜索属性来增强 Workflow 执行洞察。
+---
+
+本页面涵盖查看 [Temporal 应用程序](/temporal#temporal-application) 当前状态的多种方法——即查看由 [Temporal Platform](/temporal#temporal-platform) 跟踪的 [Workflow 执行](/workflow-execution) 以及任何指定 Workflow 执行的状态，无论是在执行期间还是执行中的某个时间点。
+
+本节涵盖与查看应用程序状态相关的功能，包括：
+
+- [指标](#metrics)
+- [跟踪](#tracing)
+- [日志](#logging)
+- [可见性](#visibility)
+
+## 如何发出指标 {#metrics}
+
+**如何使用 Temporal Go SDK 发出应用程序指标。**
+
+每个 Temporal SDK 都能够从客户端或 Worker 进程发出可选的一组指标。
+有关可发出的指标的完整列表，请参阅 [SDK 指标参考](/references/sdk-metrics)。
+
+- 有关 Prometheus 和 Grafana 集成的概述，请参阅[监控](/self-hosted-guide/monitoring)指南。
+- 有关指标列表，请参阅 [SDK 指标参考](/references/sdk-metrics)。
+- 有关公开 Go SDK 指标的端到端示例，请参阅 [samples-go](https://github.com/temporalio/samples-go/tree/main/metrics) 仓库。
+
+要从 Go 中的 Temporal 客户端发出指标，请从 [客户端选项](https://pkg.go.dev/go.temporal.io/sdk@v1.15.0/internal#ClientOptions) 创建[指标处理程序](https://pkg.go.dev/go.temporal.io/sdk/internal/common/metrics#Handler)，并指定供 Prometheus 使用的监听器地址。
+
+```go
+client.Options{
+		MetricsHandler: sdktally.NewMetricsHandler(newPrometheusScope(prometheus.Configuration{
+			ListenAddress: "0.0.0.0:9090",
+			TimerType:     "histogram",
+		}
+```
+
+Go SDK 目前支持 [Tally](https://pkg.go.dev/go.temporal.io/sdk/contrib/tally) 库；但是，Tally 提供[可扩展的自定义指标报告](https://github.com/uber-go/tally#report-your-metrics)，通过 [`WithCustomMetricsReporter`](/references/server-options#withcustommetricsreporter) API 公开。
+
+有关更多信息，请参阅 [Go 指标示例](https://github.com/temporalio/samples-go/tree/main/metrics)。
+
+## 跟踪 {#tracing}
+
+跟踪允许您查看 Workflow 及其 Activity、Nexus 操作和子 Workflow 的调用图。
+
+Go SDK 为 [OpenTelemetry](https://pkg.go.dev/go.temporal.io/sdk/contrib/opentelemetry)、[OpenTracing](https://pkg.go.dev/go.temporal.io/sdk/contrib/opentracing) 和 [Datadog](https://pkg.go.dev/go.temporal.io/sdk/contrib/datadog/tracing) 提供跟踪拦截器。
+
+首先，为客户端实例化创建跟踪拦截器。
+
+```go
+// OpenTelemetry
+tracingInterceptor, err := opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{})
+
+// OpenTracing
+tracingInterceptor, err := opentracing.NewInterceptor(opentracing.TracerOptions{})
+
+// Datadog
+tracingInterceptor, err := tracing.NewTracingInterceptor(tracing.TracerOptions{})
+```
+
+并通过将其传递给 [ClientOptions](https://pkg.go.dev/go.temporal.io/sdk/internal#ClientOptions) 来注册它：
+
+```go
+c, err := client.Dial(client.Options{
+    Interceptors: []interceptor.ClientInterceptor{tracingInterceptor},
+})
+```
+
+如果您正在构建可重用库，也可以通过[插件](/develop/plugins-guide#interceptors)注册拦截器。
+
+每个跟踪拦截器使用其库的原生传播机制将跟踪跨度序列化为 Temporal 头。例如，OpenTelemetry 使用其 `TextMapPropagator` 和 W3C TraceContext 格式。SDK 在 Workflow、Activity 和子 Workflow 边界之间携带这些头，因此跟踪库可以重建调用图。
+有关更多信息，请参阅 [OpenTelemetry](https://opentelemetry.io/)、[OpenTracing](https://opentracing.io) 和 [Datadog](https://docs.datadoghq.com/tracing/) 的文档。
+
+要构建自定义上下文传播（例如，租户 ID、auth 令牌），请参阅[上下文传播](/develop/go/best-practices/context-propagation)。
+
+## 从 Workflow 记录日志 {#logging}
+
+**如何使用 Go SDK 从 Workflow 记录日志。**
+
+将日志和错误发送到日志服务，以便在出现问题时您可以查看发生了什么。
+
+日志记录器创建审计跟踪并捕获有关 Workflow 操作的信息。
+适当的日志级别取决于您的具体需求。
+在开发或故障排除期间，您可能使用 debug 甚至 trace。
+在生产中，您可能使用 info 或 warn 以避免过多的日志量。
+
+日志记录器支持以下日志级别：
+
+| 级别   | 用途                                                                                                       |
+| ------- | --------------------------------------------------------------------------------------------------------- |
+| `TRACE` | 最详细的日志级别，用于非常细粒度的信息。                               |
+| `DEBUG` | 详细信息，通常用于调试目的。                                            |
+| `INFO`  | 关于应用程序操作的一般信息。                                                    |
+| `WARN`  | 表示可能有害的情况或不影响应用程序工作的小问题。 |
+| `ERROR` | 表示可能仍允许应用程序继续运行的错误情况。                    |
+
+Temporal SDK 核心通常使用 `WARN` 作为其默认日志级别。
+
+在 Workflow 定义中，您可以使用 [`workflow.GetLogger(ctx)`](https://pkg.go.dev/go.temporal.io/sdk/workflow#GetLogger) 编写日志。
+
+```go
+import (
+	"context"
+	"time"
+
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/workflow"
+)
+
+// Workflow 是标准 workflow 定义。
+// 请注意，Workflow 和 Activity 不需要关心它们的输入/结果正在被压缩。
+func Workflow(ctx workflow.Context, name string) (string, error) {
+// ...
+
+workflow.WithActivityOptions(ctx, ao)
+
+// 从上下文获取日志记录器。
+	logger := workflow.GetLogger(ctx)
+// 记录带有键值对 `name` 和 `name` 的消息。
+	logger.Info("Compressed Payloads workflow started", "name", name)
+
+	info := map[string]string{
+		"name": name,
+	}
+
+	logger.Info("Compressed Payloads workflow completed.", "result", result)
+
+	return result, nil
+}
+```
+
+### 提供自定义日志记录器 {#custom-logger}
+
+**如何使用 Go SDK 向 Temporal 客户端提供自定义日志记录器。**
+
+此字段设置一个用于实例 Temporal 客户端所有日志操作的自定义日志记录器。
+
+尽管 Go SDK 本身不支持大多数第三方日志解决方案，但 [Banzai Cloud 的朋友们](https://github.com/sagikazarmark) 构建了适配器包 [logur](https://github.com/logur/logur)，它可以以最小开销使用第三方日志记录器。
+大多数流行的日志解决方案在 Logur 中都有现有的适配器，但您可以在 [Logur GitHub 项目](https://github.com/logur?q=adapter-) 中找到完整列表。
+
+以下是使用 Logur 支持 [Logrus](https://github.com/sirupsen/logrus) 的示例：
+
+```go
+package main
+import (
+  "go.temporal.io/sdk/client"
+
+	"github.com/sirupsen/logrus"
+	logrusadapter "logur.dev/adapter/logrus"
+	"logur.dev/logur"
+)
+
+func main() {
+  // ...
+  logger := logur.LoggerToKV(logrusadapter.New(logrus.New()))
+  clientOptions := client.Options{
+    Logger: logger,
+  }
+  temporalClient, err := client.Dial(clientOptions)
+  // ...
+}
+```
+
+## 可见性 API {#visibility}
+
+在 Temporal Platform 中，"可见性"一词指的是使操作员能够查看 Temporal Service 中当前存在的 Workflow 执行的子系统和 API。
+
+### 搜索属性 {#search-attributes}
+
+**如何使用 Go SDK 使用搜索属性。**
+
+检索 Workflow 执行的典型方法是按其 Workflow Id。
+
+但是，有时您会希望根据另一个属性检索一个或多个 Workflow 执行。例如，假设您想获取在某个时间范围内失败的所有特定类型的 Workflow 执行，以便您可以使用相同的参数启动新的执行。
+
+您可以使用[搜索属性](/search-attribute)完成此操作。
+
+- [默认搜索属性](/search-attribute#default-search-attribute)如 `WorkflowType`、`StartTime` 和 `ExecutionStatus` 会自动添加到 Workflow 执行。
+- [自定义搜索属性](/search-attribute#custom-search-attribute)可以包含自己的特定于域的数据（如 `customerId` 或 `numItems`）。
+
+使用自定义搜索属性的步骤如下：
+
+- 使用 `temporal operator search-attribute create` 或云 UI 在您的 Temporal Service 中创建新的搜索属性。
+- 为 Workflow 执行设置搜索属性的值：
+	- 在客户端上，将其作为选项包含在启动执行时。
+	- 在 Workflow 中调用 `UpsertSearchAttributes`。
+- 读取搜索属性的值：
+	- 在客户端上调用 `DescribeWorkflow`。
+	- 在 Workflow 中查看 `WorkflowInfo`。
+- 使用[列表过滤器](/list-filter)按搜索属性查询 Workflow 执行：
+	- [在 Temporal CLI 中](/cli/workflow#list)。
+	- 在代码中调用 `ListWorkflowExecutions`。
+
+以下是如何查询 Workflow 执行：
+
+[ListWorkflow()](https://pkg.go.dev/go.temporal.io/sdk/client#Client.ListWorkflow) 函数检索与给定[列表过滤器](/list-filter)的[搜索属性](/search-attribute)匹配的[工作流执行](/workflow-execution)列表。
+从[可见性](/temporal-service/visibility)存储返回的元数据可用于从[持久性](/temporal-service/persistence)存储获取 Workflow 执行的历史和详细信息。
+
+使用列表过滤器定义 `request` 以传递到 `ListWorkflow()`。
+
+```go
+request := &workflowservice.ListWorkflowExecutionsRequest{ Query: "CloseTime = missing" }
+```
+
+此 `request` 值仅返回开放的 Workflow。
+有关更多列表过滤器示例，请参阅 [Temporal 可见性指南中提供的列表过滤器示例](/list-filter#list-filter-examples)。
+
+```go
+resp, err := temporalClient.ListWorkflow(ctx.Background(), request)
+if err != nil {
+  return err
+}
+
+fmt.Println("First page of results:")
+for _, exec := range resp.Executions {
+  fmt.Printf("Workflow ID %v\n", exec.Execution.WorkflowId)
+}
+```
+
+### 设置自定义搜索属性 {#custom-search-attributes}
+
+**如何使用 Go SDK 设置自定义搜索属性。**
+
+在 Temporal Service 中创建自定义搜索属性后（使用 `temporal operator search-attribute create` 命令或云 UI），您可以在启动 Workflow 时设置自定义搜索属性的值。
+
+在 [`StartWorkflowOptions.SearchAttributes`](https://pkg.go.dev/go.temporal.io/sdk/internal#StartWorkflowOptions) 中提供键值对。
+
+搜索属性表示为 `map[string]interface{}`。
+映射中的值必须与[搜索属性的值类型](/search-attribute#supported-types)对应：
+
+- Bool = `bool`
+- Datetime = `time.Time`
+- Double = `float64`
+- Int = `int64`
+- Keyword = `string`
+- Text = `string`
+
+如果您有类型为 Keyword 的 `CustomerId` 和类型为 Text 的 `MiscData` 自定义搜索属性，您将提供 `string` 值：
+
+```go
+func (c *Client) CallYourWorkflow(ctx context.Context, workflowID string, payload map[string]interface{}) error {
+    // ...
+    searchAttributes := map[string]interface{}{
+        "CustomerId": payload["customer"],
+        "MiscData": payload["miscData"]
+    }
+    options := client.StartWorkflowOptions{
+        SearchAttributes:   searchAttributes
+        // ...
+    }
+    we, err := c.Client.ExecuteWorkflow(ctx, options, app.YourWorkflow, payload)
+    // ...
+}
+```
+
+### Upsert 搜索属性 {#upsert-search-attributes}
+
+**如何使用 Go SDK Upsert 搜索属性。**
+
+您可以 Upsert 搜索属性以从 Workflow 代码内添加或更新搜索属性。
+
+在高级情况下，您可能希望在这些属性随着 Workflow 进展时动态更新它们。
+[UpsertSearchAttributes](https://pkg.go.dev/go.temporal.io/sdk/workflow#UpsertSearchAttributes) 用于从 Workflow 代码内添加或更新搜索属性。
+
+`UpsertSearchAttributes` 会将属性合并到 Workflow 中的现有映射中。
+考虑以下示例 Workflow 代码：
+
+```go
+func YourWorkflow(ctx workflow.Context, input string) error {
+
+    attr1 := map[string]interface{}{
+        "CustomIntField": 1,
+        "CustomBoolField": true,
+    }
+    workflow.UpsertSearchAttributes(ctx, attr1)
+
+    attr2 := map[string]interface{}{
+        "CustomIntField": 2,
+        "CustomKeywordField": "seattle",
+    }
+    workflow.UpsertSearchAttributes(ctx, attr2)
+}
+```
+
+在对 `UpsertSearchAttributes` 的第二次调用之后，映射将包含：
+
+```go
+map[string]interface{}{
+    "CustomIntField": 2, // 最后更新获胜
+    "CustomBoolField": true,
+    "CustomKeywordField": "seattle",
+}
+```
+
+### 从 Workflow 中删除搜索属性 {#remove-search-attribute}
+
+**如何使用 Go SDK 从 Workflow 中删除搜索属性。**
+
+要删除先前设置的搜索属性，请将其设置为空数组：`[]`。
+
+**不支持删除字段。**
+
+但是，要达到类似效果，请将字段设置为某个占位符值。
+例如，您可以将 `CustomKeywordField` 设置为 `impossibleVal`。
+然后搜索 `CustomKeywordField != 'impossibleVal'` 将匹配 `CustomKeywordField` 不等于 `impossibleVal` 的 Workflow，其中包括未设置 `CustomKeywordField` 的 Workflow。

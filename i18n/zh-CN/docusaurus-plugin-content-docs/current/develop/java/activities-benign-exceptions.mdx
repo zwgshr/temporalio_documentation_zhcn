@@ -1,0 +1,61 @@
+---
+id: benign-exceptions
+title: Benign exceptions - Java SDK
+sidebar_label: Benign exceptions
+description: 将预期或非严重 Activity 错误标记为良性，以减少日志、指标和 OpenTelemetry 追踪中的噪音。
+toc_max_heading_level: 2
+keywords:
+  - benign exceptions
+  - application failure
+  - error handling
+  - observability
+  - java
+tags:
+  - Activities
+  - Errors
+  - Failures
+  - Java SDK
+  - Temporal SDKs
+---
+
+当 Activity 抛出预期或非严重的错误时，这些错误会在日志、指标和 OpenTelemetry 追踪中产生噪音，使得识别真正的问题变得更加困难。
+通过将这些错误标记为良性，你可以从可观测性数据中排除它们，同时仍在 Workflow 逻辑中处理它们。
+
+要将错误标记为良性，请使用 [`ApplicationFailure`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/failure/ApplicationFailure.html) 构建器将类别设置为 `ApplicationErrorCategory.BENIGN`。
+
+良性错误：
+- Activity 失败日志降级为 DEBUG 级别
+- 不发送 Activity 失败指标
+- 不将 OpenTelemetry 失败状态设置为 ERROR
+
+```java
+import io.temporal.activity.ActivityInterface;
+import io.temporal.activity.ActivityMethod;
+import io.temporal.failure.ApplicationErrorCategory;
+import io.temporal.failure.ApplicationFailure;
+
+@ActivityInterface
+public interface MyActivities {
+  @ActivityMethod
+  String myActivity();
+}
+
+public class MyActivitiesImpl implements MyActivities {
+  @Override
+  public String myActivity() {
+    try {
+      return callExternalService();
+    } catch (Exception e) {
+      // Mark this error as benign since it's expected
+      throw ApplicationFailure.newBuilder()
+          .setMessage(e.getMessage())
+          .setType(e.getClass().getName())
+          .setCause(e)
+          .setCategory(ApplicationErrorCategory.BENIGN)
+          .build();
+    }
+  }
+}
+```
+
+对于在正常操作中定期发生的 Activity 错误（如轮询尚未就绪的外部服务，或处理将被重试的预期瞬态故障），请使用良性异常。

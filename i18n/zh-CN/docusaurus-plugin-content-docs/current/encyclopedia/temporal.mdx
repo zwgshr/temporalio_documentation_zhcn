@@ -1,0 +1,95 @@
+---
+id: temporal
+title: 什么是 Temporal？
+sidebar_label: Temporal
+description: Temporal 是一个可扩展的平台，确保应用代码的持久执行，即使在网络中断或服务器崩溃等故障情况下也能保证工作流执行的可靠性和弹性。
+slug: /temporal
+toc_max_heading_level: 4
+keywords:
+  - durable execution
+  - explanation
+  - temporal
+  - term
+tags:
+  - Durable Execution
+  - Temporal
+  - Concepts
+---
+
+import { CaptionedImage } from '@site/src/components';
+
+Temporal 是一个可扩展且可靠的运行时，用于执行称为 [Temporal 工作流执行](/workflow-execution) 的持久函数。
+
+换句话说，它是一个保证应用代码[持久执行](#durable-execution)的平台。
+
+它使您能够开发得仿佛故障根本不存在。
+您的应用程序将可靠地运行，即使遇到网络中断或服务器崩溃等问题，这些问题对于典型应用程序来说是灾难性的。
+Temporal 平台处理这类问题，让您专注于业务逻辑，而不是编写应用程序代码来检测和从故障中恢复。
+
+<CaptionedImage
+    src="/diagrams/temporal-system-simple.svg"
+    title="Temporal 系统"
+    />
+
+## 持久执行 {#durable-execution}
+
+在 Temporal 的上下文中，持久执行是指工作流执行在面对故障、崩溃或服务器中断时维持其状态和进度的能力。
+这是通过 Temporal 使用[事件历史](/workflow-execution/event#event-history)来实现的，事件历史记录工作流执行在每个步骤的状态。
+如果发生故障，工作流执行可以从最后一个记录的事件恢复，确保不会丢失进度。
+这种持久性是 Temporal 工作流执行的一个关键特性，使它们变得可靠和有弹性。
+它使应用程序代码能够有效地执行一次并完成，无论代码执行需要一秒还是数年。
+
+## 什么是 Temporal 平台？ {#temporal-platform}
+
+Temporal 平台由 [Temporal Service](/temporal-service) 和 [Worker 进程](/workers#worker-process) 组成。
+这些组件共同创建了工作流执行的运行时。
+
+Temporal 平台由通常称为 [Temporal Service](/temporal-service) 的监督软件和作为 [Worker 进程](/workers#worker-process) 捆绑的应用代码组成。
+这些组件共同为您的应用程序创建了一个运行时。
+
+<CaptionedImage
+    src="/diagrams/temporal-platform-simple.svg"
+    title="Temporal 平台"
+    />
+
+Temporal Service 由用 Go 编写的 [Temporal Server](https://github.com/temporalio/temporal) 和数据库组成。
+
+我们的软件即服务（SaaS）产品 Temporal Cloud 提供了托管 Temporal Service 的替代方案。
+
+Worker 进程由您托管和操作，执行您的代码。Worker 使用我们的 SDK 运行。
+
+<CaptionedImage
+    src="/diagrams/temporal-platform-component-topology.svg"
+    title="Temporal 平台的基本组件拓扑"
+    width="90%"
+    />
+
+## 什么是 Temporal 应用程序？ {#temporal-application}
+
+Temporal 应用程序是一组 [Temporal 工作流执行](/workflow-execution)。
+每个 Temporal 工作流执行独占访问其本地状态，与所有其他工作流执行并发执行，并通过消息传递与其他工作流执行和环境通信。
+
+Temporal 应用程序可以包含数百万到数十亿个工作流执行。
+工作流执行是轻量级的
+工作流执行消耗很少的计算资源；实际上，如果工作流执行被挂起（例如处于等待状态），它根本不消耗计算资源。
+
+**可重入进程**
+
+Temporal 工作流执行是一个可重入进程。可重入进程是_可恢复的_、_可恢复的_和_反应性的_。
+
+- 可恢复：进程在_等待项_上暂停执行后继续执行的能力。
+- 可恢复：进程在_故障_上暂停执行后继续执行的能力。
+- 反应性：进程对外部事件做出反应的能力。
+
+因此， Temporal 工作流执行精确地执行一次并完成您应用代码的 [Temporal 工作流定义](/workflow-definition)（也称为 Temporal 工作流函数）——无论您的代码执行秒还是年，在任意负载和任意故障存在的情况下。
+
+## 什么是故障？ {#failure}
+
+[Temporal 故障](/references/failures) 是系统中发生的各种类型错误的表示（在 SDK 和事件历史中）。
+
+故障处理是开发的重要组成部分。
+有关应用程序级故障和平台级故障之间的区别，请参阅[从第一性原理处理故障](https://dominik-tornow.medium.com/handling-failures-from-first-principles-1ed976b1b869)。
+有关在 Temporal 中实际应用这些概念的信息，请参阅[实践中的故障处理](https://temporal.io/blog/failure-handling-in-practice)。
+
+对于抛出（或引发）错误的语言（异常），从工作流中抛出不是 Temporal 故障的错误会导致工作流任务失败（任务将重试直到成功），而抛出 Temporal 故障（或让 Temporal 故障从 Temporal 调用传播，如活动调用的 [活动故障](/references/failures#activity-failure)）会导致工作流执行失败。
+有关更多信息，请参阅[应用程序故障](/references/failures#application-failure)。

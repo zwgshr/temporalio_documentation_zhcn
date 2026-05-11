@@ -1,0 +1,40 @@
+---
+id: sticky-execution
+title: 粘性执行
+sidebar_label: 粘性执行
+description: 了解粘性执行以及它如何通过在本地缓存工作流状态来优化 Temporal 中的任务处理。
+slug: /sticky-execution
+toc_max_heading_level: 4
+keywords:
+  - sticky execution
+tags:
+  - Workers
+---
+
+本页面讨论[粘性执行](#sticky-execution)。
+
+## 什么是粘性执行？ {#sticky-execution}
+
+Worker 缓存它们执行的工作流的状态。为了使这种缓存更有效，Temporal 采用了一种称为"粘性执行"的性能优化，它将工作流任务定向到之前处理特定工作流执行任务的同一 Worker。
+
+### 粘性执行如何工作
+
+工作流执行开始后，Temporal Service 会调度一个工作流任务并将其放入您指定名称的任务队列。任何轮询该任务队列的 Worker 都有资格接受任务并开始执行工作流。
+
+拾取此工作流任务的 Worker 将继续轮询原始任务队列，但也将开始轮询一个额外的任务队列，Temporal Service 与该特定 Worker 独占共享。这个队列（具有自动生成的名称）称为**粘性队列**。
+
+Worker 将工作流状态缓存在内存中，通过减少为每个任务从其事件历史重建工作流的需要来提高性能。随着工作流执行的进展，Temporal Service 将额外的工作流任务调度到这个特定于 Worker 的粘性队列中。
+
+如果 Worker 无法在调度后不久（默认情况下五秒内）在粘性队列中启动工作流任务，Temporal Service 将禁用该工作流执行的粘性。当禁用粘性时，Temporal Service 会将工作流任务重新调度到原始队列，允许任何 Worker 拾取它并继续工作流执行。
+
+如果工作流任务失败，Worker 会从其缓存中移除该工作流执行（因为它现在处于未知状态），这会使粘性执行失效。工作流任务然后被放回原始任务队列。
+
+### 为什么使用粘性执行？
+
+粘性执行的主要好处是提高性能。通过将工作流状态缓存在内存中并将任务定向到同一 Worker，它减少了对每个任务从其事件历史重建工作流的需要，这对于延迟敏感的工作流特别有用。
+
+粘性执行是 Temporal 平台的默认行为，仅适用于工作流任务。由于事件历史与工作流关联，粘性执行的概念与活动任务无关。
+
+- [如何在 Go 中在 Worker 上设置 `StickyScheduleToStartTimeout`](https://pkg.go.dev/go.temporal.io/sdk/internal#WorkerOptions)
+
+粘性执行是 Temporal 平台的默认行为。

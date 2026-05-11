@@ -1,0 +1,25 @@
+---
+id: index
+title: 错误处理和故障排除
+sidebar_label: 故障排除
+description: 通过全面的指南发现有效的故障排除解决方案，帮助您识别和解决潜在的 Temporal 错误和边缘情况，确保 Workflow 执行和错误管理顺利进行。
+toc_max_heading_level: 4
+keywords:
+  - error handling
+  - guide-context
+  - troubleshooting
+tags:
+ - Errors
+ - Failures
+---
+
+即使是最可靠的系统也可能遇到问题。
+我们的故障排除指南旨在帮助您快速识别和解决潜在错误，确保您的 Temporal 应用程序平稳高效地运行。
+
+- [排查 BlobSizeLimitError](/troubleshooting/blob-size-limit-error)：当 blob 的大小（包括 Workflow 上下文和每个 Workflow 与 Activity 的参数和返回值）过大时会发生 `BlobSizeLimitError`。
+  单个请求的最大 payload 为 2 MB，任何事件历史事务的最大大小为 4 MB。
+- [排查 Deadline-Exceeded 错误](/troubleshooting/deadline-exceeded-error)：
+  当客户端或 Worker 对 Temporal Service 的请求无法完成时，会出现"Context: deadline exceeded"错误。
+  这可能是由于网络问题、超时、服务器过载或查询错误造成的。
+- [排查无法连接服务器错误](/troubleshooting/last-connection-error)："Failed reaching server: last connection error" 消息通常是由于 TLS 证书过期或在服务器启动过程中客户端请求在角色完全初始化之前到达服务器时发生的。
+- [排查无服务器 Workers](/troubleshooting/serverless-workers)：通过从任务队列到 Worker 执行的调用流程诊断 AWS Lambda 上无服务器 Workers 的问题。

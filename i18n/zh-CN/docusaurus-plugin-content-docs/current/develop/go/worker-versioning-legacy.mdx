@@ -1,0 +1,131 @@
+---
+id: worker-versioning-legacy
+title: Worker 版本控制（旧版）- Go SDK
+description: 了解 Go SDK 已弃用的 Worker 版本控制 API。
+slug: /develop/go/worker-versioning-legacy
+toc_max_heading_level: 2
+keywords:
+  - deprecated
+  - go
+tags:
+  - Deprecated
+  - Go SDK
+---
+
+## 如何在 Go 中使用 Worker 版本控制（已弃用） {#worker-versioning}
+
+:::caution
+
+本节用于已弃用的 Worker 版本控制 API。请将您的注意力重定向到 [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)。
+
+请参阅[预发布 README](https://github.com/temporalio/temporal/blob/main/docs/worker-versioning.md) 了解更多信息。
+
+:::
+
+Build ID 对应于部署。如果您还没有，我们建议使用代码哈希（例如 Git SHA）结合人类可读的时间戳。
+要使用 Worker 版本控制，您需要将 Build ID 传递给 Go Worker 并选择加入 Worker 版本控制。
+
+### 为您的 Worker 分配 Build ID 并选择加入 Worker 版本控制
+
+在完成此步骤之前，您应该了解分配规则。
+请参阅 [Worker 版本控制预发布 README](https://github.com/temporalio/temporal/blob/main/docs/worker-versioning.md) 了解更多信息。
+
+要为您的 Worker 启用 Worker 版本控制，请分配 Build ID（可能来自环境变量）并将其打开。
+
+```go
+// ...
+workerOptions := worker.Options{
+   BuildID: buildID,
+   UseBuildIDForVersioning: true,
+// ...
+}
+w := worker.New(c, "your_task_queue_name", workerOptions)
+// ...
+```
+
+:::warning
+
+重要的是，当您启动此 Worker 时，它不会收到任何任务，直到您设置分配规则。
+
+:::
+
+### 为 Activity、子 Workflow 和 Continue-As-New Workflow 指定版本
+
+默认情况下，Activity、子 Workflow 和 Continue-As-New Workflow 在创建它们的 Workflow 的构建上运行，如果它们也配置为在同一 Task Queue 上运行的话。
+当配置为在单独的 Task Queue 上运行时，它们将默认为使用当前分配规则。
+
+如果您想覆盖此行为，可以通过适当选项结构上的 `VersioningIntent` 字段指定您的意图。
+
+例如，如果您希望 Activity 使用最新的分配规则而不是继承自其父级：
+
+```go
+// ...
+ao := workflow.ActivityOptions{
+    VersioningIntent: VersioningIntentUseAssignmentRules,
+    // ...other options
+}
+activityCtx := workflow.WithActivityOptions(ctx, ao)
+var yourActivityResult YourActivityResultType
+err := workflow.ExecuteActivity(ctx, YourActivityDefinition, yourActivityParam).Get(ctx, &yourActivityResult)
+// ...
+```
+
+#### 为 Continue-As-New 指定版本
+
+使用 Continue-As-New 功能时，使用 `WithWorkflowVersioningIntent` 上下文修饰符：
+
+```go
+ctx = workflow.WithWorkflowVersioningIntent(ctx, temporal.VersioningIntentUseAssignmentRules)
+err := workflow.NewContinueAsNewError(ctx, "WorkflowName")
+```
+
+### 告诉 Task Queue 关于您 Worker 的 Build ID（已弃用）
+
+:::caution
+
+本节用于已弃用的 Worker 版本控制 API。请将您的注意力重定向到 [Worker 版本控制](/production-deployment/worker-deployments/worker-versioning)。
+
+:::
+
+现在您可以使用 SDK（或 Temporal CLI）告诉 Task Queue 关于您 Worker 的 Build ID。
+您可能希望将其作为 CI 部署过程的一部分。
+
+```go
+// ...
+err := client.UpdateWorkerBuildIdCompatibility(ctx, &client.UpdateWorkerBuildIdCompatibilityOptions{
+   TaskQueue: "your_task_queue_name",
+   Operation: &client.BuildIDOpAddNewIDInNewDefaultSet{
+      BuildID: "deadbeef",
+   },
+})
+```
+
+此代码将 `deadbeef` Build ID 作为新版本集中唯一的版本添加到 Task Queue，成为该队列的默认值。
+新的 Workflow 将在具有此 Build ID 的 Worker 上执行，现有 Workflow 将继续由适当兼容的 Worker 处理。
+
+如果您想将 Build ID 添加到现有兼容集中，可以这样做：
+
+```go
+// ...
+err := client.UpdateWorkerBuildIdCompatibility(ctx, &client.UpdateWorkerBuildIdCompatibilityOptions{
+   TaskQueue: "your_task_queue_name",
+   Operation: &client.BuildIDOpAddNewCompatibleVersion{
+      BuildID:                   "deadbeef",
+      ExistingCompatibleBuildId: "some-existing-build-id",
+   },
+})
+```
+
+此代码将 `deadbeef` 添加到包含 `some-existing-build-id` 的现有兼容集，并将其标记为该集的新默认 Build ID。
+
+您也可以将集合中的现有 Build ID 提升为该集的默认值：
+
+```go
+// ...
+err := client.UpdateWorkerBuildIdCompatibility(ctx, &client.UpdateWorkerBuildIdCompatibilityOptions{
+   TaskQueue: "your_task_queue_name",
+   Operation: &client.BuildIDPromoteIDWithinSet{
+      BuildID: "some-existing-build-id",
+   },
+})
+```

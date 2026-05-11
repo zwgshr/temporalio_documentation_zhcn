@@ -1,0 +1,65 @@
+---
+id: asynchronous-activity
+title: 异步活动完成 - Go SDK
+sidebar_label: 异步活动完成
+toc_max_heading_level: 4
+keywords:
+  - asynchronous activity completion
+tags:
+  - Activities
+  - Go SDK
+  - Temporal SDKs
+description: 异步活动完成允许活动函数在不完成活动执行的情况下返回。使用任务令牌和 Temporal Client 从外部完成活动。
+---
+
+[异步活动完成](/activity-execution#asynchronous-activity-completion) 使活动函数能够在活动执行不完成的情况下返回。
+
+需要遵循三个步骤：
+
+1. 活动向外部系统提供完成活动执行所需的标识信息。
+   标识信息可以是 [任务令牌](/activity-execution#task-token)，或命名空间、工作流 ID 和活动 ID 的组合。
+2. 活动函数以标识活动等待由外部系统完成的方式完成。
+3. 使用 Temporal Client 心跳并完成活动。
+
+**步骤 1：向外部系统提供任务令牌以完成活动执行。**
+   为此，请使用 `go.temporal.io/sdk/activity` 包中的 `GetInfo()` API。
+
+```go
+// 检索异步完成活动所需的activity信息。
+activityInfo := activity.GetInfo(ctx)
+taskToken := activityInfo.TaskToken
+// 将 taskToken 发送给将完成活动的外部服务。
+```
+
+**步骤 2：返回 `activity.ErrResultPending` 错误以表明活动正在异步完成。**
+
+```go
+return "", activity.ErrResultPending
+```
+
+**步骤 3：使用 Temporal Client 和任务令牌完成活动。**
+
+```go
+// 实例化 Temporal 服务客户端。
+// 相同的客户端可用于完成或失败任意数量的活动。
+// 客户端是一个重量级对象，应该在每个进程中创建一次。
+temporalClient, err := client.Dial(client.Options{})
+
+// 完成活动。
+temporalClient.CompleteActivity(context.Background(), taskToken, result, nil)
+```
+
+以下是 `CompleteActivity` 函数的参数：
+
+- `taskToken`：在活动内部检索的 `ActivityInfo` struct 的二进制 `TaskToken` 字段的值。
+- `result`：要为活动记录的返回值。此值的类型必须与活动函数声明的返回类型匹配。
+- `err`：如果活动因错误而终止时要返回的错误代码。
+
+如果 `err` 不为空，则忽略 `result` 字段的值。
+
+要使活动失败，您需要执行以下操作：
+
+```go
+// 使活动失败。
+client.CompleteActivity(context.Background(), taskToken, nil, err)
+```

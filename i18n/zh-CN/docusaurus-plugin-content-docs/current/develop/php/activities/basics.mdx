@@ -1,0 +1,121 @@
+---
+id: basics
+title: Activity基础 - PHP SDK
+sidebar_label: Activity基础
+description: 本节介绍PHP SDK的Activity基础
+toc_max_heading_level: 4
+keywords:
+  - PHP SDK
+tags:
+  - PHP SDK
+  - Temporal SDKs
+---
+
+## 如何开发基础Activity {#develop-activities}
+
+Workflow主要做的事情之一是编排Activity的执行。
+Activity是正常函数或方法执行，旨在执行单个定义良好的操作（短期或长期），例如查询数据库、调用第三方API或转码媒体文件。
+Activity可以与Temporal Platform外部的世界交互，或使用Temporal Client与Temporal Service交互。
+为了让Workflow能够执行Activity，我们必须定义[Activity Definition](/activity-definition)。
+
+Activity定义为带有`#[ActivityInterface]`注解的普通PHP接口中的方法。
+
+以下是定义四个Activity的接口示例：
+
+```php
+#[ActivityInterface]
+// Defining an interface for the activities.
+interface FileProcessingActivities
+{
+    public function upload(string $bucketName, string $localName, string $targetName): void;
+
+    #[ActivityMethod("transcode_file")]
+    public function download(string $bucketName, string $remoteName): void;
+
+    public function processFile(): string;
+
+    public function deleteLocalFile(string $fileName): void;
+}
+```
+
+### 如何开发Activity参数 {#activity-parameters}
+
+[Activity Definition](/activity-definition)支持的总参数数量没有明确限制。
+但是，编码到gRPC消息Payload中的数据大小有限制。
+
+单个参数最大限制为2 MB。
+而gRPC消息的总大小（包括所有参数）最大限制为4 MB。
+
+另外，请记住，所有Payload数据都记录在[Workflow Execution Event History](/workflow-execution/event#event-history)中，大型Event History会影响Worker性能。
+这是因为整个Event History可能会通过[Workflow Task](/tasks#workflow-task)传输到Worker Process。
+
+{/* TODO link to gRPC limit section when available */}
+
+某些SDK需要您传递上下文对象，有些则不需要。
+当涉及到您的应用程序数据时——即序列化和编码到Payload中的数据——我们建议您使用单个对象作为包装传递给Activity的应用程序数据的参数。
+这样您就可以更改传递给Activity的数据而不会破坏函数或方法签名。
+
+每个方法定义一个Activity类型。
+单个Workflow可以使用多个Activity接口并从同一接口调用多个Activity方法。
+
+唯一的要求是Activity方法参数和返回值可以使用提供的[DataConverter](https://github.com/temporalio/sdk-php/blob/master/src/DataConverter/DataConverterInterface.php)接口序列化为字节数组。
+默认实现使用JSON序列化器，但可以轻松配置替代实现。
+
+### 如何定义Activity返回值 {#activity-return-values}
+
+Activity返回的所有数据必须是可序列化的。
+
+Activity返回值受Temporal中的payload大小限制。默认payload大小限制为2MB，任何Event History事务中的gRPC消息大小硬限制为4MB（[请参阅Cloud限制](https://docs.temporal.io/cloud/limits#per-message-grpc-limit)）。请记住，所有返回值都记录在[Workflow Execution Event History](/workflow-execution/event#event-history)中。
+
+返回值必须可以使用提供的[DataConverter](https://github.com/temporalio/sdk-php/blob/master/src/DataConverter/DataConverterInterface.php)接口序列化为字节数组。
+默认实现使用JSON序列化器，但可以轻松配置替代实现。
+因此，您可以返回原始类型：
+
+```php
+class GreetingActivity implements GreetingActivityInterface
+{
+    public function composeGreeting(string $greeting, string $name): string
+    {
+        return $greeting . ' ' . $name;
+    }
+}
+```
+
+和对象：
+
+```php
+class GreetingActivity implements GreetingActivityInterface
+{
+    public function composeGreeting(string $greeting, string $name): Greeting
+    {
+        return new Greeting($greeting, $name);
+    }
+}
+```
+
+### 如何自定义您的Activity类型 {#activity-type}
+
+Activity有一个类型，称为Activity名称。
+以下示例演示如何为Activity类型设置自定义名称。
+
+可选的`#[ActivityMethod]`属性可用于覆盖默认Activity名称。
+
+您可以通过在`ActivityInterface`属性中添加`prefix`选项来为所有Activity名称定义自己的前缀。
+（默认前缀为空。）
+
+```php
+#[ActivityInterface("file_activities.")]
+interface FileProcessingActivities
+{
+    public function upload(string $bucketName, string $localName, string $targetName);
+
+    #[ActivityMethod("transcode_file")]
+    public function download(string $bucketName, string $remoteName);
+
+    public function processFile(): string;
+
+    public function deleteLocalFile(string $fileName);
+}
+```
+
+`#[ActivityInterface("file_activities.")]`是一个属性，告诉PHP SDK生成一个类来实现`FileProcessingActivities`接口。函数定义了Workflow中使用的Activity。

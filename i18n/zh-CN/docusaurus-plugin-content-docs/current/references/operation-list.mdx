@@ -1,0 +1,28 @@
+---
+id: operation-list
+title: 操作
+sidebar_label: 操作
+description: Temporal Cloud 限制每个命名空间每秒的操作数，以保持服务可靠性。本页面列出了所有这些操作。
+toc_max_heading_level: 4
+keywords:
+  - limits
+  - rate limiting
+tags:
+  - limits
+  - operations
+  - rate limiting
+---
+
+import OperationsTable from '@site/src/components/formatting/OperationsTable';
+
+# 操作
+
+Temporal Cloud [按每秒操作数 (OPS) 限制每个命名空间](/cloud/limits#operations-per-second) 的操作。操作是指用户直接执行的操作，或 Temporal 代表用户在后台执行导致 Temporal Server 产生负载的操作。例外是可见性查询：它们确实会命中 Server（查询从服务器传递到可见性存储），但主要负载在可见性系统上。可见性速率限制与 OPS 速率限制是分开的。
+
+以下是操作列表，包括：
+- 操作名称
+- 描述
+- 优先级（前台优先级较高，后台优先级较低）
+- 该操作被限制时的效果
+
+<OperationsTable />

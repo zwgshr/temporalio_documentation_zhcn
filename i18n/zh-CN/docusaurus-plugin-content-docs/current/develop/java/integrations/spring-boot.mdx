@@ -1,0 +1,242 @@
+---
+id: spring-boot
+title: Spring Boot integration - Java SDK
+sidebar_label: Spring Boot integration
+slug: /develop/java/integrations/spring-boot-integration
+toc_max_heading_level: 2
+keywords:
+  - spring-boot-integration
+tags:
+  - Spring Boot
+  - Java SDK
+  - Temporal SDKs
+description: 了解 Temporal Spring Boot 集成
+---
+
+本指南介绍 [Temporal Spring Boot](https://central.sonatype.com/artifact/io.temporal/temporal-spring-boot-starter?smo=true) 集成。如果您是当前的 [Spring](https://spring.io/) 用户，Temporal Spring Boot 集成是开始使用 Temporal Java SDK 最简单的方式。
+
+本节包括以下主题：
+
+- [设置依赖项](#setup-dependency)
+- [连接到您的 Temporal Service](#connect)
+- [配置 Worker](#configure-workers)
+- [自定义选项](#customize-options)
+- [拦截器](#interceptors)
+- [集成](#integrations)
+- [测试](#testing)
+
+## 设置依赖项 {#setup-dependency}
+
+要开始使用 Temporal Spring Boot 集成，您需要将 [`io.temporal:temporal-spring-boot-starter`](https://search.maven.org/artifact/io.temporal/temporal-spring-boot-starter) 作为依赖项添加到您的 Spring 项目中：
+
+:::note
+Temporal 的 Spring Boot 集成目前支持 Spring Boot 2.x、3.x 和 4.x
+:::
+
+**[Apache Maven](https://maven.apache.org/):**
+
+```maven
+<dependency>
+    <groupId>io.temporal</groupId>
+    <artifactId>temporal-spring-boot-starter</artifactId>
+    <version>1.31.0</version>
+</dependency>
+```
+
+**[Gradle Groovy DSL](https://gradle.org/):**
+
+```groovy
+implementation ("io.temporal:temporal-spring-boot-starter:1.31.0")
+```
+
+## 连接 {#connect}
+
+有关连接到 Temporal Service 的更多信息，请参阅 [Temporal Client 文档](/develop/java/client/temporal-client)。
+
+要在 `application.yml` 文件中指定一些连接详情以创建自动配置的 `WorkflowClient`，请参见下一节。
+
+### 连接到本地 Temporal Service
+
+```yaml
+spring.temporal:
+  connection:
+    target: local # you can specify a host:port here for a remote connection
+```
+
+这足以在您的 Spring Boot 应用程序中自动装配 `WorkflowClient`：
+
+```java
+@SpringBootApplication
+class App {
+  @Autowire
+  private WorkflowClient workflowClient;
+}
+```
+
+### 连接到自定义 Namespace
+
+您还可以通过指定 `spring.temporal.namespace` 属性连接到自定义 Namespace。
+
+```yaml
+spring.temporal:
+  connection:
+    target: local # you can specify a host:port here for a remote connection
+  namespace: <custom namespace> # you can specify a custom namespace that you are using
+```
+
+## 连接到 Temporal Cloud {#connect}
+
+您还可以使用 API 密钥或 mTLS 身份验证连接到 Temporal Cloud。
+
+有关连接到 Temporal Cloud 的更多信息，请参阅[连接到 Temporal Cloud](/develop/java/client/temporal-client#connect-to-temporal-cloud) 部分。
+
+### 使用 API 密钥
+
+```yaml
+spring.temporal:
+  connection:
+    target: <target>
+    apiKey: <API key>
+  namespace: <namespace>
+```
+
+### 使用 mTLS
+
+```
+spring.temporal:
+  connection:
+    mtls:
+      target: <target>
+      key-file: /path/to/key.key
+      cert-chain-file: /path/to/cert.pem # If you use PKCS12 (.pkcs12, .pfx or .p12), you don't need to set it because the certificates chain is bundled into the key file
+  namespace: <namespace>
+```
+
+## 配置 Worker {#configure-workers}
+
+Temporal 的 Spring Boot 集成支持两种 Worker 配置方法：显式配置和自动发现。
+
+### 显式配置
+
+```yaml
+spring.temporal:
+  workers:
+    - task-queue: your-task-queue-name
+      name: your-worker-name # unique name of the Worker. If not specified, Task Queue is used as the Worker name.
+      workflow-classes:
+        - your.package.YourWorkflowImpl
+      activity-beans:
+        - activity-bean-name1
+```
+
+### 自动发现
+
+自动发现允许您跳过在配置中显式指定 Workflow 类、Activity bean 和 Nexus Service bean，方法是在 Workflow、Activity 实现和 Nexus Service 实现上引用 Worker Task Queue 名称或 Worker 名称。自动发现在显式配置之后和应用。
+
+```
+spring.temporal:
+  workers-auto-discovery:
+    packages:
+      - your.package # enumerate all the packages that contain your workflow implementations.
+```
+
+#### 自动发现的内容：
+
+- 用 `io.temporal.spring.boot.WorkflowImpl` 注释的 Workflow 实现类
+- Spring 上下文中存在的 Activity bean，其实现用 `io.temporal.spring.boot.ActivityImpl` 注释
+- Spring 上下文中存在的 Nexus Service bean，其实现用 `io.temporal.spring.boot.NexusServiceImpl` 注释
+- 如果 Task Queue 被注解引用但未显式配置，则为 Worker。将使用默认配置。
+
+:::note
+`io.temporal.spring.boot.ActivityImpl` 和 `io.temporal.spring.boot.NexusServiceImpl` 应该应用于 bean，一种方法是使用 `@Component` 注释您的 Activity 实现类
+:::
+
+```
+@Component
+@ActivityImpl(workers = "myWorker")
+public class MyActivityImpl implements MyActivity {
+  @Override
+  public String execute(String input) {
+    return input;
+  }
+}
+```
+
+:::note
+如果尚未注册，自动发现的 Workflow 实现类、Activity bean 和 Nexus Service bean 将使用配置的 Worker 注册。
+:::
+
+## 拦截器 {#interceptors}
+
+要启用拦截器，您可以通过实现 `io.temporal.common.interceptors.WorkflowClientInterceptor`、`io.temporal.common.interceptors.ScheduleClientInterceptor` 或 `io.temporal.common.interceptors.WorkerInterceptor` 接口来创建 bean。拦截器将按照 `@Order` 注解指定的顺序注册。
+
+## 集成 {#integrations}
+
+Temporal Spring Boot 集成还内置支持 Spring 生态系统中的各种工具，例如指标和追踪。
+
+### 指标
+
+您可以使用 [Spring Boot Actuator](https://docs.spring.io/spring-boot/reference/actuator/metrics.html) 设置内置的 Spring Boot 指标。Temporal Spring Boot 集成将获取 `MeterRegistry` bean 并使用它来报告 Temporal 指标。
+
+或者，您可以在应用程序上下文中定义自定义 `io.micrometer.core.instrument.MeterRegistry` bean。
+
+### 追踪
+
+您可以使用 OpenTelemetry 导出设置 [Spring Cloud Sleuth](https://spring.io/projects/spring-cloud-sleuth)。Temporal Spring Boot 集成将获取由 `spring-cloud-sleuth-otel-autoconfigure` 配置的 OpenTelemetry bean 并将其用于 Temporal 追踪。
+
+或者，您可以在应用程序上下文中为 OpenTelemetry 定义自定义 `io.opentelemetry.api.OpenTelemetry` 或为 OpenTracing 定义 `io.opentracing.Tracer` bean。
+
+## 选项自定义 {#customize-options}
+
+要以编程方式自定义 Spring Boot 集成创建的各种选项，您可以创建实现 `io.temporal.spring.boot.TemporalOptionsCustomizer<OptionsBuilderType>` 接口的 bean。这将在您的属性文件中的选项应用之后调用。
+
+其中 `OptionsType` 可以是以下之一：
+
+    * `WorkflowServiceStubsOptions.Builder`
+    * `WorkflowClientOptions.Builder`
+    * `WorkerFactoryOptions.Builder`
+    * `WorkerOptions.Builder`
+    * `WorkflowImplementationOptions.Builder`
+    * `TestEnvironmentOptions.Builder`
+
+如果需要根据 Task Queue 或 Worker 名称自定义 `WorkerOptions`，可以使用 `io.temporal.spring.boot.WorkerOptionsCustomizer` 代替 `TemporalOptionsCustomizer<WorkerOptions.Builder>`。
+
+如果需要根据 Workflow 类型自定义 `WorkflowImplementationOptions`，可以使用 `io.temporal.spring.boot.WorkflowImplementationOptionsCustomizer` 代替 `TemporalOptionsCustomizer<WorkflowImplementationOptions.Builder>`。
+
+## 测试 {#testing}
+
+Temporal Spring Boot 集成还易于测试您的 Temporal 代码。将以下内容添加到您的 `application.yml` 以重新配置客户端以通过使用内存中 Java Test Server 的 `io.temporal.testing.TestWorkflowEnvironment` 工作：
+
+```
+spring.temporal:
+  test-server:
+    enabled: true
+```
+
+添加 `spring.temporal.test-server.enabled:true` 时，`spring.temporal.connection` 部分会被忽略。这允许您在单元测试中自动装配 `TestWorkflowEnvironment` bean：
+
+```
+@SpringBootTest(classes = Test.Configuration.class)
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+public class Test {
+  @Autowired ConfigurableApplicationContext applicationContext;
+  @Autowired TestWorkflowEnvironment testWorkflowEnvironment;
+  @Autowired WorkflowClient workflowClient;
+
+  @BeforeEach
+  void setUp() {
+    applicationContext.start();
+  }
+
+  @Test
+  @Timeout(value = 10)
+  public void test() {
+    # ...
+  }
+
+  @ComponentScan # to discover Activity beans annotated with @Component
+  public static class Configuration {}
+}
+```
+
+有关测试的更多信息，请参阅 [Java SDK 测试框架文档](/develop/java/best-practices/testing-suite#test-frameworks)。

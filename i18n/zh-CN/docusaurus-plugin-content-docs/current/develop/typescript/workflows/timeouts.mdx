@@ -1,0 +1,160 @@
+---
+id: timeouts
+title: Workflow 超时 - TypeScript SDK
+sidebar_label: 超时
+description: 使用 Temporal TypeScript SDK 优化 Workflow 执行 - 高效设置 Workflow 超时和重试策略。
+toc_max_heading_level: 4
+keywords:
+  - typescript
+  - failure detection
+  - timeouts
+tags:
+  - Activities
+  - Workflows
+  - Errors
+  - Failures
+  - TypeScript SDK
+  - Temporal SDKs
+---
+
+本页面展示如何执行以下操作：
+
+- [引发和处理异常](#exception-handling)
+- [故意使 Workflow 失败](#workflow-failure)
+- [Workflow 超时](#workflow-timeouts)
+- [Workflow 重试](#workflow-retries)
+
+## 引发和处理异常 {#exception-handling}
+
+在每个 Temporal SDK 中，错误处理都是按照语言的约定惯用地实现的。
+Temporal 在内部使用几种不同的错误类 — 例如，Typescript SDK 中的 [`CancelledFailure`](https://typescript.temporal.io/api/classes/common.CancelledFailure) 用于处理 Workflow 取消。
+您不应手动引发或实现这些，因为它们与 Temporal 平台逻辑相关联。
+
+您通常会故意引发的一个 Temporal 错误类是 [`ApplicationFailure`](https://typescript.temporal.io/api/classes/common.ApplicationFailure)。
+事实上，在 Temporal Activity 中从您的 Typescript 代码引发的 *任何* 其他异常都会在内部转换为 `ApplicationError`。
+这样，错误的类型、严重性和任何附加详情都可以发送到 Temporal Service，由 Web UI 编制索引，甚至可以跨语言边界序列化。
+
+换句话说，以下两个代码示例做的是相同的事情：
+
+```typescript 
+class InvalidChargeError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = "InvalidChargeError";
+        Object.setPrototypeOf(this, CustomError.prototype);
+    }
+}
+
+if (chargeAmount < 0) {
+  throw new InvalidChargeError(`Invalid charge amount: ${chargeAmount} (must be above zero)`);
+}
+```
+
+```typescript 
+if (chargeAmount < 0) {
+  throw ApplicationFailure.create({
+    message: `Invalid charge amount: ${chargeAmount} (must be above zero)`,
+    type: 'InvalidChargeError',
+  });
+}
+```
+
+根据您的实现，您可以选择使用任一方法。
+使用 Temporal `ApplicationFailure` 类的原因之一是它允许您设置额外的 `non_retryable` 参数。
+这样，您可以决定错误是否应由 Temporal 自动重试。
+这对于由于输入数据错误而故意使 Workflow 失败很有用，而不是等待超时结束：
+
+```typescript
+if (chargeAmount < 0) {
+  throw ApplicationFailure.create({
+    message: `Invalid charge amount: ${chargeAmount} (must be above zero)`,
+    nonRetryable: true
+  });
+}
+```
+
+您也可以在 Activity [重试策略](/develop/typescript/activities/timeouts#activity-retries)中指定非重试错误列表。
+
+## 使 Workflow 失败 {#workflow-failure}
+
+Temporal 的核心设计原则之一是 Activity 失败永远不会直接导致 Workflow 失败 — Workflow 不应返回失败状态，除非是故意的。
+与 Temporal Activity 关联的默认重试策略是重试直到达到某个超时阈值。
+Activity 实际上不会 *返回* 失败给您的工作流，直到满足此条件或其他不可重试的条件。
+此时，您可以决定如何处理 Activity 返回的错误，就像在任何其他程序中一样。
+例如，您可以实现一个 [Saga 模式](https://github.com/temporalio/samples-typescript/tree/main/saga)，使用 `try` 和 `catch` 块来"展开" Workflow 在 Activity 失败时执行的某些步骤。
+
+**您只能通过从 Workflow 代码中手动引发 `ApplicationFailure` 来使 Workflow 失败。**
+如果该 Activity 的失败意味着您的 Workflow 不应继续，您可以在响应 Activity 失败时执行此操作：
+
+```typescript
+try {
+  await addAddress();
+} catch (err) {
+  if (err instanceof ActivityFailure && err.cause instanceof ApplicationFailure) {
+    log.error(err.cause.message);
+    throw err;
+  }
+}
+```
+
+在 Workflow 中引发异常的工作方式与从 Activity 引发异常不同。
+在 Activity 中，任何 Typescript 异常或自定义异常都会转换为 Temporal `ApplicationFailure`。
+在 Workflow 中，除了显式的 Temporal `ApplicationFailure` 之外引发的任何异常只会使特定的 [Workflow Task](https://docs.temporal.io/tasks#workflow-task-execution) 失败并重试。
+这包括任何典型的 Typescript 运行时错误（如自动引发的 `undefined` 错误）。
+这些错误被视为可以通过修复部署来纠正的错误，而不是 Temporal Workflow 执行意外返回的理由。
+
+## Workflow 超时 {#workflow-timeouts}
+
+**如何使用 Temporal TypeScript SDK 设置 Workflow 超时**
+
+每个 Workflow 超时控制 Workflow 执行不同方面的最大持续时间。
+
+在继续之前，我们想指出，我们通常不建议设置 Workflow 超时，因为 Workflow 设计为长期运行和有弹性的。
+相反，设置超时可能会限制其处理意外延迟或长期进程的能力。
+如果您需要在特定时间段后在 Workflow 中执行操作，我们建议使用定时器。
+
+Workflow 超时在启动 Workflow 时使用 Client 或 Workflow API 设置。
+
+- **[Workflow 执行超时](/encyclopedia/detecting-workflow-failures#workflow-execution-timeout)** - 限制单个 Workflow 执行可以执行的最大时间
+- **[Workflow 运行超时](/encyclopedia/detecting-workflow-failures#workflow-run-timeout):** 限制单个 Workflow Run 可以持续的最大时间
+- **[Workflow Task 超时](/encyclopedia/detecting-workflow-failures#workflow-task-timeout):** 限制 Worker 执行 Workflow Task 的最大时间
+
+以下属性可以在使用 Client 或 Workflow API 启动 Workflow 时在 [`WorkflowOptions`](https://typescript.temporal.io/api/interfaces/client.WorkflowOptions/) 上设置：
+
+- [`workflowExecutionTimeout​`](https://typescript.temporal.io/api/interfaces/client.WorkflowOptions/#workflowexecutiontimeout)
+- [`workflowRunTimeout`](https://typescript.temporal.io/api/interfaces/client.WorkflowOptions/#workflowruntimeout)
+- [`workflowTaskTimeout`](https://typescript.temporal.io/api/interfaces/client.WorkflowOptions/#workflowtasktimeout)
+
+```typescript
+await client.workflow.start(example, {
+  taskQueue,
+  workflowId,
+  // 设置 Workflow 超时持续时间
+  workflowExecutionTimeout: '1 day',
+  // workflowRunTimeout: '1 minute',
+  // workflowTaskTimeout: '30 seconds',
+});
+```
+
+## Workflow 重试 {#workflow-retries}
+
+**如何使用 Temporal TypeScript SDK 设置 Workflow 重试**
+
+重试策略可以与超时协作，提供细粒度控制来优化执行体验。
+
+使用 [重试策略](/encyclopedia/retry-policies) 在失败时重试 Workflow 执行。
+
+Workflow 执行默认不重试，重试策略应仅在某些情况下与 Workflow 执行一起使用。
+
+重试策略可以通过在使用 Client 或 Workflow API 启动 Workflow 时在 [`WorkflowOptions.retry`](https://typescript.temporal.io/api/interfaces/client.WorkflowOptions/#retry) 属性上设置。
+
+```typescript
+const handle = await client.workflow.start(example, {
+  taskQueue,
+  workflowId,
+  retry: {
+    maximumAttempts: 3,
+    maximumInterval: '30 seconds',
+  },
+});
+```

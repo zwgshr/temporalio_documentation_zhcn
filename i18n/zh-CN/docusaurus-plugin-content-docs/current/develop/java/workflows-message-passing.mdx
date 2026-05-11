@@ -1,0 +1,875 @@
+---
+id: message-passing
+title: Workflow 消息传递 - Java SDK
+sidebar_label: 消息
+description: 使用 Temporal Java SDK 开发查询、Signal 和更新。
+toc_max_heading_level: 3
+keywords:
+  - temporal java signals
+  - send signal from client
+  - send signal from workflow
+  - signal with start
+  - workflow queries
+  - sending queries
+  - workflow updates
+  - dynamic workflows
+  - dynamic activities
+  - dynamic signals
+  - dynamic queries
+tags:
+  - Workflows
+  - Messages
+  - Signals
+  - Queries
+  - Updates
+  - Java SDK
+  - Temporal SDKs
+---
+
+Workflow 可以像接收消息的有状态 Web 服务一样运行：查询、Signal 和更新。
+Workflow 实现通过处理程序方法定义这些端点，这些方法可以响应传入消息并返回值。
+Temporal Client 使用消息来读取 Workflow 状态和控制执行。
+有关此主题的概述，请参阅 [Workflow 消息传递](/encyclopedia/workflow-message-passing)。
+本页介绍 Temporal Java SDK 的这些功能。
+
+## 编写消息处理程序 {#writing-message-handlers}
+
+编写消息处理程序时请遵循以下准则：
+
+- 消息处理程序在 Workflow 类上定义为方法，使用以下三个注解之一：[`@QueryMethod`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/QueryMethod.html)、[`@SignalMethod`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/SignalMethod.html) 和 [`@UpdateMethod`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/UpdateMethod.html)。
+- 处理程序和主 Workflow 函数的参数和返回值必须是[可序列化的](/dataconversion)。
+- 优选具有多个字段的单个类，而不是使用多个输入参数。
+  类允许你添加字段而无需更改调用签名。
+
+### 查询处理程序 {#queries}
+
+[查询](/sending-messages#sending-queries)是一种同步操作，用于从 Workflow 执行中检索状态：
+
+```java
+public class MessagePassingIntro {
+
+    public enum Language {
+        CHINESE,
+        ENGLISH,
+        FRENCH,
+        SPANISH,
+        PORTUGUESE,
+    }
+
+    public static class GetLanguagesInput {
+        public boolean includeUnsupported;
+
+        public GetLanguagesInput() {
+            this.includeUnsupported = false;
+        }
+
+        public GetLanguagesInput(boolean includeUnsupported) {
+            this.includeUnsupported = includeUnsupported;
+        }
+    }
+
+    @WorkflowInterface
+    public interface GreetingWorkflow {
+        ...
+        // 👉 Use the @QueryMethod annotation to define a Query handler in the
+        // Workflow interface.
+        @QueryMethod
+        List<Language> getLanguages(GetLanguagesInput input);
+    }
+
+    public static class GreetingWorkflowImpl implements GreetingWorkflow {
+        ...
+        @Override
+        public List<Language> getLanguages(GetLanguagesInput input) {
+            // 👉 The Query handler returns a value: it must not mutate the Workflow state
+            // or perform blocking operations.
+            if (input.includeUnsupported) {
+                return Arrays.asList(Language.values());
+            } else {
+                return new ArrayList(greetings.keySet());
+            }
+        }
+    }
+
+}
+```
+
+- 查询处理程序不得修改 Workflow 状态。
+- 你不能在查询处理程序中执行阻塞操作，例如执行 Activity。
+- 查询注解接受参数（`name`），如 [`@QueryMethod`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/QueryMethod.html) 的 API 参考文档中所述。
+
+### Signal 处理程序 {#signals}
+
+[Signal](/sending-messages#sending-signals) 是发送到正在运行的 Workflow 执行的异步消息，用于更改其状态和控制其流程：
+
+```java
+public class MessagePassingIntro {
+
+    public static class ApproveInput {
+        private String name;
+
+        public ApproveInput() {}
+
+        public ApproveInput(String name) {
+            this.name = name;
+        }
+    }
+
+    @WorkflowInterface
+    public interface GreetingWorkflow {
+        ...
+        // 👉 Use the @SignalMethod annotation to define a Signal handler in the
+        // Workflow interface.
+        @SignalMethod
+        void approve(ApproveInput input);
+    }
+
+    public static class GreetingWorkflowImpl implements GreetingWorkflow {
+        ...
+        private Boolean approvedForRelease;
+        private String approverName;
+
+        @Override
+        public void approve(ApproveInput input) {
+            // 👉 The Signal handler mutates the Workflow state but cannot return a value.
+            this.approvedForRelease = true;
+            this.approverName = input.name;
+        }
+    }
+}
+```
+
+- 处理程序不应返回值。
+  响应立即从服务器发送，不等待 Workflow 处理 Signal。
+
+- Signal 注解接受参数（`name` 和 `unfinished_policy`），如 [`@SignalMethod`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/SignalMethod.html) 的 API 参考文档中所述。
+
+- Signal（和更新）处理程序可以是阻塞的。
+  这允许你使用 Activity、子 Workflow、耐久的 [`Workflow.sleep`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#sleep(java.time.Duration)) 计时器、[`Workflow.await`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#await(java.time.Duration,java.util.function.Supplier)) 等。
+  有关安全使用阻塞 Signal 和更新处理程序的指南，请参阅[阻塞处理程序](#blocking-handlers)和 [Workflow 消息传递](/encyclopedia/workflow-message-passing)。
+
+### 更新处理程序和验证器 {#updates}
+
+[更新](/sending-messages#sending-updates) 是发送到正在运行的 Workflow 执行的可跟踪同步请求。
+它可以更改 Workflow 状态、控制其流程并返回结果。
+发送方必须等待 Worker 接受或拒绝更新。
+发送方可以进一步等待接收返回值或异常（如果出现问题）：
+
+```java
+public class MessagePassingIntro {
+    @WorkflowInterface
+    public interface GreetingWorkflow {
+        ...
+        // 👉 Use the @UpdateMethod annotation to define an Update handler in the
+        // Workflow interface.
+        @UpdateMethod
+        Language setLanguage(Language language);
+
+        // 👉 Update validators are optional
+        @UpdateValidatorMethod(updateName = "setLanguage")
+        void setLanguageValidator(Language language);
+    }
+
+    public static class GreetingWorkflowImpl implements GreetingWorkflow {
+        ...
+        @Override
+        public Language setLanguage(Language language) {
+            // 👉 The Update handler can mutate the Workflow state and return a value.
+            Language previousLanguage = this.language;
+            this.language = language;
+            return previousLanguage;
+        }
+
+        @Override
+        public void setLanguageValidator(Language language) {
+            // 👉 The Update validator performs validation but cannot mutate the Workflow state.
+            if (!greetings.containsKey(language)) {
+                throw new IllegalArgumentException("Unsupported language: " + language);
+            }
+        }
+    }
+}
+```
+
+- 更新注解接受参数（`name` 和 `unfinished_policy`），如 [`@UpdateMethod`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/UpdateMethod.html) 的 API 参考文档中所述。
+
+- 关于验证器：
+  - 使用验证器在更新写入历史记录之前拒绝它。
+    验证器始终是可选的。
+    如果你不需要拒绝更新，可以跳过它们。
+  - 使用 `@UpdateValidatorMethod` 注解定义更新验证器。
+    声明验证器时使用 `updateName` 参数将其连接到其更新。
+    验证器必须返回 `void` 并接受与处理程序相同的参数类型。
+
+- 使用验证器接受和拒绝更新：
+  - 要拒绝更新，在验证器中抛出任何类型的异常。
+  - 没有验证器时，更新始终被接受。
+- 验证器和事件历史记录：
+  - `WorkflowExecutionUpdateAccepted` 事件是否写入历史记录取决于接受是自动的还是程序性的。
+  - 当验证器抛出错误时，更新被拒绝，更新不运行，`WorkflowExecutionUpdateAccepted` 不会添加到事件历史记录中。
+    调用者收到"更新失败"错误。
+
+- 使用 [`getCurrentUpdateInfo`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/internal/sync/WorkflowInternal.html#getCurrentUpdateInfo()) 获取有关当前更新的信息。这包括更新 ID，在使用 Continue-As-New 进行重复数据删除时很有用：参见[确保你的消息只处理一次](https://docs.temporal.io/handling-messages#exactly-once-message-processing)。
+
+- Signal（和更新）处理程序可以是阻塞的，允许它们使用 Activity、子 Workflow、耐久的 [`Workflow.sleep`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#sleep(java.time.Duration)) 计时器、[`Workflow.await`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#await(java.time.Duration,java.util.function.Supplier)) 条件等。
+  有关安全使用指南，请参阅[阻塞处理程序](#blocking-handlers)和 [Workflow 消息传递](/encyclopedia/workflow-message-passing)。
+
+## 发送消息 {#send-messages}
+
+要发送查询、Signal 或更新，你可以在通常称为"WorkflowStub"的 `WorkflowInterface` 上调用方法。
+
+使用 [newWorkflowStub](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowClient.html#newWorkflowStub(java.lang.Class,io.temporal.client.WorkflowOptions)) 获取 WorkflowStub。
+
+例如：
+
+```java
+WorkflowServiceStubs service = WorkflowServiceStubs.newLocalServiceStubs();
+
+WorkflowClient client = WorkflowClient.newInstance(service);
+
+WorkflowOptions workflowOptions =
+    WorkflowOptions.newBuilder().setTaskQueue(TASK_QUEUE).setWorkflowId(WORKFLOW_ID).build();
+
+// Create the workflow client stub. It is used to start the workflow execution.
+GreetingWorkflow workflow = client.newWorkflowStub(GreetingWorkflow.class, workflowOptions);
+
+// Start workflow asynchronously and call its getGreeting workflow method
+WorkflowClient.start(workflow::getGreetings);
+```
+
+要检查发送消息时所需的参数类型——以及查询和更新的返回类型——请参阅 Workflow 定义中相应的处理程序方法。
+
+:::warning 使用 Continue-as-New 和更新
+
+- Temporal 不支持在更新处理程序内使用 Continue-as-New 功能。
+- 在使用 Continue-as-New 之前完成所有处理程序。
+- 从你的主 Workflow 定义方法使用 Continue-as-New，就像你完成或失败 Workflow 执行一样。
+
+:::
+
+### 发送查询 {#send-query}
+
+从 Client 代码中创建的 `WorkflowStub` 调用 Workflow 内部定义的查询方法，以将查询发送到 Workflow 执行：
+
+```java
+List<Language> languages = workflow.getLanguages(new GetLanguagesInput(false));
+System.out.println("Supported languages: " + languages);
+```
+
+- 发送查询不会向 Workflow 的事件历史记录添加事件。
+
+- 你可以在命名空间的 Workflow 保留期内向已关闭的 Workflow 执行发送查询。
+  这包括已完成、失败或超时的 Workflow。
+  查询已终止的 Workflow 是不安全的，因此不受支持。
+
+- Worker 必须在线并轮询任务队列才能处理查询。
+
+### 发送 Signal {#send-signal}
+
+你可以从 Temporal Client 或从另一个 Workflow 执行向 Workflow 执行发送 Signal。
+但是，你只能向尚未关闭的 Workflow 执行发送 Signal。
+
+#### 从 Client 发送 Signal {#send-signal-from-client}
+
+要从 Client 代码发送 Signal，请在 WorkflowStub 上调用 Signal 方法：
+
+```java
+workflow.approve(new ApproveInput("Me"));
+```
+
+- 当服务器接受 Signal 时调用返回；它不会等待 Signal 传送到 Workflow 执行。
+
+- [WorkflowExecutionSignaled](/references/events#workflowexecutionsignaled) 事件出现在 Workflow 的事件历史记录中。
+
+#### 从 Workflow 发送 Signal {#send-signal-from-workflow}
+
+Workflow 可以向另一个 Workflow 发送 Signal，称为_外部 Signal_。
+在_当前_ Workflow 中使用 [`Workflow.newExternalWorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#newExternalWorkflowStub(java.lang.Class,io.temporal.api.common.v1.WorkflowExecution)) 为另一个 Workflow 创建 `ExternalWorkflowStub`。
+调用外部 stub 上的 Signal 方法以向另一个 Workflow 发送 Signal：
+
+```java
+OtherWorkflow other = Workflow.newExternalWorkflowStub(OtherWorkflow.class, otherWorkflowID);
+other.mySignalMethod();
+```
+
+发送外部 Signal 时：
+
+- [SignalExternalWorkflowExecutionInitiated](/references/events#signalexternalworkflowexecutioninitiated) 事件出现在发送者的事件历史记录中。
+- [WorkflowExecutionSignaled](/references/events#workflowexecutionsignaled) 事件出现在接收者的事件历史记录中。
+
+#### Signal-With-Start {#signal-with-start}
+
+Signal-With-Start 允许 Client 向 Workflow 执行发送 Signal，如果该执行尚未运行，则启动它。
+如果存在具有给定 Workflow Id 的 Workflow 在运行，它将被发送 Signal。
+如果没有，将启动一个新的 Workflow 并立即发送 Signal。
+要使用 Signal-With-Start，请调用 `signalWithStart` 并传递你的 Signal 名称及其参数：
+
+```java
+public static void signalWithStart() {
+    // WorkflowStub is a client-side stub to a single Workflow instance
+    WorkflowStub untypedWorkflowStub = client.newUntypedWorkflowStub("GreetingWorkflow",
+    WorkflowOptions.newBuilder()
+            .setWorkflowId(workflowId)
+            .setTaskQueue(taskQueue)
+            .build());
+
+    untypedWorkflowStub.signalWithStart("setCustomer", new Object[] {customer2}, new Object[] {customer1});
+
+    String greeting = untypedWorkflowStub.getResult(String.class);
+}
+```
+
+这是上一个例子的 `WorkflowInterface`。
+使用 Signal-With-Start 时，Signal 处理程序（`setCustomer`）将在 Workflow 方法（`greet`）之前执行。
+
+```java
+@WorkflowInterface
+public interface GreetingWorkflow {
+    @WorkflowMethod
+    String greet(Customer customer);
+
+    @SignalMethod
+    void setCustomer(Customer customer);
+
+    @QueryMethod
+    Customer getCustomer();
+}
+```
+
+### 发送更新 {#send-update-from-client}
+
+更新是一种同步阻塞调用，可以更改 Workflow 状态、控制其流程并返回结果。
+
+发送更新的 Client 必须等待服务器将更新传送到 Worker。
+Worker 必须可用且响应。
+如果你需要在服务器收到请求后立即获得响应，请改用 Signal。
+你不能直接从另一个 Workflow 发送更新。如果需要在 Workflow 之间发送更新（如子 Workflow），请使用 Activity。
+
+- 当 Worker 确认更新通过验证时，`WorkflowExecutionUpdateAccepted` 被添加到事件历史记录。
+- 当 Worker 确认更新已完成时，`WorkflowExecutionUpdateCompleted` 被添加到事件历史记录。
+
+要向 Workflow 执行发送更新，你可以：
+
+- 在 Client 代码中的 WorkflowStub 上调用更新方法，并等待更新完成。
+  此代码获取更新结果：
+
+  ```java
+  Language previousLanguage = workflow.setLanguage(Language.CHINESE);
+  ```
+
+- 发送 [`startUpdate`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html#startUpdate(io.temporal.client.UpdateOptions,java.lang.Object...)) 以在更新被接受或拒绝后立即接收 [`WorkflowUpdateHandle`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowUpdateHandle.html)。
+
+  - 稍后使用此 `WorkflowUpdateHandle` 获取你的结果。
+  - 阻塞更新处理程序通常执行长时间运行的异步操作。
+  - `startUpdate` 只等待直到 Worker 已接受或拒绝更新，而不是等到所有异步操作完成。
+
+  例如：
+
+  ```java
+  WorkflowUpdateHandle<Language> handle =
+      WorkflowStub.fromTyped(workflow)
+          .startUpdate(
+              "setLanguage", WorkflowUpdateStage.ACCEPTED, Language.class, Language.ENGLISH);
+  previousLanguage = handle.getResultAsync().get();
+  ```
+
+  有关更多详细信息，请参阅"阻塞处理程序"部分。
+
+要获取更新句柄，你可以：
+
+- 使用 [`startUpdate`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html#startUpdate(io.temporal.client.UpdateOptions,java.lang.Object...)) 启动更新并返回句柄，如前例所示。
+- 使用 [`getUpdateHandle`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html#getUpdateHandle(java.lang.String,java.lang.Class)) 使用更新 ID 和 Workflow ID 获取进行中更新的句柄。
+
+你可以使用 `WorkflowUpdateHandle` 获取有关更新的信息：
+
+- `getExecution()`：返回发送此更新的 Workflow 执行。
+- `getId()`：返回更新的唯一 ID，在使用 Continue-As-New 进行重复数据删除时很有用：参见[确保你的消息只处理一次](/handling-messages#exactly-once-message-processing)。
+- `getResultAsync()`：返回一个 `CompletableFuture`，可用于等待更新完成。
+
+#### Update-With-Start {#update-with-start}
+
+:::tip
+
+对于开源服务器用户，建议使用 Temporal Server 版本 [Temporal Server version 1.28](https://github.com/temporalio/temporal/releases/tag/v1.28.0)。
+
+:::
+
+[Update-with-Start](/sending-messages#update-with-start) 允许你
+[发送更新](/develop/java/workflows/message-passing#send-update-from-client)，该更新检查是否已存在具有该 ID 的运行 Workflow：
+
+- 如果 Workflow 存在，则处理更新。
+- 如果 Workflow 不存在，则使用给定 ID 启动新的 Workflow 执行，并在主 Workflow 方法开始执行之前处理更新。
+
+使用 [`startUpdateWithStart`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowClient.html#startUpdateWithStart(io.temporal.workflow.Functions.Func,io.temporal.client.UpdateOptions,io.temporal.client.WithStartWorkflowOperation)) WorkflowClient API。
+它返回一次请求的更新等待阶段达到时；或者当请求超时时。
+使用 [`WorkflowUpdateHandle`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowUpdateHandle.html) 从更新中检索结果。
+
+你需要提供：
+
+- 从 [`WorkflowOptions`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowOptions.html) 创建的 WorkflowStub。
+  `WorkflowOptions` 需要指定 [Workflow Id 冲突策略](/workflow-execution/workflowid-runid#workflow-id-conflict-policy)。
+  选择"使用现有"并使用幂等更新处理程序来确保在 Client 失败时你的代码可以重新执行。
+  并非所有 `WorkflowOptions` 都允许。
+  例如，指定 Cron 计划将导致错误。
+
+- [`UpdateOptions`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/UpdateOptions.html)。
+  与[更新 Workflow](/develop/java/workflows/message-passing#send-update-from-client) 相同，必须指定更新等待阶段。
+  对于 Update-with-Start，Workflow Id 是可选的。
+  当指定时，Id 必须与 `WorkflowOptions` 中使用的 Id 匹配。
+  由于运行中的 Workflow 执行可能不存在，你无法设置 Run Id。
+
+- [`WithStartWorkflowOperation`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WithStartWorkflowOperation.html)。
+  指定 workflow 方法。
+  请注意，`WithStartWorkflowOperation` 只能使用一次。
+  重复使用以前使用的操作会导致 `startUpdateWithStart` 返回错误。
+
+例如：
+
+```java
+WorkflowUpdateHandle<Language> handle =
+    WorkflowClient.startUpdateWithStart(
+        workflow::setLanguage,
+        Language.ENGLISH,
+        UpdateOptions.<Language>newBuilder().setWaitForStage(WorkflowUpdateStage.ACCEPTED).build(),
+        new WithStartWorkflowOperation<>(workflow::getGreetings));
+
+Language previousLanguage = handle.getResultAsync().get();
+```
+
+要直接获取更新结果，请使用 [`executeUpdateWithStart`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowClient.html#executeUpdateWithStart(io.temporal.workflow.Functions.Func,io.temporal.client.UpdateOptions,io.temporal.client.WithStartWorkflowOperation)) WorkflowClient API。
+它返回一次更新结果可用时；或者当 API 调用超时时。
+`UpdateOptions` 上的更新等待阶段是可选的。
+当指定时，它必须是 `WorkflowUpdateStage.COMPLETED`。
+
+例如：
+
+```java
+Language previousLanguage =
+    WorkflowClient.executeUpdateWithStart(
+        workflow::setLanguage,
+        Language.ENGLISH,
+        UpdateOptions.<Language>newBuilder().build(),
+        new WithStartWorkflowOperation<>(workflow::getGreetings));
+```
+
+更多示例，请参阅 [Java 早期返回模式示例](https://github.com/temporalio/samples-java/tree/main/core/src/main/java/io/temporal/samples/earlyreturn)。
+
+:::info 非类型安全 API 调用
+
+在现实世界的开发中，有时你可能无法导入 Workflow 定义方法签名。
+当你无法访问 Workflow 定义或它不是用 Java 编写时，你可以使用这些非类型安全 API 来获取无类型 WorkflowStub：
+
+- [`WorkflowClient.newUntypedWorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowClient.html#newUntypedWorkflowStub(java.lang.String,io.temporal.client.WorkflowOptions))
+- [`Workflow.newUntypedExternalWorkflowStub`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#newUntypedExternalWorkflowStub(java.lang.String)).
+
+传递方法名称而不是方法对象给：
+
+- [`WorkflowStub.query`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html#query(java.lang.String,java.lang.Class,java.lang.Object...))
+- [`WorkflowStub.signal`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html#signal(java.lang.String,java.lang.Object...))
+- [`WorkflowStub.update`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html#update(java.lang.String,java.lang.Class,java.lang.Object...))
+- [`WorkflowStub.startUpdateWithStart`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html#startUpdateWithStart(io.temporal.client.UpdateOptions,java.lang.Object%5B%5D,java.lang.Object%5B%5D))
+- [`WorkflowStub.executeUpdateWithStart`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowStub.html#executeUpdateWithStart(io.temporal.client.UpdateOptions,java.lang.Object%5B%5D,java.lang.Object%5B%5D))
+
+:::
+
+## 消息处理程序模式 {#message-handler-patterns}
+
+本节介绍常见的写操作，如 Signal 和更新处理程序。
+它不适用于纯读操作，如查询或更新验证器。
+
+:::tip
+
+有关其他信息，请参阅[将工作注入主 Workflow](/handling-messages#injecting-work-into-main-workflow) 和[确保你的消息只处理一次](/handling-messages#exactly-once-message-processing)。
+
+:::
+
+### 在处理程序中执行阻塞操作 {#blocking-handlers}
+
+Signal 和更新处理程序可以阻塞。
+这允许你使用 [`Workflow.await`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#await(java.time.Duration,java.util.function.Supplier))、Activity、子 Workflow、[`Workflow.sleep`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#sleep(java.time.Duration)) 计时器等。
+这扩展了处理程序可以做的事情的可能性，但也意味着处理程序执行和你的主 Workflow 方法都是并发运行的，它们之间的切换在 await 调用时发生。
+
+理解可能出错的事情对于安全使用阻塞处理程序至关重要。
+有关安全使用阻塞 Signal 和更新处理程序的指南，请参阅 [Workflow 消息传递](/encyclopedia/workflow-message-passing)，以及下面的[控制处理程序并发](#control-handler-concurrency)和[等待消息处理程序完成](#wait-for-message-handlers)部分。
+
+以下代码修改了本页前面部分的更新处理程序。
+更新处理程序现在进行阻塞调用以执行 Activity：
+
+```java
+public static class GreetingWorkflowImpl implements GreetingWorkflow {
+    ...
+    @Override
+    public Language setLanguage(Language language) {
+        if (!greetings.containsKey(language)) {
+            String greeting = activity.greetingService(language);
+            if (greeting == null) {
+                // 👉 An update validator cannot be blocking, so cannot be used to check that the remote
+                // greetingService supports the requested language. Throwing an ApplicationFailure
+                // will fail the Update, but the WorkflowExecutionUpdateAccepted event will still be
+                // added to history.
+                throw ApplicationFailure.newFailure("Greeting service does not support: " + language, "GreetingFailure")
+            }
+            greetings.put(language, greeting);
+        }
+        Language previousLanguage = this.language;
+        this.language = language;
+        return previousLanguage;
+    }
+}
+```
+
+虽然 Signal 处理程序也可以像这样进行阻塞调用，但使用更新处理程序允许 Client 在 Activity 完成后接收结果或错误。
+这让你的 Client 跟踪由更新的 Activity、子 Workflow 等执行的异步工作的进度。
+
+### 添加阻塞等待条件 {#block-with-wait}
+
+有时，阻塞 Signal 或更新处理程序需要满足某些条件才能继续。
+你可以使用 [`Workflow.await`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#await(java.time.Duration,java.util.function.Supplier)) 阻止代码继续，直到条件为真。
+你通过传递返回 `true` 或 `false` 的函数来指定条件。
+这是一个重要的功能，可帮助你控制处理程序逻辑。
+
+`Workflow.await` 有两个重要的用例：
+
+- 在处理程序中等待，直到适合继续。
+- 在主 Workflow 中等待，直到所有活动处理程序完成。
+
+#### 在处理程序中等待条件 {#wait-in-handlers}
+
+在处理程序中使用 `Workflow.await` 很常见。
+例如，假设你的 Workflow 类有一个 `updateReadyToExecute` 方法，指示是否应允许你的更新处理程序开始执行。
+你可以在处理程序中使用 `workflow.wait_condition` 使处理程序暂停，直到满足条件：
+
+```java
+@Override
+public String setLanguage(UpdateInput input) {
+    Workflow.await(() -> this.updateReadyToExecute(input));
+    ...
+}
+```
+
+请记住：处理程序可以在主 Workflow 方法开始之前执行。
+
+你也可以在处理程序中的任何其他地方使用 `Workflow.await` 等待特定条件变为真。
+这允许你编写在多个点暂停的处理程序，每次都等待所需条件变为真。
+
+#### 确保你的处理程序在 Workflow 完成之前完成 {#wait-for-message-handlers}
+
+`Workflow.await` 可以确保你的处理程序在 Workflow 结束之前完成。
+当你的 Workflow 使用阻塞 Signal 或更新处理程序时，你的主 Workflow 方法可以在处理程序仍在等待异步任务（如 Activity）时返回或 Continue-as-New。
+Workflow 完成可能会在处理程序完成关键工作之前中断它，并在尝试检索更新结果时导致 Client 错误。
+使用 `Workflow.await` 等待 [`Workflow.isEveryHandlerFinished`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/Workflow.html#isEveryHandlerFinished()) 返回 `true` 来解决此问题，并允许你的 Workflow 顺利结束：
+
+```java
+public class MyWorkflowImpl implements MyWorkflow {
+    ...
+    @Override
+    public String run() {
+        ...
+        Workflow.await(() -> Workflow.isEveryHandlerFinished());
+        return "workflow-result";
+    }
+}
+```
+
+默认情况下，当你在未完成处理程序执行的情况下允许 Workflow 执行结束时，你的 Worker 会记录警告。
+你可以通过向 [`@SignalMethod`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/SignalMethod.html) / [`@UpdateMethod`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/UpdateMethod.html) 注解传递 `unfinishedPolicy` 参数来静默每个处理程序的这些警告：
+
+```java
+@WorkflowInterface
+public interface MyWorkflow {
+    ...
+    @UpdateMethod(unfinishedPolicy = HandlerUnfinishedPolicy.ABANDON)
+    void myUpdate();
+}
+```
+
+有关更多信息，请参阅[在 Workflow 完成之前完成处理程序](/handling-messages#finishing-message-handlers)。
+
+### 使用 `@WorkflowInit` 在任何处理程序执行之前对 Workflow 输入进行操作
+
+通常，你的 Workflow 构造函数不会有任何参数。
+但是，如果在构造函数上使用 `@WorkflowInit` 注解，你可以使其具有与 `@WorkflowMethod` 相同的 [Workflow 参数](/develop/java/workflows/basics#workflow-parameters)。
+然后 SDK 将确保你的构造函数接收 [Client 发送](/develop/java/client/temporal-client#start-workflow-execution) 的 Workflow 输入参数。
+Workflow 输入参数也会传递给你的 `@WorkflowMethod` 方法——无论你是否使用 `@WorkflowInit` 注解，这都是会发生的。
+如果你有需要访问 Workflow 输入的消息处理程序，这很有用：参见[首先初始化 Workflow](/handling-messages#workflow-initializers)。
+
+:::caution
+
+不要从你的 `@WorkflowInit` 方法中进行阻塞调用。这可能导致你的 Workflow 在开始时初始化不完整，例如，Signal、查询和更新处理程序注册会被延迟。
+
+:::
+
+这是一个例子。
+注意构造函数和 `getGreeting` 必须具有相同的参数：
+
+```java
+public class GreetingExample {
+    @WorkflowInterface
+    public interface GreetingWorkflow {
+        @WorkflowMethod
+        String getGreeting(String input);
+
+        @UpdateMethod
+        boolean checkTitleValidity();
+    }
+
+    public static class GreetingWorkflowImpl implements GreetingWorkflow {
+        private final String nameWithTitle;
+        private boolean titleHasBeenChecked;
+        ...
+        // Note the annotation is on a public constructor
+        @WorkflowInit
+        public GreetingWorkflowImpl(String input) {
+          this.nameWithTitle = "Sir " + input;
+          this.titleHasBeenChecked = false;
+        }
+
+        @Override
+        public String getGreeting(String input) {
+          Workflow.await(() -> titleHasBeenChecked)
+          return "Hello " + nameWithTitle;
+        }
+
+        @Override
+        public boolean checkTitleValidity() {
+          // 👉 The handler is now guaranteed to see the workflow input
+          // after it has been processed by the constructor.
+          boolean isValid = activity.checkTitleValidity(nameWithTitle);
+          titleHasBeenChecked = true;
+          return isValid;
+        }
+    }
+}
+```
+
+### 使用锁防止并发处理程序执行 {#control-handler-concurrency}
+
+并发进程可能以不可预测的方式交互。
+编写不正确的[并发消息传递](/handling-messages#message-handler-concurrency)代码在多个处理程序实例同时运行时可能无法正常工作。
+以下是一个病态案例的示例：
+
+```java
+public class DataWorkflowImpl implements DataWorkflow {
+    ...
+    @Override
+    public void badSignalHandler() {
+        Data data = activity.fetchData();
+        this.x = data.x;
+        // 🐛🐛 Bug!! If multiple instances of this method are executing concurrently, then
+        // there may be times when the Workflow has self.x from one Activity execution and self.y from another.
+        Workflow.sleep(Duration.ofSeconds(1));
+        this.y = data.y;
+    }
+}
+```
+
+使用 `WorkflowLock` 协调访问可以纠正此代码。
+锁定确保一次只有一个处理程序实例可以执行代码的特定部分：
+
+```java
+public class DataWorkflowImpl implements DataWorkflow {
+    WorkflowLock lock = Workflow.newWorkflowLock();
+    ...
+    @Override
+    public void safeSignalHandler() {
+        try {
+            lock.lock();
+            Data data = activity.fetchData();
+            this.x = data.x;
+            // ✅ OK: the scheduler may switch now to a different handler execution,
+            // or to the main workflow method, but no other execution of this handler
+            // can run until this execution finishes.
+            Workflow.sleep(Duration.ofSeconds(1));
+            this.y = data.y;
+        } finally {
+            lock.unlock()
+        }
+    }
+}
+```
+
+## 消息处理程序故障排除 {#message-handler-troubleshooting}
+
+向 Workflow 发送 Signal、更新或查询时，你的 Client 可能会遇到以下错误：
+
+- **Client 无法联系服务器**：
+  你将收到一个 `cause` 是 [`StatusRuntimeException`](https://grpc.github.io/grpc-java/javadoc/io/grpc/StatusRuntimeException.html) 且 `status` 为 `UNAVAILABLE`（经过一些重试后）的 [`WorkflowServiceException`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowServiceException.html)。
+
+- **Workflow 不存在**：
+  你将收到 [`WorkflowNotFoundException`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowNotFoundException.html)。
+
+有关此主题的非 Java 特定讨论，请参阅[消息处理程序中的异常](/handling-messages#exceptions)。
+
+### 发送 Signal 时的问题 {#signal-problems}
+
+使用 Signal 时，上述 `WorkflowException` 是唯一会导致请求结果的异常类型。
+
+相比之下，对于查询和更新，Client 会等待来自 Worker 的响应。
+如果在 Worker 执行处理程序期间发生问题，Client 可能会收到异常。
+
+### 发送更新时的问题 {#update-problems}
+
+处理更新时，你可能会遇到以下错误：
+
+- **没有 Workflow Worker 轮询任务队列**：
+  你的请求将由 SDK Client 无限重试。
+  你可以使用带有超时参数的 `CompletableFuture.get()` 方法来施加超时。
+  过期时会抛出 `java.util.concurrent.TimeoutException` 异常。
+
+- **更新失败**：你将收到 `WorkflowUpdateException` 异常。
+  发生这种情况有两种方式：
+
+  - 更新被 Workflow 中与更新处理程序一起定义的更新验证器拒绝。
+
+  - 更新在已被接受后失败。
+
+  更新失败类似于 [Workflow 失败](/references/failures)。
+  导致主方法中 Workflow 失败的问题也会导致更新处理程序中的更新失败。
+  这些可能包括：
+
+      - 子 Workflow 失败
+      - Activity 失败（如果 Activity 重试次数设置为有限次数）
+      - Workflow 作者抛出 `ApplicationFailure`
+      - [getFailWorkflowExceptionTypes](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/worker/WorkflowImplementationOptions.html#getFailWorkflowExceptionTypes()) 中列出的任何错误（默认情况下为空）
+
+- **处理程序导致 Workflow 任务失败**：
+  [Workflow 任务失败](/references/failures) 导致服务器无限重试 Workflow 任务。你的更新请求会发生什么取决于其阶段：
+  - 如果请求尚未被服务器接受，你将收到 `FAILED_PRECONDITION` [`WorkflowServiceException`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowServiceException.html) 异常。
+  - 如果请求已被接受，它是持久的。
+    在代码部署后 Workflow 恢复健康后，使用 [`WorkflowUpdateHandle`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowUpdateHandle.html) 获取更新结果。
+
+- **更新处理程序执行进行中时 Workflow 完成**：
+  你将收到 [`WorkflowServiceException`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowServiceException.html) "workflow execution already completed"。
+
+  如果 Workflow 在更新处理程序执行进行中时完成，就会发生这种情况，例如因为
+
+  - Workflow 被取消或失败。
+
+  - Workflow 正常完成或继续-as-new 且 Workflow 作者没有[等待处理程序完成](/handling-messages#finishing-message-handlers)。
+
+### 发送查询时的问题 {#query-problems}
+
+处理查询时，你可能会遇到以下错误：
+
+- **没有 Workflow Worker 轮询任务队列**：
+  你将收到一个 `cause` 是 [`StatusRuntimeException`](https://grpc.github.io/grpc-java/javadoc/io/grpc/StatusRuntimeException.html) 且 `status` 为 `FAILED_PRECONDITION` 的 [`WorkflowServiceException`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowServiceException.html)。
+
+- **查询失败**：
+  如果在查询期间出现问题，你将收到 [`WorkflowQueryException`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/client/WorkflowQueryException.html) 异常。
+  查询处理程序中的任何异常都会触发此错误。
+  这与 Signal 和更新请求不同，在 Signal 和更新请求中，异常可能导致 Workflow 任务失败而不是。
+
+- **处理程序导致 Workflow 任务失败。**
+  例如，如果查询处理程序阻塞线程太久而不产生，就会发生这种情况。
+
+## 动态组件 {#dynamic-handler}
+
+动态 Workflow、Activity、Signal、更新或查询是一种无名项目。
+通常，这些项目通过名称注册到 Worker 并在运行时调用。
+当具有已识别方法签名的未注册或无法识别的 Workflow、Activity 或消息请求到达时，Worker 可以使用预注册的动态替代品。
+
+例如，你可能发送一个请求来启动名为"MyUnknownWorkflow"的 Workflow。
+接收 Workflow 任务后，Worker 可能发现没有该类型的已注册 Workflow 定义。
+然后它检查是否存在已注册的动态 Workflow。
+如果动态 Workflow 签名与传入的 Workflow 签名匹配，Worker 会像调用非动态静态命名版本一样调用它。
+
+通过注册 Temporal 组件的动态版本，Worker 可以回退到这些替代实现来处理名称不匹配的情况。
+
+:::caution
+
+谨慎使用动态元素并将其作为后备机制，而不是主要设计。
+它们可能引入长期可维护性和调试问题。
+将动态调用保留用于在编译时无法知道或无法知道名称的情况。
+
+:::
+
+### 设置动态 Workflow {#set-a-dynamic-workflow}
+
+使用 [`DynamicWorkflow`](https://www.javadoc.io/doc/io.temporal/temporal-sdk/latest/io/temporal/workflow/DynamicWorkflow.html) 动态实现 Workflow 类型。
+注册一个扩展 `DynamicWorkflow` 的 Workflow 实现类型，以实现任何未向 Worker 显式注册的 Workflow 类型。
+
+动态 Workflow 接口使用 `execute` 方法实现。此方法接受 `EncodedValues` 作为 Workflow 执行的输入。
+这些输入可以在调用 Workflow 执行时由 Client 指定。
+
+```java
+public class MyDynamicWorkflow implements DynamicWorkflow {
+   @Override
+    public Object execute(EncodedValues args) {
+    }
+}
+```
+
+### 如何设置动态 Activity {#set-a-dynamic-activity}
+
+要处理没有显式注册处理程序的 Activity 类型，你可以直接实现动态 Activity。
+
+使用 `DynamicActivity` 动态实现任意数量的 Activity 类型。
+当注册的 Activity 实现扩展 `DynamicActivity` 时，它会在调用任何没有显式注册处理程序的 Activity 类型时被调用。
+
+动态 Activity 接口使用 `execute` 方法实现，如下例所示。
+
+```java
+// Dynamic Activity implementation
+ public static class DynamicGreetingActivityImpl implements DynamicActivity {
+   @Override
+   public Object execute(EncodedValues args) {
+     String activityType = Activity.getExecutionContext().getInfo().getActivityType();
+     return activityType
+         + ": "
+         + args.get(0, String.class)
+         + " "
+         + args.get(1, String.class)
+         + " from: "
+         + args.get(2, String.class);
+   }
+ }
+```
+
+使用 `Activity.getExecutionContext()` 获取有关应动态实现的 Activity 类型的信息。
+
+### 如何设置动态 Signal {#set-a-dynamic-signal}
+
+你也可以动态实现 Signal 处理程序。这对于库级代码和 DSL 实现很有用。
+
+使用 `Workflow.registerListener(Object)` 在 Workflow 实现代码中注册 `DynamicSignalListener` 的实现。
+
+```java
+Workflow.registerListener(
+  (DynamicSignalHandler)
+      (signalName, encodedArgs) -> name = encodedArgs.get(0, String.class));
+```
+
+注册后，发送到 Workflow 的任何没有定义处理程序的 Signal 将被传送到 `DynamicSignalHandler`。
+请注意，每个 Workflow 执行只能注册一个 `Workflow.registerListener(Object)`。
+`DynamicSignalHandler` 可以在常规和动态 Workflow 实现中实现。
+
+### 如何设置动态查询 {#set-a-dynamic-query}
+
+你也可以动态实现查询处理程序。这对于库级代码和 DSL 实现很有用。
+
+使用 `Workflow.registerListener(Object)` 在 Workflow 实现代码中注册 `DynamicQueryListener` 的实现。
+
+```java
+Workflow.registerListener(
+  (DynamicQueryHandler)
+      (queryName, encodedArgs) -> name = encodedArgs.get(0, String.class));
+```
+
+注册后，发送到 Workflow 的任何没有定义处理程序的查询将被传送到 `DynamicQueryHandler`。
+请注意，每个 Workflow 执行只能注册一个 `Workflow.registerListener(Object)`。
+`DynamicQueryHandler` 可以在常规和动态 Workflow 实现中实现。
+
+### 如何设置动态更新 {#set-a-dynamic-update}
+
+你也可以动态实现更新处理程序。
+这对于库级代码和 DSL 实现很有用。
+
+```java
+Workflow.registerListener(
+  (DynamicUpdateHandler)
+      (updateName, encodedArgs) -> encodedArgs.get(0, String.class));
+```
+
+注册后，发送到 Workflow 的任何没有定义处理程序的更新将被传送到 `DynamicUpdateHandler`。
+你只能为每个 Workflow 执行注册一个 `Workflow.registerListener(Object)`。
+`DynamicUpdateHandler` 可以在常规和动态 Workflow 实现中实现。

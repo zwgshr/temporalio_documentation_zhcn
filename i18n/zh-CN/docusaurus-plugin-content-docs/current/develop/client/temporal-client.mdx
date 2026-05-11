@@ -1,0 +1,928 @@
+---
+id: temporal-client
+title: Temporal 客户端 - Go SDK
+sidebar_label: Temporal 客户端
+description:
+  使用 Go SDK 连接到 Temporal Service 或 Cloud、启动工作流执行、管理工作流选项以及检索工作流结果。遵循详细步骤和代码示例来有效使用 Temporal 的功能。
+toc_max_heading_level: 4
+keywords:
+  - temporal go sdk
+  - temporal client go sdk
+  - connect to temporal service
+  - start workflow execution
+  - go sdk workflow execution
+  - temporal cloud connection
+  - workflow execution in go
+  - go sdk client options
+  - temporal sdk features
+  - temporal cloud namespace id
+  - go sdk mtls configuration
+  - temporal service communication
+  - temporal workflow options
+  - temporal sdk code samples
+  - go sdk task queue management
+  - workflow id customization in go
+  - temporal client setup
+  - go sdk temporal cloud integration
+tags:
+  - Temporal Client
+  - Go SDK
+  - Temporal SDKs
+  - Certificates
+---
+
+Temporal 客户端使您能够与 Temporal Service 通信。与 Temporal Service 通信允许您执行诸如启动工作流执行、向工作流执行发送信号、向工作流执行发送查询、获取工作流执行的结果以及提供活动任务令牌等操作。
+
+本页面向您展示如何使用 Go SDK 和 Temporal 客户端执行以下操作：
+
+- 连接到本地开发 Temporal Service
+- 连接到 Temporal Cloud
+- 启动工作流执行
+- 获取工作流结果
+
+:::caution
+
+不能在工作流内部初始化和使用 Temporal 客户端。但是，在活动中使用 Temporal 客户端与 Temporal Service 通信是可以接受的，也是常见的。
+
+:::
+
+## 连接到开发 Temporal Service {#connect-to-development-service}
+
+使用 `go.temporal.io/sdk/client` 包中可用的 `Dial()` API 创建 `Client`。`Dial()` API 期望连接选项，例如 Temporal Server 地址、要连接的命名空间和传输层安全 (TLS) 配置。您可以在函数调用中指定这些选项，或者使用环境变量或配置文件指定它们。我们建议您使用环境变量或配置文件来安全管理这些连接选项。
+
+:::info 版本要求
+
+环境变量和配置文件支持是在 Go SDK v1.28.0 中添加的。
+
+:::
+
+当您在本地运行 Temporal Service（例如 Temporal CLI）时，您必须提供的连接选项最少。
+
+如果您没有提供 `HostPort`，客户端会默认地址和端口号为 `127.0.0.1:7233`，这是开发 Temporal Service 的端口。如果您没有在命名空间字段中设置自定义命名空间名称，客户端会连接到默认命名空间。
+
+<Tabs groupId="connect-options" defaultValue="env-vars" >
+
+<TabItem value="config-file" label="配置文件">
+
+您可以使用 TOML 配置文件为 Temporal 客户端设置连接选项。配置文件允许您配置多个配置文件，每个配置文件都有自己的一组连接选项。然后您可以在创建 Temporal 客户端时指定要使用哪个配置文件。您可以使用环境变量 `TEMPORAL_CONFIG_FILE` 指定 TOML 文件的位置，或直接在代码中提供文件路径。如果您不提供配置文件路径，SDK 会在路径 `~/.config/temporalio/temporal.toml` 中查找它。有关所有可用配置选项的列表，请参阅环境配置。
+
+:::info
+
+配置文件中设置的连接选项优先级低于环境变量。这意味着如果您在配置文件和环境变量中设置了相同的选项，环境变量值将覆盖配置文件中设置的选项。
+
+:::
+
+例如，以下 TOML 配置文件定义了两个配置文件：`default` 和 `prod`。每个配置文件都有自己的一组连接选项。
+
+```toml
+# 默认配置文件用于本地开发
+[profile.default]
+address = "localhost:7233"
+namespace = "default"
+
+# 自定义 gRPC 头
+[profile.default.grpc_meta]
+my-custom-header = "development-value"
+trace-id = "dev-trace-123"
+
+# Temporal Cloud 的生产配置文件
+[profile.prod]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+api_key = "your-api-key-here"
+
+# 生产的 TLS 配置
+[profile.prod.tls]
+# 当存在此 TLS 配置或 API 密钥时，TLS 会自动启用，但您可以显式配置它
+# disabled = false
+# 使用证书文件进行 mTLS
+client_cert_path = "/etc/temporal/certs/client.pem"
+client_key_path = "/etc/temporal/certs/client.key"
+
+# 生产的自定义头
+[profile.prod.grpc_meta]
+environment = "production"
+service-version = "v1.2.3"
+```
+
+您可以按如下方式使用配置文件中的特定配置文件创建 Temporal 客户端：
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/contrib/envconfig"
+)
+
+func main() {
+	// 从 TOML 配置文件中加载特定配置文件。
+	// 这需要在您的配置中有 [profile.prod] 部分。
+	opts, err := envconfig.LoadClientOptions(envconfig.LoadClientOptionsRequest{
+		ConfigFileProfile: "prod",
+	})
+	if err != nil {
+		log.Fatalf("Failed to load 'prod' profile: %v", err)
+	}
+
+	c, err := client.Dial(opts)
+	if err != nil {
+		log.Fatalf("Failed to connect using 'prod' profile: %v", err)
+	}
+	defer c.Close()
+
+	fmt.Printf("✅ 使用 'prod' 配置连接到 Temporal 命名空间 %q on %s\n", c.Options().Namespace, c.Options().HostPort)
+}
+```
+
+</TabItem>
+
+<TabItem value="env-vars" label="环境变量">
+
+使用 `envconfig` 包通过环境变量为 Temporal 客户端设置连接选项。有关所有可用环境变量及其默认值列表，请参阅环境配置。
+
+例如，以下代码片段加载所有环境变量并使用这些变量中指定的选项创建 Temporal 客户端。如果您已在默认位置 (`~/.config/temporalio/temporal.toml`) 或 `TEMPORAL_CONFIG_FILE` 环境变量指定的自定义位置定义了配置文件，这也将加载配置文件中的默认配置文件。但是，通过环境变量设置的任何选项都将优先。
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/contrib/envconfig"
+)
+
+func main() {
+	// 从标准位置和环境变量加载 "default" 配置。
+	c, err := client.Dial(envconfig.MustLoadDefaultClientOptions())
+	if err != nil {
+		log.Fatalf("Failed to create client: %v", err)
+	}
+	defer c.Close()
+
+	fmt.Printf("✅ 连接到 Temporal 命名空间 %q on %s\n", c.Options().Namespace, c.Options().HostPort)
+}
+
+```
+
+</TabItem>
+
+<TabItem value="code" label="代码">
+
+如果您不想使用环境变量或配置文件，可以直接在代码中指定连接选项。这对本地开发和测试很方便。您也可以从环境变量或配置文件加载基本配置，然后在代码中覆盖特定选项。
+
+{/* SNIPSTART samples-apps-go-yourapp-gateway {"selectedLines": ["1-23", "32"]} */}
+[sample-apps/go/yourapp/gateway/main.go](https://github.com/temporalio/documentation/blob/main/sample-apps/go/yourapp/gateway/main.go)
+```go
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+
+	"documentation-samples-go/yourapp"
+
+	"go.temporal.io/sdk/client"
+)
+
+func main() {
+	// 创建一个 Temporal 客户端以与 Temporal Cluster 通信。
+	// Temporal 客户端是一个重量级对象，每个进程应该只创建一次。
+	temporalClient, err := client.Dial(client.Options{
+		HostPort: client.DefaultHostPort,
+	})
+	if err != nil {
+		log.Fatalln("Unable to create Temporal Client", err)
+	}
+	defer temporalClient.Close()
+	// ...
+}
+```
+{/* SNIPEND */}
+
+</TabItem>
+
+</Tabs>
+
+## 连接到 Temporal Cloud {#connect-to-temporal-cloud}
+
+您可以使用 API 密钥或通过 mTLS 连接到 Temporal Cloud。连接到 Temporal Cloud 或任何安全的 Temporal Service 需要额外的连接选项，与连接到不安全的本地开发实例相比：
+
+- 您的身份验证凭证。
+  - 如果您使用 API 密钥，请提供 API 密钥值。
+  - 如果您使用 mTLS，请提供 mTLS CA 证书和 mTLS 私钥。
+- 您的命名空间和账户 ID 组合，格式为 `<namespace_id>.<account_id>`。
+- 推荐的端点是 gRPC 命名空间端点：`<namespace>.<account>.tmprl.cloud:7233`。
+  此端点适用于所有命名空间，并自动将流量定向到具有高可用性的命名空间的活跃区域。
+  有关端点选项的更多信息，请参阅访问命名空间。
+
+您可以在命名空间标签上找到命名空间和账户 ID 以及端点：
+
+![左侧的命名空间和账户 ID 组合，以及右侧的区域端点](/img/cloud/apikeys/namespaces-and-regional-endpoints.png)
+
+有关为 Temporal Cloud 管理和生成客户端证书的更多信息，请参阅如何在 Temporal Cloud 中管理证书。
+
+您可以使用环境变量、配置文件或直接在代码中提供这些连接选项。
+
+<Tabs groupId="connect-api-key-options" defaultValue="config-file" >
+
+<TabItem value="config-file" label="配置文件">
+
+您可以使用 TOML 配置文件为 Temporal 客户端设置连接选项。配置文件允许您配置多个配置文件，每个配置文件都有自己的一组连接选项。然后您可以在创建 Temporal 客户端时指定要使用哪个配置文件。有关可以在 TOML 文件中设置的所有可用配置选项的列表，请参阅环境配置。
+
+您可以使用环境变量 `TEMPORAL_CONFIG_FILE` 指定 TOML 文件的位置，或直接在代码中提供文件路径。如果您不提供配置文件路径，SDK 会在默认路径 `~/.config/temporalio/temporal.toml` 中查找。
+
+:::info
+
+配置文件中设置的连接选项优先级低于环境变量。这意味着如果您在配置文件和环境变量中设置了相同的选项，环境变量值将覆盖配置文件中设置的选项。
+
+:::
+
+例如，以下 TOML 配置文件使用必要的连接选项定义了一个 `cloud` 配置文件，以通过 API 密钥连接到 Temporal Cloud：
+
+```toml
+# Temporal Cloud 的云配置文件
+[profile.cloud]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+api_key = "your-api-key-here"
+```
+
+如果您想使用 mTLS 身份验证而不是 API 密钥，请用您的 mTLS 证书和私钥替换 `api_key` 字段：
+
+```toml
+# Temporal Cloud 的云配置文件
+[profile.cloud]
+address = "your-namespace.a1b2c.tmprl.cloud:7233"
+namespace = "your-namespace"
+tls_client_cert_data = "your-tls-client-cert-data"
+tls_client_key_path = "your-tls-client-key-path"
+```
+
+使用 `envconfig` 包中的 `LoadClientOptions` 函数创建 Temporal 客户端，按如下方式使用 `cloud` 配置文件：
+
+```go {13-17}
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/contrib/envconfig"
+)
+
+func main() {
+	// 替换为您的 TOML 文件的实际路径。
+	configFilePath := "/Users/yourname/.config/my-app/temporal.toml"
+
+	opts, err := envconfig.LoadClientOptions(envconfig.LoadClientOptionsRequest{
+		ConfigFilePath: configFilePath,
+		ConfigFileProfile: "cloud",
+	})
+	if err != nil {
+		log.Fatalf("Failed to load client config from custom file: %v", err)
+	}
+
+	c, err := client.Dial(opts)
+	if err != nil {
+		log.Fatalf("Failed to connect using custom config file: %v", err)
+	}
+	defer c.Close()
+
+	fmt.Printf("✅ 使用自定义配置连接：%s\n", configFilePath)
+}
+```
+
+</TabItem>
+
+<TabItem value="env-vars" label="环境变量">
+连接到 Temporal Cloud 需要以下环境变量：
+
+- `TEMPORAL_NAMESPACE`：您的命名空间和账户 ID 组合，格式为 `<namespace_id>.<account_id>`。
+- `TEMPORAL_ADDRESS`：您的 Temporal Cloud 命名空间的 gRPC 端点。
+- `TEMPORAL_API_KEY`：您的 API 密钥值。如果您使用 API 密钥身份验证，则为必填。
+- `TEMPORAL_TLS_CLIENT_CERT_DATA` 或 `TEMPORAL_TLS_CLIENT_CERT_PATH`：您的 mTLS 客户端证书数据或文件路径。如果您使用 mTLS 身份验证，则为必填。
+- `TEMPORAL_TLS_CLIENT_KEY_DATA` 或 `TEMPORAL_TLS_CLIENT_KEY_PATH`：您的 mTLS 客户端私钥数据或文件路径。如果您使用 mTLS 身份验证，则为必填。
+
+在运行 Go 应用程序之前，请确保这些环境变量存在于您的环境中。
+
+导入 `envconfig` 包以使用环境变量为 Temporal 客户端设置连接选项。`MustLoadDefaultClientOptions` 函数会自动加载所有环境变量。有关所有可用环境变量及其默认值列表，请参阅环境配置。
+
+例如，以下代码片段加载所有环境变量并使用这些变量中指定的选项创建 Temporal 客户端。如果您已在默认位置 (`~/.config/temporalio/temporal.toml`) 或 `TEMPORAL_CONFIG_FILE` 环境变量指定的自定义位置定义了配置文件，这也将加载配置文件中的默认配置文件。但是，通过环境变量设置的任何选项都将优先。
+
+```go {13}
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/contrib/envconfig"
+)
+
+func main() {
+	// 从标准位置和环境变量加载 "default" 配置。
+	c, err := client.Dial(envconfig.MustLoadDefaultClientOptions())
+	if err != nil {
+		log.Fatalf("Failed to create client: %v", err)
+	}
+	defer c.Close()
+
+	fmt.Printf("✅ 连接到 Temporal Service")
+}
+```
+
+</TabItem>
+
+<TabItem value="code" label="代码">
+
+您也可以直接在 Go 代码中提供连接选项。在 Temporal Go SDK 代码中实例化 Temporal `client` 时，提供以下 `clientOptions`：
+
+```go
+clientOptions := client.Options{
+    HostPort: <endpoint>,
+    Namespace: <namespace_id>.<account_id>,
+    ConnectionOptions: client.ConnectionOptions{TLS: &tls.Config{}},
+    Credentials: client.NewAPIKeyStaticCredentials(apiKey),
+}
+c, err := client.Dial(clientOptions)
+```
+
+要更新 API 密钥，请使用 Go `context` 对象：
+
+```go
+// 假设使用以下方式创建了客户端凭证
+var myKey string
+creds := client.NewAPIKeyDynamicCredentials(
+    func(context.Context) (string, error) { return myKey, nil })
+// 仅通过替换来更新
+myKey = myKeyUpdated
+```
+
+您可以结合使用环境变量、配置文件和代码来设置连接选项。例如，您可以从环境变量或配置文件加载基本配置，然后在代码中覆盖特定选项。
+
+例如，以下代码片段使用 `envconfig.MustLoadDefaultClientOptions()` 从环境变量和默认配置文件加载基本配置。然后以编程方式覆盖 `HostPort` 和 `Namespace` 选项。请参阅 Go SDK 中的客户端选项类型以获取您可以覆盖的所有可用连接选项的列表。
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/contrib/envconfig"
+)
+
+func main() {
+	// 加载基本配置（例如来自默认配置文件）。
+	opts := envconfig.MustLoadDefaultClientOptions()
+
+	// 以编程方式应用覆盖。
+	opts.HostPort = "localhost:7233"
+	opts.Namespace = "test-namespace"
+
+	c, err := client.Dial(opts)
+	if err != nil {
+		log.Fatalf("Failed to connect with overridden options: %v", err)
+	}
+	defer c.Close()
+
+	fmt.Printf("✅ 使用覆盖的配置连接到：%s，命名空间：%s\n", opts.HostPort, opts.Namespace)
+}
+```
+
+<details>
+<summary><strong>v1.26.0 到 v1.32.x </strong></summary>
+
+创建初始连接：
+
+```go
+clientOptions := client.Options{
+    HostPort: <endpoint>,
+    Namespace: <namespace_id>.<account_id>,
+    ConnectionOptions: client.ConnectionOptions{
+        TLS: &tls.Config{},
+        DialOptions: []grpc.DialOption{
+            grpc.WithUnaryInterceptor(
+                func(ctx context.Context, method string, req any, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+                    return invoker(
+                        metadata.AppendToOutgoingContext(ctx, "temporal-namespace", <namespace_id>.<account_id>),
+                        method,
+                        req,
+                        reply,
+                        cc,
+                        opts...,
+                    )
+                },
+            ),
+        },
+    },
+    Credentials: client.NewAPIKeyStaticCredentials(apiKey),
+}
+c, err := client.Dial(clientOptions)
+if err != nil {
+  log.Fatalf("error creating temporal client: %v", err)
+}
+```
+
+更新 API 密钥：
+
+```go
+// 假设使用以下方式创建了客户端凭证
+var myKey string
+creds := client.NewAPIKeyDynamicCredentials(
+    func(context.Context) (string, error) { return myKey, nil })
+// 仅通过替换来更新
+myKey = myKeyUpdated
+```
+
+</details>
+
+<details>
+<summary><strong>v1.26.0 之前</strong></summary>
+
+创建初始连接：
+
+```go
+// 创建头提供程序
+type APIKeyProvider struct {
+    APIKey string
+    Namespace string
+}
+
+func (a *APIKeyProvider) GetHeaders(context.Context) (map[string]string, error) {
+    return map[string]string{"Authorization": "Bearer " + a.APIKey, "temporal-namespace": a.Namespace}, nil
+}
+
+// 使用头提供程序
+apiKeyProvider := &APIKeyProvider{APIKey: <APIKey>, Namespace: <namespace_id>.<account_id>}
+c, err := client.Dial(client.Options{
+    HostPort: <endpoint>,
+    Namespace: <namespace_id>.<account_id>,
+    HeadersProvider: apiKeyProvider,
+    ConnectionOptions: client.ConnectionOptions{TLS: &tls.Config{
+    }},
+})
+```
+
+更新 API 密钥：
+
+```go
+apiKeyProvider.APIKey = myKeyUpdated
+```
+
+</details>
+
+</TabItem>
+
+</Tabs>
+
+## 启动工作流执行 {#start-workflow-execution}
+
+**如何使用 Go SDK 启动工作流执行**
+
+工作流执行语义依赖于多个参数——即，要启动工作流执行，您必须提供将用于任务的任务队列（Worker 正在轮询的那个）、工作流类型、语言特定的上下文数据和工作流函数参数。
+
+在下面的示例中，所有工作流执行都使用 Temporal 客户端启动。要从另一个工作流执行中生成工作流执行，请使用子工作流或外部工作流 API。
+
+请参阅自定义工作流类型部分以了解如何自定义工作流类型的名称。
+
+生成工作流执行的请求会导致 Temporal Service 创建第一个事件（WorkflowExecutionStarted）在工作流执行事件历史中。然后 Temporal Service 创建第一个工作流任务，导致第一个 WorkflowTaskScheduled 事件。
+
+要生成工作流执行，请使用 Go SDK 的 `Client` 上的 `ExecuteWorkflow()` 方法。
+
+`ExecuteWorkflow()` API 调用需要一个 `context.Context` 实例、一个 `StartWorkflowOptions` 实例、一个工作流类型名称以及要传递给工作流执行的所有变量。`ExecuteWorkflow()` 调用返回一个 Future，可用于获取工作流执行的结果。
+
+```go
+package main
+
+import (
+  // ...
+
+  "go.temporal.io/sdk/client"
+)
+
+func main() {
+  temporalClient, err := client.Dial(client.Options{})
+  if err != nil {
+    // ...
+  }
+  defer temporalClient.Close()
+  // ...
+  workflowOptions := client.StartWorkflowOptions{
+    // ...
+  }
+  workflowRun, err := temporalClient.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition, param)
+  if err != nil {
+    // ...
+  }
+  // ...
+}
+
+func YourWorkflowDefinition(ctx workflow.Context, param YourWorkflowParam) (YourWorkflowResponse, error) {
+  // ...
+}
+```
+
+如果调用过程可以直接访问该函数，则工作流类型名称参数可以像传递函数名一样作为变量传递，无需引号。
+
+```go
+workflowRun, err := temporalClient.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition, param)
+```
+
+如果调用过程无法访问静态定义的工作流定义（例如，如果工作流定义在无法导入的包中，或者用完全不同的语言编写），则工作流类型可以作为 `string` 提供。
+
+```go
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, "YourWorkflowDefinition", param)
+```
+
+### 设置工作流任务队列 {#set-task-queue}
+
+**如何使用 Go SDK 设置工作流的任务队列**
+
+在大多数 SDK 中，唯一必须设置的工作流选项是任务队列的名称。
+
+对于任何要执行的代码，必须有一个正在运行且包含轮询同一任务队列名称的 Worker 实体的 Worker 进程。
+
+从 `go.temporal.io/sdk/client` 包创建 `StartWorkflowOptions` 实例，设置 `TaskQueue` 字段，并将实例传递给 `ExecuteWorkflow` 调用。
+
+- 类型：`string`
+- 默认值：无，这是开发者必须设置的必填字段
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  // ...
+  TaskQueue: "your-task-queue",
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+您可以配置特定于主机、特定于 Worker 或特定于工作流的任务队列来分配您的应用程序负载。更多信息请参阅任务队列处理调整和工作流版本控制。
+
+### 设置自定义工作流 Id {#workflow-id}
+
+**如何使用 Go SDK 设置自定义工作流 Id**
+
+虽然不是必需的，但我们建议提供您自己的映射到业务流程或业务实体标识符的工作流 Id，例如订单标识符或客户标识符。
+
+从 `go.temporal.io/sdk/client` 包创建 `StartWorkflowOptions` 实例，设置 `ID` 字段，并将实例传递给 `ExecuteWorkflow` 调用。
+
+- 类型：`string`
+- 默认值：系统生成的 UUID
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  // ...
+  ID: "Your-Custom-Workflow-Id",
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+### Go StartWorkflowOptions 参考 {#workflow-options-reference}
+
+从 `go.temporal.io/sdk/client` 包创建 `StartWorkflowOptions` 实例，并将实例传递给 `ExecuteWorkflow` 调用。
+
+以下字段可用：
+
+| 字段 | 必填 | 类型 |
+| --------------------------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------- |
+| `ID` | 否 | `string` |
+| `TaskQueue` | **是** | `string` |
+| `WorkflowExecutionTimeout` | 否 | `time.Duration` |
+| `WorkflowRunTimeout` | 否 | `time.Duration` |
+| `WorkflowTaskTimeout` | 否 | `time.Duration` |
+| `WorkflowIDReusePolicy` | 否 | `WorkflowIdReusePolicy` |
+| `WorkflowExecutionErrorWhenAlreadyStarted` | 否 | `bool` |
+| `RetryPolicy` | 否 | `RetryPolicy` |
+| `CronSchedule` | 否 | `string` |
+| `Memo` | 否 | `map[string]interface{}` |
+| `SearchAttributes` | 否 | `map[string]interface{}` |
+
+#### ID
+
+虽然不是必需的，但我们建议提供您自己的映射到业务流程或业务实体标识符的工作流 Id，例如订单标识符或客户标识符。
+
+从 `go.temporal.io/sdk/client` 包创建 `StartWorkflowOptions` 实例，设置 `ID` 字段，并将实例传递给 `ExecuteWorkflow` 调用。
+
+- 类型：`string`
+- 默认值：系统生成的 UUID
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  // ...
+  ID: "Your-Custom-Workflow-Id",
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+#### TaskQueue
+
+从 `go.temporal.io/sdk/client` 包创建 `StartWorkflowOptions` 实例，设置 `TaskQueue` 字段，并将实例传递给 `ExecuteWorkflow` 调用。
+
+- 类型：`string`
+- 默认值：无；这是开发者必须设置的必填字段
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  // ...
+  TaskQueue: "your-task-queue",
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+#### WorkflowExecutionTimeout
+
+从 `go.temporal.io/sdk/client` 包创建 `StartWorkflowOptions` 实例，设置 `WorkflowExecutionTimeout` 字段，并将实例传递给 `ExecuteWorkflow` 调用。
+
+- 类型：`time.Duration`
+- 默认值：无限制
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  // ...
+  WorkflowExecutionTimeout: time.Hours * 24 * 365 * 10,
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+#### WorkflowRunTimeout
+
+从 `go.temporal.io/sdk/client` 包创建 `StartWorkflowOptions` 实例，设置 `WorkflowRunTimeout` 字段，并将实例传递给 `ExecuteWorkflow` 调用。
+
+- 类型：`time.Duration`
+- 默认值：与 `WorkflowExecutionTimeout` 相同
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  WorkflowRunTimeout: time.Hours * 24 * 365 * 10,
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+#### WorkflowTaskTimeout
+
+从 `go.temporal.io/sdk/client` 包创建 `StartWorkflowOptions` 实例，设置 `WorkflowTaskTimeout` 字段，并将实例传递给 `ExecuteWorkflow` 调用。
+
+- 类型：`time.Duration`
+- 默认值：`time.Seconds * 10`
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  WorkflowTaskTimeout: time.Second * 10,
+  //...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+#### WorkflowIDReusePolicy
+
+- 类型：`WorkflowIdReusePolicy`
+- 默认值：`enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE`
+
+从 `go.temporal.io/api/enums/v1` 包设置一个值。
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  WorkflowIdReusePolicy: enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+#### WorkflowExecutionErrorWhenAlreadyStarted
+
+- 类型：`bool`
+- 默认值：`false`
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  WorkflowExecutionErrorWhenAlreadyStarted: false,
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+#### RetryPolicy
+
+从 `go.temporal.io/sdk/temporal` 包创建 `RetryPolicy` 实例，并将其作为值提供给 `StartWorkflowOptions` 实例的 `RetryPolicy` 字段。
+
+- 类型：`RetryPolicy`
+- 默认值：无
+
+```go
+retrypolicy := &temporal.RetryPolicy{
+  InitialInterval:    time.Second,
+  BackoffCoefficient: 2.0,
+  MaximumInterval:    time.Second * 100,
+}
+workflowOptions := client.StartWorkflowOptions{
+  RetryPolicy: retrypolicy,
+  // ...
+}
+workflowRun, err := temporalClient.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+#### CronSchedule
+
+- 类型：`string`
+- 默认值：无
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  CronSchedule: "15 8 * * *",
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+示例
+
+#### Memo
+
+- 类型：`map[string]interface{}`
+- 默认值：空
+
+```go
+workflowOptions := client.StartWorkflowOptions{
+  Memo: map[string]interface{}{
+    "description": "Test search attributes workflow",
+  },
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+#### SearchAttributes
+
+**如何在 Go 中设置工作流执行搜索属性**
+
+- 类型：`map[string]interface{}`
+- 默认值：空。
+
+这些是 Go 中对应的搜索属性值类型：
+
+- Keyword = string
+- Int = int64
+- Double = float64
+- Bool = bool
+- Datetime = time.Time
+- Text = string
+
+```go
+searchAttributes := map[string]interface{}{
+  "CustomIntField": 1,
+  "MiscData": "yellow",
+}
+workflowOptions := client.StartWorkflowOptions{
+  SearchAttributes: searchAttributes,
+  // ...
+}
+workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition)
+if err != nil {
+  // ...
+}
+```
+
+### 获取工作流结果 {#get-workflow-results}
+
+**如何使用 Go SDK 获取工作流执行的结果**
+
+如果启动工作流执行的调用成功，您将可以访问工作流执行的 Run Id。
+
+工作流 Id、Run Id 和命名空间可用于在系统中唯一标识工作流执行并获取其结果。
+
+可以阻塞结果（同步执行）或在稍后时间获取结果（异步执行）。
+
+在 Temporal 平台上，也可以使用查询作为访问工作流执行状态和结果的首选方法。
+
+`ExecuteWorkflow` 调用返回一个 `WorkflowRun` 实例，即以下代码行中的 `workflowRun` 变量。
+
+```go
+ workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, app.YourWorkflowDefinition, param)
+ if err != nil {
+   // ...
+ }
+ // ...
+}
+```
+
+`WorkflowRun` 实例具有以下三种方法：
+
+- `GetWorkflowID()`：返回所调用工作流执行的工作流 Id。
+- `GetRunID()`：始终返回构成完整工作流执行的一系列运行中初始运行的 Run Id（请参阅继续为新）。
+- `Get`：接受一个指针作为参数，并使用工作流执行的结果填充相关变量。
+
+要在调用它的同一进程中等待工作流执行的结果，请在 `ExecuteWorkflow()` 调用返回的 `WorkflowRun` 实例上调用 `Get()`。
+
+```go
+ workflowRun, err := c.ExecuteWorkflow(context.Background(), workflowOptions, YourWorkflowDefinition, param)
+ if err != nil {
+   // ...
+ }
+ var result YourWorkflowResponse
+ err = workflowRun.Get(context.Background(), &result)
+ if err != nil {
+     // ...
+ }
+ // ...
+}
+```
+
+但是，工作流执行的结果可以从完全不同的进程获取。只需要工作流 Id（如果多个封闭工作流执行具有相同的工作流 Id，则 Run Id 为可选项）即可。工作流执行的结果在系统中的工作流执行事件历史保留期间可用。
+
+在 Go SDK Client 实例上调用 `GetWorkflow()` 方法，并传递用于生成工作流执行的工作流 Id。然后在返回的 `WorkflowRun` 实例上调用 `Get()` 方法，向其传递一个指针以填充结果。
+
+```go
+ // ...
+ workflowID := "Your-Custom-Workflow-Id"
+ workflowRun := c.GetWorkflow(context.Background, workflowID)
+
+ var result YourWorkflowResponse
+ err = workflowRun.Get(context.Background(), &result)
+ if err != nil {
+     // ...
+ }
+ // ...
+```
+
+**获取上次完成结果**
+
+对于 Temporal Cron 作业，您可能需要获取上一次工作流运行的结果并将其用于当前工作流运行。
+
+为此，请直接在您的工作流代码中使用 `go.temporal.io/sdk/workflow` 包中可用的 `HasLastCompletionResult` 和 `GetLastCompletionResult` API。
+
+```go
+type CronResult struct {
+ Count int
+}
+
+func YourCronWorkflowDefinition(ctx workflow.Context) (CronResult, error) {
+ count := 1
+
+ if workflow.HasLastCompletionResult(ctx) {
+   var lastResult CronResult
+   if err := workflow.GetLastCompletionResult(ctx, &lastResult); err == nil {
+     count = count + lastResult.Count
+   }
+ }
+
+ newResult := CronResult {
+   Count: count,
+ }
+ return newResult, nil
+}
+```
+
+即使其中一个 cron 工作流运行失败，这也能正常工作。下一个工作流运行会获取上一次成功完成的工作流运行的结果。

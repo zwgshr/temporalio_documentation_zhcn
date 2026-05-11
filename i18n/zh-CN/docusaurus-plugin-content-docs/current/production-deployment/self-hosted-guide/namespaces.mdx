@@ -1,0 +1,88 @@
+---
+id: namespaces
+title: 管理 Namespace
+sidebar_label: Namespace
+description:
+  介绍在开源 Temporal 中如何创建和管理 Namespace，包括注册、配置和安全设置。
+slug: /self-hosted-guide/namespaces
+keywords:
+  - namespaces
+  - self-hosted
+  - open source
+tags:
+  - Namespaces
+  - Self-hosting
+---
+
+:::info 开源 Temporal
+
+本页涵盖 **开源 Temporal** 的 Namespace 操作。关于核心 Namespace 概念，请参阅
+[Temporal Namespace](/namespaces)。关于 Temporal Cloud，请参阅 [Temporal Cloud Namespace](/cloud/namespaces)。
+
+:::
+
+[Namespace](/namespaces) 是 Temporal 平台中的隔离单元。在运行 Workflow 之前，必须先向 Temporal Service 注册至少一个 Namespace。
+
+## 创建 Namespace
+
+注册 Namespace 会在 Temporal Service 上创建它。注册 Namespace 时，必须设置一个
+[保留期](/temporal-service/temporal-server#retention-period)，用于确定关闭的 Workflow
+执行历史保留多长时间。
+
+您可以使用以下方式创建 Namespace：
+
+- **Temporal CLI**（推荐）：[`temporal operator namespace create`](/cli/operator#create)
+- **Go SDK**：[`RegisterNamespace`](/develop/go/client/namespaces#register-namespace)
+- **Java SDK**：[`RegisterNamespace`](/develop/java/client/namespaces#register-namespace)
+- **TypeScript SDK**：[Namespace 管理](/develop/typescript/client/namespaces#register-namespace)
+
+### 默认 Namespace
+
+如果未指定 Namespace，SDK 和 CLI 使用 `default` Namespace。必须先注册此 Namespace 才能使用它。
+
+对于本地开发，[`temporal server start-dev`](/cli/server#start-dev) 命令会自动创建
+`default` Namespace。
+
+对于所有其他部署方式，请使用 Temporal CLI 手动创建 `default` Namespace：
+
+```bash
+temporal operator namespace create --namespace default
+```
+
+Namespace 注册需要最多 15 秒才能完成。在对 Namespace 发出调用之前，请等待此过程完成。
+
+## 管理 Namespace
+
+常用 Namespace 管理操作：
+
+| 操作   | CLI 命令                                                       | 描述                           |
+| ------ | ------------------------------------------------------------ | ------------------------------ |
+| 列表   | [`temporal operator namespace list`](/cli/operator#list)      | 列出所有已注册的 Namespace       |
+| 描述   | [`temporal operator namespace describe`](/cli/operator#describe) | 获取 Namespace 的详细信息       |
+| 更新   | [`temporal operator namespace update`](/cli/operator#update)   | 更新 Namespace 配置             |
+| 删除   | [`temporal operator namespace delete`](/cli/operator#delete)   | 删除 Namespace 及其所有数据      |
+
+有关基于 SDK 的 Namespace 管理，请参阅：
+
+- [Go SDK Namespace 管理](/develop/go/client/namespaces#manage-namespaces)
+- [Java SDK Namespace 管理](/develop/java/client/namespaces#manage-namespaces)
+- [TypeScript SDK Namespace 管理](/develop/typescript/client/namespaces#manage-namespaces)
+
+### 废弃与删除
+
+- **废弃**：阻止新的 Workflow 执行启动，但现有 Workflow 继续运行。
+- **删除**：移除 Namespace 及其所有 Workflow 执行。此操作不可逆。
+
+## 安全
+
+在 Frontend Service 上使用自定义 [Authorizer](/self-hosted-guide/security#authorizer-plugin) 来控制谁可以
+创建、更新或废弃 Namespace。
+
+如果未配置 Authorizer，Temporal 使用 `nopAuthority` authorizer，允许所有 API 调用无条件通过。
+
+对于 Temporal Cloud，[基于角色的访问控制](/cloud/manage-access/roles-and-permissions#namespace-level-permissions) 提供 Namespace 级别的授权，无需自定义配置。
+
+## 最佳实践
+
+关于 Namespace 命名约定、组织模式和生产保护措施，请参阅
+[Namespace 最佳实践](/best-practices/managing-namespace)。

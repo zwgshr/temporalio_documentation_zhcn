@@ -1,0 +1,26 @@
+---
+id: plugins
+title: 插件
+sidebar_label: 插件
+description: 将拦截器、上下文传播器、数据转换器和内置定义捆绑到可重用的包中。
+toc_max_heading_level: 4
+keywords:
+  - plugins
+  - simple plugin
+  - extensibility
+tags:
+  - Concepts
+---
+
+插件将多个扩展原语（拦截器、上下文传播器、数据转换器和内置工作流/活动/Nexus 定义）捆绑到单个可重用包中。插件让平台团队和库作者能够发布现成功能，应用程序开发者可以通过单个注册调用采用。
+
+常见用例：
+
+- AI Agent SDK（例如，OpenAI Agents、Pydantic AI）
+- 可观测性包（追踪、日志记录、指标）
+- 加密或合规性中间件
+- 共享基础设施集成（消息传递、支付、LLM 调用）
+
+## 实现插件
+
+有关如何在所有支持的 SDK 中构建和使用插件的信息，请参阅[插件指南](/develop/plugins-guide)。
